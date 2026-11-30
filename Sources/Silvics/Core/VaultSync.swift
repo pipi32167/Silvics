@@ -61,8 +61,13 @@ final class VaultSync {
     }
 
     /// git 暂存时要排除的目录。关闭「同步剪藏」时 clips/ 一律不进提交。
+    ///
+    /// 剪藏正文里的图片也落在 vault 的 `attachments/` 下，所以同一条开关一起管：
+    /// 剪藏不同步，它的附件也不该跟着推上去。
     private var gitExcludes: [String] {
-        settings.syncClips ? [] : [VaultFormat.noteDir(for: NoteTypes.clipID)]
+        settings.syncClips
+            ? []
+            : [VaultFormat.noteDir(for: NoteTypes.clipID), ClipAttachments.dirName]
     }
 
     // MARK: - 导出

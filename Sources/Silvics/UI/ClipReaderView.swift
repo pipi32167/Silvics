@@ -100,6 +100,7 @@ struct ClipReaderView: View {
 
     private func flushBodyIfNeeded() {
         guard isEditing, draftBody != note.body else { return }
-        app.updateClipBody(id: note.id, body: draftBody)
+        // 重新保存正文也会把里面的远程图片落到本地，所以走异步。
+        Task { await app.updateClipBody(id: note.id, body: draftBody) }
     }
 }

@@ -362,7 +362,10 @@ enum DebugCapture {
             status: .read,
             aiState: .done
         )
-        _ = try? app.saveClip(draft)
+        // 压测正文里没有远程图片，直接落库：异步的 `saveClip` 会让同一次启动里
+        // 紧接着跑的 `clip-switch` 探针读不到这篇。
+        _ = try? app.repo.createClip(draft)
+        app.refreshClips()
     }
 
     /// 仅取证：`SILVICS_SELFTEST=clip-switch`。
@@ -486,7 +489,9 @@ enum DebugCapture {
                     print("[clip-pdf] 跳过重复：\(url.lastPathComponent)")
                     continue
                 }
-                _ = try app.saveClip(outcome.draft)
+                // PDF 抽出来的是纯文本，没有远程图片；直接落库，后面按范围选中的是这篇。
+                _ = try app.repo.createClip(outcome.draft)
+                app.refreshClips()
                 print("[clip-pdf] 已导入 \(url.lastPathComponent)：\(outcome.draft.body.count) 字\(outcome.warnings.joined(separator: " / "))")
             } catch {
                 print("[clip-pdf] 导入失败 \(url.lastPathComponent)：\(error.localizedDescription)")
@@ -539,7 +544,8 @@ enum DebugCapture {
                 status: demo.status,
                 aiState: demo.aiState
             )
-            _ = try? app.saveClip(draft)
+            _ = try? app.repo.createClip(draft)
+            app.refreshClips()
         }
         app.selectModule(.notes)
     }

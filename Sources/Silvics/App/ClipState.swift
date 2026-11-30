@@ -81,9 +81,16 @@ extension AppState {
         }
     }
 
-    func updateClipBody(id: String, body: String) {
+    func updateClipBody(id: String, body: String) async {
         do {
-            let updated = try repo.updateClipBody(id: id, body: body)
+            // 重新保存正文也可能带进来新的远程图片（编辑时粘贴、或旧剪藏）。
+            let localized = await ClipAttachments.localize(
+                body: body,
+                noteID: id,
+                vaultURL: repo.vaultURL,
+                fetcher: clipImageFetcher
+            )
+            let updated = try repo.updateClipBody(id: id, body: localized.body)
             if current?.id == updated.id {
                 current = updated
                 lastSavedBody = updated.body
@@ -202,13 +209,39 @@ extension AppState {
     }
 
     /// 保存新建的剪藏。返回落库后的笔记。
-    func saveClip(_ draft: ClipDraft) throws -> Note {
-        let note = try repo.createClip(draft)
+    ///
+    /// 正文里的远程图片先下到 `<vault>/attachments/<note-id>/`，正文改成本地路径。
+    /// 下载失败只影响那一张图：保留原地址，保存照常成功。
+    func saveClip(_ draft: ClipDraft) async throws -> Note {
+        var value = draft
+        let noteID = Note.makeId()
+        let localized = await ClipAttachments.localize(
+            body: value.body,
+            noteID: noteID,
+            vaultURL: repo.vaultURL,
+            fetcher: clipImageFetcher
+        )
+        value.body = localized.body
+        let note: Note
+        do {
+            note = try repo.createClip(value, id: noteID)
+        } catch {
+            // 落库失败（地址重复、正文为空）时把刚下好的图删掉，别在 vault 里留孤儿目录。
+            if localized.downloaded > 0 {
+                try? FileManager.default.removeItem(
+                    at: ClipAttachments.directory(noteID: noteID, vaultURL: repo.vaultURL)
+                )
+            }
+            throw error
+        }
         refreshClips()
         loadAll()
         selection = note.id
         enterModule(.clips, scope: .clip(.unread))
         loadNote(id: note.id)
+        if !localized.skipped.isEmpty {
+            statusMessage = "已保存剪藏，\(localized.skipped.count) 张图片没能存到本地，正文里仍是原地址。"
+        }
         return note
     }
 }

@@ -75,6 +75,13 @@ struct NewClipSheet: View {
         }    }
 
     #if DEBUG
+    /// `SILVICS_CLIP_PASTE` 的值：是存在的文件就读它，否则当纯文本。
+    private func pasteSource(_ raw: String) -> String {
+        let path = (raw as NSString).expandingTildeInPath
+        if let text = try? String(contentsOfFile: path, encoding: .utf8) { return text }
+        return raw
+    }
+
     /// 仅取证：把面板直接放在预览、错误或 PDF 流程里，用来截稳定图。
     /// 走的是和真实流程一样的 `presentPreview` / `ingestFile` / 错误文案，不伪造界面。
     private func applyDebugStateIfRequested() {
@@ -92,6 +99,19 @@ struct NewClipSheet: View {
             urlText = raw
             isPasteMode = false
             Task { await ingestURL() }
+            return
+        }
+        // `SILVICS_CLIP_PASTE=<文件路径或纯文本>`：填进「粘贴正文」，用来截长正文与图片落盘。
+        // 配 `SILVICS_CLIP_AUTOSAVE=1` 时再走一遍真实的 `ingestPaste` → `save`。
+        if let raw = env["SILVICS_CLIP_PASTE"], !raw.isEmpty {
+            isPasteMode = true
+            pastedBody = pasteSource(raw)
+            if env["SILVICS_CLIP_AUTOSAVE"] == "1" {
+                Task {
+                    await ingestPaste()
+                    await save(useAI: false)
+                }
+            }
             return
         }
         if let mode = env["SILVICS_CLIP_STATE"] {
@@ -336,8 +356,8 @@ struct NewClipSheet: View {
                     .keyboardShortcut(.cancelAction)
             case .preview:
                 Button("返回") { phase = .input }
-                Button("仅保存正文") { save(useAI: false) }
-                Button("保存") { save(useAI: true) }
+                Button("仅保存正文") { Task { await save(useAI: false) } }
+                Button("保存") { Task { await save(useAI: true) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(previewTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
             }
@@ -491,15 +511,17 @@ struct NewClipSheet: View {
         phase = .preview
     }
 
-    private func save(useAI: Bool) {
+    /// 保存。`saveClip` 会先把正文里的远程图片落到本地 vault，所以是异步的。
+    private func save(useAI: Bool) async {
         guard var draft else { return }
         isSaving = true
+        defer { isSaving = false }
         draft.title = previewTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.summary = useAI ? previewSummary : ""
         draft.tags = useAI ? previewTags : []
         if !useAI { draft.aiState = .pending }
         do {
-            _ = try app.saveClip(draft)
+            _ = try await app.saveClip(draft)
             dismiss()
         } catch let error as ClipError {
             if case .duplicateURL(let noteId, _) = error {
@@ -514,7 +536,6 @@ struct NewClipSheet: View {
         } catch {
             errorText = error.localizedDescription
         }
-        isSaving = false
     }
 
     private func addTag() {

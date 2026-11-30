@@ -325,6 +325,34 @@ final class ClipSyncTests: XCTestCase {
         XCTAssertEqual(try b.repo.clipSummaries().count, 1, "剪藏要留在本机")
     }
 
+    func testAttachmentsAreNotPushedWhenClipSyncIsDisabled() throws {
+        let remote = try makeBareRepo()
+        let a = try makeDevice("device-a", remote: remote, syncClips: true)
+        let b = try makeDevice("device-b", remote: remote, syncClips: false)
+
+        _ = try a.repo.create(title: "第一篇来自 A 的笔记")
+        _ = try a.sync.sync()
+        _ = try b.sync.sync()
+
+        // B 本机有剪藏，它的图片也落在 vault 的 attachments/ 下。
+        let clip = try b.repo.createClip(ClipDraft(
+            url: "https://example.com/with-image",
+            title: "带图的剪藏只留在本机",
+            body: "![image](attachments/\(UUID().uuidString)/x.png)"
+        ))
+        let dir = b.sync.vaultURL
+            .appendingPathComponent(ClipAttachments.dirName, isDirectory: true)
+            .appendingPathComponent(clip.id, isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        try Data([0x89, 0x50, 0x4E, 0x47]).write(to: dir.appendingPathComponent("x.png"))
+        _ = try b.sync.sync()
+
+        let tree = try git(at: remote, ["ls-tree", "-r", "--name-only", "main"])
+        XCTAssertFalse(tree.contains("clips/"), "剪藏文件不该推上去：\(tree)")
+        XCTAssertFalse(tree.contains("attachments/"), "剪藏的附件跟着「同步剪藏」开关走：\(tree)")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: dir.appendingPathComponent("x.png").path))
+    }
+
     func testExportAllWritesOneFilePerClip() throws {
         try makeClipAndNote()
         let dir = vault.url.appendingPathComponent("export", isDirectory: true)
