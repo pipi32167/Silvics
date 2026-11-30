@@ -2126,17 +2126,22 @@ struct NoteEditorView: NSViewRepresentable {
             }
         }
 
-        private func caretAnchorRect(in textView: NSTextView) -> NSRect {
-            let selection = textView.selectedRange()
-            let glyphRange = textView.layoutManager?.glyphRange(
-                forCharacterRange: NSRange(location: max(0, selection.location), length: 0),
-                actualCharacterRange: nil
-            ) ?? NSRange(location: 0, length: 0)
-            var rect = textView.layoutManager?.boundingRect(
-                forGlyphRange: glyphRange, in: textView.textContainer!
-            ) ?? .zero
-            rect.origin.x += textView.textContainerInset.width
-            rect.origin.y += textView.textContainerInset.height
+        /// 光标位置在**编辑器视图坐标**里的矩形。补全浮层贴在它下面。
+        ///
+        /// 只能用 TextKit 2 的 `firstRect(forCharacterRange:actualRange:)`。
+        /// **不能读 `NSTextView.layoutManager`**：在 TextKit 2 的视图上碰这个属性，
+        /// AppKit 会把整篇退回 TextKit 1（`textLayoutManager` 变 nil）。
+        /// 退回之后所有走 `firstLineFrame` 的装饰全部不再绘制 —— 项目符号、序号、待办复选框、
+        /// 引用竖线、代码块底色整篇消失，正文也按 TextKit 1 重排（issue #58 E3：
+        /// 输入 `[[` 弹出补全面板就触发，因为浮层位置就是在这里算的）。
+        func caretAnchorRect(in textView: NSTextView) -> NSRect {
+            guard let window = textView.window else { return .zero }
+            let caret = NSRange(location: max(0, textView.selectedRange().location), length: 0)
+            let screenRect = textView.firstRect(forCharacterRange: caret, actualRange: nil)
+            guard screenRect.width.isFinite, screenRect.height.isFinite, screenRect.origin.y.isFinite else {
+                return .zero
+            }
+            var rect = textView.convert(window.convertFromScreen(screenRect), from: nil)
             if rect.height <= 0 { rect.size.height = 18 }
             return rect
         }
