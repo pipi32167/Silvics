@@ -217,6 +217,22 @@ final class EditorTextView: NSTextView {
         }
     }
 
+    /// 渲染态要画成图片的段落（独占一段、能解析到 vault 内的本地图片）。
+    ///
+    /// 正文一个字符都不动：行高由 `Theme.inlineImageParagraph` 预留，图片在这里自绘
+    /// （与复选框、项目符号同一条路）。光标落进某一段时那一段不进这个表，整段回到源码。
+    var imageParagraphs: [InlineImageParagraph] = [] {
+        didSet {
+            if oldValue != imageParagraphs { needsDisplay = true }
+        }
+    }
+
+    /// 列宽变了：图片的等比缩放结果跟着变，要重排这几段的行高。
+    ///
+    /// 由 `Coordinator` 接上做局部重排；在 `layout()` / `setFrameSize` 里触发，
+    /// 所以回调里不能直接改属性存储（下一轮 runloop 再做）。
+    var onImageWidthChanged: ((CGFloat) -> Void)?
+
     // MARK: 正文列宽（issue #57）
 
     /// 建立视图时用的基础留白。正文是 28，紧凑模式（AI 气泡）是 `ListLayout.gutter`。
@@ -246,6 +262,27 @@ final class EditorTextView: NSTextView {
 
     /// 正在改容器尺寸：改尺寸会回调 `layout()`，挡住重入。
     private var isUpdatingColumn = false
+
+    /// 一套文字能排字的宽度。
+    ///
+    /// `columnTextWidth` 只在本视图管列宽时才有值（主编辑区）；紧凑模式（AI 气泡）由外部给宽度，
+    /// 那时按容器现算。图片的可用宽度靠它算，两种模式走同一条公式。
+    var currentLineWidth: CGFloat {
+        guard let container = textContainer else { return 0 }
+        let padding = container.lineFragmentPadding
+        if columnTextWidth > 1 { return columnTextWidth }
+        return max(1, container.size.width - padding * 2)
+    }
+
+    /// 可用宽度变了就叫一声。只在真变了才叫：窗口拖动时 `layout()` 会跑很多轮。
+    private var lastImageWidth: CGFloat = 0
+
+    private func notifyImageWidthIfNeeded() {
+        let width = InlineImageLayout.maxImageWidth(columnWidth: currentLineWidth)
+        guard abs(width - lastImageWidth) > 1 else { return }
+        lastImageWidth = width
+        onImageWidthChanged?(width)
+    }
 
     /// 重算列宽并横向居中（issue #57）。
     ///
@@ -309,6 +346,7 @@ final class EditorTextView: NSTextView {
         }
         needsDisplay = true
         relayoutTodoCheckboxes()
+        notifyImageWidthIfNeeded()
     }
 
     #if DEBUG
@@ -417,6 +455,7 @@ final class EditorTextView: NSTextView {
         super.layout()
         updateColumnLayout()
         relayoutTodoCheckboxes()
+        notifyImageWidthIfNeeded()
     }
 
     /// 宽度一变就重算列宽（issue #57）。
@@ -426,6 +465,8 @@ final class EditorTextView: NSTextView {
     override func setFrameSize(_ newSize: NSSize) {
         super.setFrameSize(newSize)
         updateColumnLayout()
+        // 紧凑模式（AI 气泡）不动列宽，宽度由外部 frame 直接给，也要跟得上。
+        notifyImageWidthIfNeeded()
     }
 
     /// 按第一视觉行的位置重排复选框：可见范围内才建控件。
@@ -625,7 +666,51 @@ final class EditorTextView: NSTextView {
         super.drawBackground(in: rect)
         drawCodeBlockBackgrounds()
         drawTableGrid()
+        drawInlineImages()
         drawListDecorations()
+    }
+
+    /// 独占一段的本地图片：等比缩放画进该段的矩形，圆角裁一下。
+    ///
+    /// 为什么在 `drawBackground` 里画：这一行的字符全被压到 ≈ 0 宽（标记与 alt 都压了），
+    /// 文字层没什么可画的，图片画在它下面就行。位置与行高出自同一个
+    /// `InlineImageLayout.imageRect(in:displaySize:)`，不考虑另算一套。
+    private func drawInlineImages() {
+        guard !showsSource, !imageParagraphs.isEmpty else { return }
+        let origin = textContainerOrigin
+        let visible = visibleRect.insetBy(dx: 0, dy: -80)
+        let scale = window?.backingScaleFactor ?? 2
+        for paragraph in imageParagraphs {
+            guard let line = firstLineFrame(forCharacterAt: paragraph.paragraphRange.location) else { continue }
+            let box = InlineImageLayout.imageRect(
+                in: line.offsetBy(dx: origin.x, dy: origin.y),
+                displaySize: paragraph.displaySize
+            )
+            guard box.intersects(visible) else { continue }
+            guard let image = InlineImageStore.shared.image(for: paragraph, scale: scale) else {
+                // 文件在、解码不成（损坏 / 不是真图片）：画一块淡底占位，不闪、不弹错。
+                Theme.codeBackground.setFill()
+                NSBezierPath(
+                    roundedRect: box, xRadius: InlineImageLayout.cornerRadius, yRadius: InlineImageLayout.cornerRadius
+                ).fill()
+                continue
+            }
+            NSGraphicsContext.saveGraphicsState()
+            NSBezierPath(
+                roundedRect: box, xRadius: InlineImageLayout.cornerRadius, yRadius: InlineImageLayout.cornerRadius
+            ).addClip()
+            // `respectFlipped: true`：文本视图是 flipped 的坐标（原点左上），不显式声明的话
+            // 图片会上下颠倒（实测第一版截图里尺寸标注全是倒的）。
+            image.draw(
+                in: box,
+                from: .zero,
+                operation: .sourceOver,
+                fraction: 1,
+                respectFlipped: true,
+                hints: nil
+            )
+            NSGraphicsContext.restoreGraphicsState()
+        }
     }
 
     private func drawCodeBlockBackgrounds() {
@@ -745,7 +830,31 @@ final class EditorTextView: NSTextView {
             onOpenWikiLink?(target)
             return
         }
+        // 点图片：把插入点放到该段开头。
+        //
+        // 那一段的字符全被压到 ≈ 0 宽（标记与 alt），照着点根本点不到它们，
+        // 不给这一步的话点图片只会落到上面或下面那一行。
+        if isEditable, let paragraph = imageParagraph(at: convert(event.locationInWindow, from: nil)) {
+            window?.makeFirstResponder(self)
+            setSelectedRange(NSRange(location: paragraph.paragraphRange.location, length: 0))
+            return
+        }
         super.mouseDown(with: event)
+    }
+
+    /// 视图坐标命中的图片段落（按绘制矩形判定，与 `drawInlineImages` 同一套几何）。
+    private func imageParagraph(at point: NSPoint) -> InlineImageParagraph? {
+        guard !showsSource else { return nil }
+        let origin = textContainerOrigin
+        for paragraph in imageParagraphs {
+            guard let line = firstLineFrame(forCharacterAt: paragraph.paragraphRange.location) else { continue }
+            let box = InlineImageLayout.imageRect(
+                in: line.offsetBy(dx: origin.x, dy: origin.y),
+                displaySize: paragraph.displaySize
+            )
+            if box.contains(point) { return paragraph }
+        }
+        return nil
     }
 
     // MARK: 指针形状（issue #8）
@@ -1138,6 +1247,10 @@ struct NoteEditorView: NSViewRepresentable {
     var editable: Bool = true
     /// 是否把 `[[ ]]` 画成链接并可点。剪藏是单向引用，正文里的 `[[ ]]` 只是文本。
     var rendersWikiLinks: Bool = true
+    /// 图片相对路径的基准目录（vault 根），也是「只画目录内文件」的边界。
+    ///
+    /// nil 表示不画图片（正文里的 `![alt](路径)` 维持 alt 文字）。
+    var vaultURL: URL? = nil
     /// 用户每改一个字就回报一次。
     var onChange: (String) -> Void
     /// 补全查询。
@@ -1355,6 +1468,10 @@ struct NoteEditorView: NSViewRepresentable {
         private var lastCaretParagraph: NSRange?
         /// 行内标记按「光标是否落在这一处」切，同一段内挪光标也要重刷，所以要记选区。
         private var lastCaretKey: String = "none"
+        /// 上一次算出来的图片段落（含文件地址与原始尺寸）。列宽变了只重排这几段。
+        private var lastImageParagraphs: [InlineImageParagraph] = []
+        /// 算上面那份几何时用的 vault 根。换了就要清解码缓存并重排。
+        private var imageVaultRoot: URL?
 
         /// 上一次回报给外部的正文，用于避免回环。
         fileprivate var lastPublishedText: String = ""
@@ -1525,6 +1642,9 @@ struct NoteEditorView: NSViewRepresentable {
                 guard let textView else { return }
                 textView.showsSource.toggle()
                 self?.restyle(force: true)
+            }
+            textView.onImageWidthChanged = { [weak self] maxWidth in
+                self?.refitInlineImages(maxWidth: maxWidth)
             }
         }
 
@@ -1783,6 +1903,8 @@ struct NoteEditorView: NSViewRepresentable {
             let inlineMarks = MarkdownStyler.inlineSyntaxMarks(in: text, spans: spans, links: wikis)
             // 源码模式（⌘/）：所有标记恢复原宽，装饰一律不画。
             let expanded = textView.showsSource
+            // 独占一段的本地图片：几何（预留行高与绘制矩形）由 `InlineImageLayout` 算。
+            let imageParagraphs = inlineImageParagraphs(in: text, spans: spans, textView: textView)
 
             let selection = textView.selectedRanges
             storage.beginEditing()
@@ -1805,6 +1927,10 @@ struct NoteEditorView: NSViewRepresentable {
             applyInlineMarks(inlineMarks, caret: caret, expanded: expanded, storage: storage)
             // 放在最后：`applyLists` 在光标段落会把整段前缀恢复原宽，缩进要再压回去。
             applyLineIndents(lineIndents, storage: storage)
+            // 图片段落改行高与 alt 宽度，必须排在所有设段落样式、字号的步骤之后。
+            applyInlineImages(
+                imageParagraphs, caretParagraph: caretParagraph, expanded: expanded, storage: storage
+            )
 
             storage.endEditing()
 
@@ -1823,6 +1949,10 @@ struct NoteEditorView: NSViewRepresentable {
             textView.quoteMarks = quoteMarks
             textView.tableBlocks = tableBlocks
             textView.caretParagraph = caretParagraph
+            textView.imageParagraphs = renderedImageParagraphs(
+                imageParagraphs, caretParagraph: caretParagraph, expanded: expanded
+            )
+            lastImageParagraphs = imageParagraphs
 
             textView.typingAttributes = Theme.typingAttributes()
             textView.selectedRanges = selection
@@ -1966,7 +2096,8 @@ struct NoteEditorView: NSViewRepresentable {
             guard !isApplyingStyles, !textView.hasMarkedText(), !textView.isComposingText else { return }
             guard !lastInlineMarks.isEmpty || !lastListMarkers.isEmpty || !lastQuoteMarks.isEmpty
                     || !lastTableBlocks.isEmpty || !lastHeadingMarkers.isEmpty
-                    || !lastLineIndents.isEmpty || !lastFenceLines.isEmpty else {
+                    || !lastLineIndents.isEmpty || !lastFenceLines.isEmpty
+                    || !lastImageParagraphs.isEmpty else {
                 return
             }
             let caret = parent.editable ? textView.selectedRange() : nil
@@ -1974,6 +2105,13 @@ struct NoteEditorView: NSViewRepresentable {
             // 行内标记按「光标是否在这一段里」切，光标在同一段内逐个字符挪也要跟着变。
             let caretKey = caret.map { "\($0.location)-\($0.length)" } ?? "none"
             guard caretParagraph != lastCaretParagraph || caretKey != lastCaretKey else { return }
+
+            // 光标进出图片段落：行高与 alt 宽度都要回退 / 压下去，走一次整篇重排。
+            // （回车后重排一次本来就发生；这里只是把「只动光标」这条路补齐。）
+            if isImageCaretParagraph(caretParagraph) != isImageCaretParagraph(lastCaretParagraph) {
+                restyle(force: true)
+                return
+            }
 
             storage.beginEditing()
             let expanded = textView.showsSource
@@ -1988,6 +2126,14 @@ struct NoteEditorView: NSViewRepresentable {
             lastCaretParagraph = caretParagraph
             lastCaretKey = caretKey
             textView.caretParagraph = caretParagraph
+        }
+
+        /// 光标段落是不是某个图片段落。
+        private func isImageCaretParagraph(_ range: NSRange?) -> Bool {
+            guard let range else { return false }
+            return lastImageParagraphs.contains {
+                InlineImageLayout.caretIsInside(range, $0.paragraphRange)
+            }
         }
 
         /// 列表行：段落缩进按层级算，行首标记**永远**压到 ≈ 0 宽。
@@ -2083,6 +2229,101 @@ struct NoteEditorView: NSViewRepresentable {
                 let range = NSRange(location: location + piece.range.location, length: piece.range.length)
                 guard let r = clamp(range, storage.length) else { continue }
                 storage.addAttributes(piece.attributes, range: r)
+            }
+        }
+
+        // MARK: 内联图片
+
+        /// 算图片段落的几何。换 vault 时先清解码缓存：路径没变，但内容已经是另一份库的了。
+        private func inlineImageParagraphs(
+            in text: String,
+            spans: EditorSpans,
+            textView: EditorTextView
+        ) -> [InlineImageParagraph] {
+            if imageVaultRoot != parent.vaultURL {
+                imageVaultRoot = parent.vaultURL
+                InlineImageStore.shared.clear()
+            }
+            guard parent.vaultURL != nil else {
+                return []
+            }
+            return InlineImageLayout.paragraphs(
+                in: text,
+                imageSpans: spans.images,
+                vaultRoot: parent.vaultURL,
+                maxWidth: InlineImageLayout.maxImageWidth(columnWidth: textView.currentLineWidth),
+                naturalSize: { InlineImageStore.shared.naturalSize(for: $0) }
+            )
+        }
+
+        /// 渲染态的图片段落：源码模式与光标所在那一段排除（那一段露源码）。
+        private func renderedImageParagraphs(
+            _ paragraphs: [InlineImageParagraph],
+            caretParagraph: NSRange?,
+            expanded: Bool
+        ) -> [InlineImageParagraph] {
+            guard !expanded else { return [] }
+            return paragraphs.filter {
+                !InlineImageLayout.caretIsInside(caretParagraph, $0.paragraphRange)
+            }
+        }
+
+        /// 图片段落：按显示高度预留行高，并把 alt 一起压宽。
+        ///
+        /// 光标落在这一段时什么都不做：整段回到源码（与标题、列表标记一致），
+        /// 行高也回到正文行高。正文一个字符不动。
+        private func applyInlineImages(
+            _ paragraphs: [InlineImageParagraph],
+            caretParagraph: NSRange?,
+            expanded: Bool,
+            storage: NSTextStorage
+        ) {
+            guard !paragraphs.isEmpty, !expanded else { return }
+            let ns = storage.string as NSString
+            for paragraph in paragraphs {
+                guard !InlineImageLayout.caretIsInside(caretParagraph, paragraph.paragraphRange),
+                      let whole = clamp(paragraph.paragraphRange, storage.length) else { continue }
+                storage.addAttribute(
+                    .paragraphStyle,
+                    value: Theme.inlineImageParagraph(lineHeight: paragraph.reservedLineHeight),
+                    range: whole
+                )
+                // `![` 与 `](路径)` 由行内标记那套压，alt 还没人管：这里补上，
+                // 这一行就只剩自绘的图片。
+                guard let alt = InlineImageLayout.altRange(in: ns, imageRange: paragraph.imageRange),
+                      let r = clamp(alt, storage.length) else { continue }
+                storage.addAttributes(Theme.zeroWidthAttributes(for: ns.substring(with: r)), range: r)
+            }
+        }
+
+        /// 列宽变了：图片的等比缩放结果跟着变，只重排这几段的段落样式与绘制尺寸。
+        ///
+        /// 从 `layout()` / `setFrameSize` 的调用链里进来，不在重排途中改属性存储
+        /// （下一次 runloop 再做）。
+        private func refitInlineImages(maxWidth: CGFloat) {
+            guard !lastImageParagraphs.isEmpty else { return }
+            let refitted = InlineImageLayout.refit(lastImageParagraphs, maxWidth: maxWidth)
+            guard refitted != lastImageParagraphs else { return }
+            lastImageParagraphs = refitted
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let textView = self.textView, let storage = textView.textStorage,
+                      !self.isApplyingStyles else { return }
+                self.isApplyingStyles = true
+                defer { self.isApplyingStyles = false }
+                let expanded = textView.showsSource
+                storage.beginEditing()
+                self.applyInlineImages(
+                    self.lastImageParagraphs,
+                    caretParagraph: textView.caretParagraph,
+                    expanded: expanded,
+                    storage: storage
+                )
+                storage.endEditing()
+                textView.imageParagraphs = self.renderedImageParagraphs(
+                    self.lastImageParagraphs,
+                    caretParagraph: textView.caretParagraph,
+                    expanded: expanded
+                )
             }
         }
 

@@ -414,6 +414,22 @@ enum Theme {
         return p
     }
 
+    /// 独占一段的图片：按图片显示高度预留行高，图片本身由 `EditorTextView` 自绘。
+    ///
+    /// 上下限设成同一个值：这一行的高度就是图片高度加两份内缩，与
+    /// `InlineImageLayout.imageRect(in:displaySize:)` 的纵向居中一致。
+    /// 段后距与正文一致（9），图片与下一段之间才不会贴在一起。
+    static func inlineImageParagraph(lineHeight: CGFloat) -> NSParagraphStyle {
+        let p = NSMutableParagraphStyle()
+        p.minimumLineHeight = lineHeight
+        p.maximumLineHeight = lineHeight
+        p.lineSpacing = 0
+        p.paragraphSpacing = 9
+        p.lineBreakMode = .byClipping
+        collapseTabStops(in: p)
+        return p
+    }
+
     // MARK: - 基础属性
 
     static func baseAttributes() -> [NSAttributedString.Key: Any] {

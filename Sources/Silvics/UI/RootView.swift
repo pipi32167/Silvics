@@ -130,6 +130,7 @@ struct RootView: View {
         DebugCapture.runConflictDrill(app)
         DebugCapture.seedConflictDemo(app)
         DebugCapture.applyCaretProbe()
+        DebugCapture.applyScrollProbe()
         DebugCapture.typeIfRequested()
         DebugCapture.startCursorProbe()
         DebugCapture.schedule()
@@ -259,6 +260,7 @@ private struct EditorPane: View {
                         resolvedKeys: app.resolvedKeys,
                         mentions: app.mentionDecorations(),
                         appearance: app.appearance,
+                        vaultURL: app.vaultURL,
                         onChange: { text in app.bodyDidChange(text) },
                         completionProvider: { query, limit in app.completionItems(query: query, limit: limit) },
                         onCreateNote: { title in app.createIfNeeded(title: title) },

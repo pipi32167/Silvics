@@ -18,6 +18,8 @@ private struct MarkdownMessageText: View {
             appearance: app.appearance,
             editable: false,
             rendersWikiLinks: true,
+            // 会话气泡不画内联图片：宽度只有一栏面板那么窄，而正文是模型输出，不解码图片。
+            vaultURL: nil,
             onChange: { _ in },
             completionProvider: { _, _ in [] },
             onCreateNote: { _ in nil },

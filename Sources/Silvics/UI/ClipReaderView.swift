@@ -87,6 +87,7 @@ struct ClipReaderView: View {
             appearance: app.appearance,
             editable: isEditing,
             rendersWikiLinks: false,
+            vaultURL: app.vaultURL,
             onChange: { value in
                 if isEditing { draftBody = value }
             },
