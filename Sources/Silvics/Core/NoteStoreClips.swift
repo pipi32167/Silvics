@@ -101,8 +101,11 @@ extension GRDBNoteRepository {
     ///
     /// 标题走 `ClipTitle.finalize`：清洗、兜底、日期式标题追加来源、重名追加来源或序号。
     /// 地址重复直接拦下；正文相同只由调用方提示，不在这里拦。
+    ///
+    /// `id` 由调用方先给：保存剪藏前要把远程图片下到 `attachments/<id>/`，
+    /// 那时就得知道落库的 id，否则正文里的路径和目录对不上。
     @discardableResult
-    func createClip(_ draft: ClipDraft) throws -> Note {
+    func createClip(_ draft: ClipDraft, id: String? = nil) throws -> Note {
         let body = draft.body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !body.isEmpty else { throw ClipError.emptyBody }
 
@@ -129,7 +132,7 @@ extension GRDBNoteRepository {
 
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         var note = Note(
-            id: Note.makeId(),
+            id: id ?? Note.makeId(),
             title: title,
             titleKey: TextNormalizer.key(title),
             body: body,

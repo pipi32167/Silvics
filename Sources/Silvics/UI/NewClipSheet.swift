@@ -36,26 +36,37 @@ struct NewClipSheet: View {
     @State private var isDropTargeted = false
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 0) {
             header
-            switch phase {
-            case .input:
-                inputForm
-            case .working(let step):
-                workingView(step)
-            case .preview:
-                previewForm
+                .padding(.horizontal, 18)
+                .padding(.top, 16)
+                .padding(.bottom, 12)
+            Divider()
+            // 只有中间这块滚：footer 挂在底边，内容再多、面板再矮也不会把它挤出去。
+            // 反过来（整块 VStack 一起排）不行：
+            // 内容超出固定高度时 VStack 不压缩，只是居中溢出，最后一行（footer）被窗口裁掉。
+            ScrollView(.vertical) {
+                VStack(alignment: .leading, spacing: 14) {
+                    content
+                    if let errorText {
+                        Label(errorText, systemImage: "exclamationmark.triangle.fill")
+                            .font(.system(size: 11))
+                            .foregroundStyle(.orange)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(18)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            if let errorText {
-                Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            Divider()
             footer
+                .padding(.horizontal, 18)
+                .padding(.vertical, 12)
         }
-        .padding(18)
-        .frame(width: 620, height: phase == .input ? 380 : 560, alignment: .topLeading)
+        .frame(width: 620)
+        // 高度可以缩到 260，但不超过 `panelHeight`：内容多了在 ScrollView 里滚，
+        // 窗口变矮则跟着缩，footer 始终在可视区内。
+        .frame(minHeight: 260, idealHeight: panelHeight, maxHeight: panelHeight)
         .overlay(
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .strokeBorder(Color.accentColor.opacity(isDropTargeted ? 0.8 : 0), lineWidth: 2)
@@ -72,9 +83,29 @@ struct NewClipSheet: View {
                ClipURL.normalized(text) != nil, urlText.isEmpty {
                 urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
-        }    }
+        }
+    }
+
+    /// 面板的目标高度。内容再多也不会把它撑高（超出部分在内容区里滚）。
+    private var panelHeight: CGFloat { phase == .input ? 420 : 560 }
+
+    @ViewBuilder
+    private var content: some View {
+        switch phase {
+        case .input: inputForm
+        case .working(let step): workingView(step)
+        case .preview: previewForm
+        }
+    }
 
     #if DEBUG
+    /// `SILVICS_CLIP_PASTE` 的值：是存在的文件就读它，否则当纯文本。
+    private func pasteSource(_ raw: String) -> String {
+        let path = (raw as NSString).expandingTildeInPath
+        if let text = try? String(contentsOfFile: path, encoding: .utf8) { return text }
+        return raw
+    }
+
     /// 仅取证：把面板直接放在预览、错误或 PDF 流程里，用来截稳定图。
     /// 走的是和真实流程一样的 `presentPreview` / `ingestFile` / 错误文案，不伪造界面。
     private func applyDebugStateIfRequested() {
@@ -92,6 +123,20 @@ struct NewClipSheet: View {
             urlText = raw
             isPasteMode = false
             Task { await ingestURL() }
+            return
+        }
+        // `SILVICS_CLIP_PASTE=<文件路径或纯文本>`：填进「粘贴正文」，用来截长正文与图片落盘。
+        // 配 `SILVICS_CLIP_AUTOSAVE=1` 时再走一遍真实的 `ingestPaste` → `save`，
+        // 截图里看到的就是真实保存的结果，不是伪造的界面状态。
+        if let raw = env["SILVICS_CLIP_PASTE"], !raw.isEmpty {
+            isPasteMode = true
+            pastedBody = pasteSource(raw)
+            if env["SILVICS_CLIP_AUTOSAVE"] == "1" {
+                Task {
+                    await ingestPaste()
+                    await save(useAI: false)
+                }
+            }
             return
         }
         if let mode = env["SILVICS_CLIP_STATE"] {
@@ -155,9 +200,10 @@ struct NewClipSheet: View {
                 TextField("标题（可空，留空由模型或正文首行决定）", text: $pastedTitle)
                     .textFieldStyle(.roundedBorder)
                     .font(.system(size: 12))
+                // 高度写死：外面是 ScrollView，给弹性高度的 TextEditor 会让面板自己撑高。
                 TextEditor(text: $pastedBody)
                     .font(.system(size: 12))
-                    .frame(minHeight: 220)
+                    .frame(height: 240)
                     .padding(6)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -224,7 +270,8 @@ struct NewClipSheet: View {
                 .font(.system(size: 10.5))
                 .foregroundStyle(.tertiary)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 60)
     }
 
     // MARK: - 预览
@@ -242,7 +289,7 @@ struct NewClipSheet: View {
                     .foregroundStyle(.secondary)
                 TextEditor(text: $previewSummary)
                     .font(PanelFont.text())
-                    .frame(minHeight: 110)
+                    .frame(height: 150)
                     .padding(6)
                     .background(
                         RoundedRectangle(cornerRadius: 8, style: .continuous)
@@ -335,9 +382,14 @@ struct NewClipSheet: View {
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             case .preview:
+                // 保存时会先把正文里的远程图片下到 vault，可能要等几秒：给个转圈，别让人以为卡死。
+                if isSaving {
+                    ProgressView()
+                        .controlSize(.small)
+                }
                 Button("返回") { phase = .input }
-                Button("仅保存正文") { save(useAI: false) }
-                Button("保存") { save(useAI: true) }
+                Button("仅保存正文") { Task { await save(useAI: false) } }
+                Button("保存") { Task { await save(useAI: true) } }
                     .keyboardShortcut(.defaultAction)
                     .disabled(previewTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
             }
@@ -491,15 +543,17 @@ struct NewClipSheet: View {
         phase = .preview
     }
 
-    private func save(useAI: Bool) {
+    /// 保存。`saveClip` 会先把正文里的远程图片落到本地 vault，所以是异步的。
+    private func save(useAI: Bool) async {
         guard var draft else { return }
         isSaving = true
+        defer { isSaving = false }
         draft.title = previewTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.summary = useAI ? previewSummary : ""
         draft.tags = useAI ? previewTags : []
         if !useAI { draft.aiState = .pending }
         do {
-            _ = try app.saveClip(draft)
+            _ = try await app.saveClip(draft)
             dismiss()
         } catch let error as ClipError {
             if case .duplicateURL(let noteId, _) = error {
@@ -514,7 +568,6 @@ struct NewClipSheet: View {
         } catch {
             errorText = error.localizedDescription
         }
-        isSaving = false
     }
 
     private func addTag() {

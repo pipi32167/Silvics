@@ -44,6 +44,8 @@ final class AppState: ObservableObject {
     @Published private(set) var providerSettings = ProviderSettings()
     /// 剪藏设置。改动即时生效并落 UserDefaults。
     @Published var clipSettings = ClipSettings.load()
+    /// 保存剪藏时下载正文图片的通道。单测换成假 HTTP，不联网。
+    var clipImageFetcher: any ClipImageFetching = URLSessionClipImageFetcher()
 
     // MARK: - AI 提问
 

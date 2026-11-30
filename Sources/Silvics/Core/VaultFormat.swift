@@ -8,6 +8,7 @@ import Foundation
 ///   notes/<id>.md        真相层：frontmatter + 正文
 ///   journal/<日期>.md    日记，按类型落目录
 ///   templates/<名字>.md  日记模板，只读
+///   attachments/<id>/    剪藏正文里的图片，按笔记 id 分目录（不进 manifest）
 ///   manifest.json        内容索引：条数与每篇哈希
 ///   .base/<id>.md        上次同步时的版本，三方合并的 base（不进 git）
 ///   .conflicts/          合并不了的两份原文（不进 git）
