@@ -126,6 +126,7 @@ struct RootView: View {
         DebugCapture.runConflictDrill(app)
         DebugCapture.seedConflictDemo(app)
         DebugCapture.applyCaretProbe()
+        DebugCapture.typeIfRequested()
         DebugCapture.startCursorProbe()
         DebugCapture.schedule()
     }

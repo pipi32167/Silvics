@@ -1527,6 +1527,121 @@ enum DebugCapture {
         }
     }
 
+    /// 仅取证：`SILVICS_TYPE=<文本>` 在真编辑器里逐字键入，走真实 `insertText` / `insertNewline` 链路。
+    ///
+    /// 为什么需要：回车续行、`[[]]` 这类问题只在「光标 + 键入」之后才出现，
+    /// 光把成品正文写进库（`SILVICS_SHOW=lists`）拍不到。
+    ///
+    /// - 文本里的 `\n` 当回车处理（环境变量写 `\\n`）。
+    /// - `SILVICS_TYPE_AT=<关键字>`：先把光标挪到含该关键字的**行尾**，再开始键入。
+    @MainActor
+    static func typeIfRequested(after delay: TimeInterval = 1.2) {
+        guard ProcessInfo.processInfo.environment["SILVICS_TYPE"] != nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let textView = findEditorTextView() else {
+                print("[type] 找不到编辑器，跳过")
+                return
+            }
+            typeIntoEditor(textView)
+        }
+    }
+
+    /// 把 `SILVICS_TYPE` 的文本键入给定编辑区。离屏通道直接调这个（那边没有窗口可查）。
+    @MainActor
+    static func typeIntoEditor(_ textView: EditorTextView) {
+        guard let escaped = ProcessInfo.processInfo.environment["SILVICS_TYPE"], !escaped.isEmpty else { return }
+        // 环境变量里写不了真换行，`\n` 两个字符当回车。
+        let raw = escaped.replacingOccurrences(of: "\\n", with: "\n")
+        textView.window?.makeFirstResponder(textView)
+        if let anchor = ProcessInfo.processInfo.environment["SILVICS_TYPE_AT"], !anchor.isEmpty {
+            let ns = textView.string as NSString
+            let found = ns.range(of: anchor)
+            if found.location != NSNotFound {
+                let line = ns.paragraphRange(for: NSRange(location: found.location, length: 0))
+                var end = line.location + line.length
+                if end > line.location, ns.character(at: end - 1) == 0x0A { end -= 1 }
+                textView.setSelectedRange(NSRange(location: end, length: 0))
+            } else {
+                print("[type] 找不到锚点「\(anchor)」，改从当前光标位置键入")
+            }
+        }
+        for character in raw {
+            if character == "\n" {
+                textView.insertNewline(nil)
+            } else {
+                textView.insertText(String(character), replacementRange: textView.selectedRange())
+            }
+        }
+        textView.layoutSubtreeIfNeeded()
+        print("[type] 键入完成，正文尾部=\(String(textView.string.suffix(40)).debugDescription)")
+        dumpEditorState(textView)
+        fflush(stdout)
+    }
+
+    /// `SILVICS_TYPE_DUMP=1`：把键入后每段的字体、kern、缩进与列表/代码块区间写进日志。
+    ///
+    /// 只看截图分不清「行高不对」到底是不是字体变了，这里把属性值一并留成证据。
+    @MainActor
+    static func dumpEditorState(_ textView: EditorTextView) {
+        guard ProcessInfo.processInfo.environment["SILVICS_TYPE_DUMP"] == "1" else { return }
+        let ns = textView.string as NSString
+        print("[dump] 列表标记 \(textView.listMarkers.count) 代码块 \(textView.codeBlockRanges.count) 源码态=\(textView.showsSource) 复选框 \(textView.todoCheckboxCount)")
+        let manager = textView.textLayoutManager
+        print("[dump] TextKit2=\(manager == nil ? "已退回 TextKit 1（textLayoutManager=nil）" : "ok") 文档区间=\(String(describing: manager?.documentRange)) 容器=\(String(describing: textView.textContainer.map { $0.size })) 视图=\(textView.bounds) 第一响应=\(textView.window?.firstResponder === textView)")
+        if let manager {
+            var fragments = 0
+            manager.enumerateTextLayoutFragments(from: nil, options: [.ensuresLayout]) { _ in
+                fragments += 1
+                return true
+            }
+            print("[dump] 排版片段 \(fragments) 个")
+        }
+        for line in 0..<ns.components(separatedBy: "\n").count {
+            let paragraph = ns.paragraphRange(for: NSRange(location: min(lineStart(ns, line), max(0, ns.length - 1)), length: 0))
+            guard paragraph.location < ns.length else { continue }
+            let font = textView.textStorage?.attribute(.font, at: paragraph.location, effectiveRange: nil) as? NSFont
+            let kern = textView.textStorage?.attribute(.kern, at: paragraph.location, effectiveRange: nil)
+            let style = textView.textStorage?.attribute(.paragraphStyle, at: paragraph.location, effectiveRange: nil) as? NSParagraphStyle
+            let text = ns.substring(with: NSRange(location: paragraph.location, length: min(paragraph.length, 20)))
+            print("[dump] 行\(line) 字体=\(font?.fontName ?? "nil")@\(font?.pointSize ?? 0) kern=\(String(describing: kern)) 缩进=\(style?.firstLineHeadIndent ?? -1) 首行高=\(String(describing: lineHeight(textView, at: paragraph.location))) 正文=\(text.debugDescription)")
+        }
+    }
+
+    private static func lineStart(_ ns: NSString, _ line: Int) -> Int {
+        var offset = 0
+        var current = 0
+        while current < line {
+            let newline = ns.range(of: "\n", range: NSRange(location: offset, length: ns.length - offset))
+            guard newline.location != NSNotFound else { break }
+            offset = newline.location + 1
+            current += 1
+        }
+        return offset
+    }
+
+    /// 某段第一视觉行的高度（pt）。
+    @MainActor
+    private static func lineHeight(_ textView: NSTextView, at location: Int) -> String {
+        guard let manager = textView.textLayoutManager else { return "nil" }
+        let ns = textView.string as NSString
+        guard ns.length > 0 else { return "nil" }
+        let clamped = min(max(0, location), ns.length - 1)
+        let paragraph = ns.paragraphRange(for: NSRange(location: clamped, length: 0))
+        guard let start = manager.location(manager.documentRange.location, offsetBy: paragraph.location),
+              let end = manager.location(start, offsetBy: paragraph.length),
+              let range = NSTextRange(location: start, end: end) else { return "nil" }
+        manager.ensureLayout(for: range)
+        var top = CGFloat.greatestFiniteMagnitude
+        var bottom = -CGFloat.greatestFiniteMagnitude
+        manager.enumerateTextSegments(in: range, type: .standard, options: []) { _, frame, _, _ in
+            top = min(top, frame.minY)
+            bottom = max(bottom, frame.maxY)
+            return true
+        }
+        guard bottom > top else { return "nil" }
+        return String(format: "%.2f", bottom - top)
+    }
+
     /// 仅取证：`SILVICS_CURSOR_PROBE=1` 时每 0.5 秒打印一次指针状态。
     ///
     /// 指针形状截不进图（`screencapture -C` 在本机不画光标），

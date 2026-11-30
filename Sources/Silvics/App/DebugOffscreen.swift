@@ -193,6 +193,10 @@ enum OffscreenCapture {
         // 编辑器（NSTextView）也要等这一轮才把排版算完。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
             app.clearStatus()
+            // `SILVICS_TYPE`：渲染前把正文键完，截的是「输入之后」的态（issue #58 E1 / E3）。
+            if let editor = largestTextView(in: hosting) as? EditorTextView {
+                DebugCapture.typeIntoEditor(editor)
+            }
             forceLayout(hosting, label: "第 2 轮")
             dumpTree(hosting)
             render(hosting, size: size, path: path)
