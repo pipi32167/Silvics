@@ -10,7 +10,7 @@ import SwiftUI
 ///
 /// 两个环境变量：
 /// - `SILVICS_CAPTURE=/tmp/reports/x.png`：图片路径前缀。有多个可见窗口时追加 `-1`、`-2`。
-/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result`：启动后直接打开对应面板，便于截取。
+/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note`：启动后直接打开对应面板，便于截取。
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
 enum DebugCapture {
@@ -205,6 +205,8 @@ enum DebugCapture {
             case "link-demo": seedLinkDemo(app)
             case "clip-images": seedClipImageDemo(app)
             case "image-demo": seedImageNoteDemo(app)
+            case "inline-images": seedInlineImagesDemo(app, editable: false)
+            case "inline-images-note": seedInlineImagesDemo(app, editable: true)
             case "ai-link-demo": seedAIWikiLinkDemo(app)
             case "indent", "indent-demo": seedIndentDemo(app)
             case "tables", "tables-demo": seedTablesDemo(app)
@@ -785,6 +787,132 @@ enum DebugCapture {
         if let match = app.clipSummaries.first(where: { $0.title == "图片渲染演示" }) {
             app.select(match.id)
         }
+    }
+
+    /// 仅取证：`SILVICS_SHOW=inline-images` 造一篇带本地图片的内联图片演示剪藏。
+    ///
+    /// 正文里三张本地图片尺寸不同（宽、方、竖），另有远程与缺失各一张：
+    /// 截图要能看出「本地渲染 / 宽高比 / 远程与缺失维持 alt」三件事。
+    /// 剪藏阅读是只读的（`caretParagraph` 恒为 nil，整篇渲染态），
+    /// 「光标进图片段落露源码」另用 `SILVICS_SHOW=inline-images-note` 的可编辑同文笔记截。
+    @MainActor
+    private static func seedInlineImagesDemo(_ app: AppState, editable: Bool) {
+        writeInlineImageFixtures(app: app)
+        let body = inlineImagesDemoBody
+
+        if editable {
+            let title = "内联图片演示（可编辑）"
+            if let existing = app.summaries.first(where: { $0.title == title }) {
+                app.select(existing.id)
+            } else if let note = app.createNote(title: title) {
+                app.select(note.id)
+            }
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+            app.selectModule(.notes)
+            app.applyScope(.note(.all))
+            return
+        }
+
+        let title = "内联图片演示"
+        if app.clipSummaries.first(where: { $0.title == title }) == nil {
+            let draft = ClipDraft(
+                url: "https://example.com/clip-inline-images",
+                title: title,
+                site: "少数派",
+                body: body,
+                summary: "内联图片演示",
+                tags: ["截图"],
+                status: .read,
+                aiState: .done
+            )
+            _ = try? app.repo.createClip(draft)
+        }
+        app.refreshClips()
+        app.selectModule(.clips)
+        app.applyScope(.clip(.all))
+        if let match = app.clipSummaries.first(where: { $0.title == title }) {
+            app.select(match.id)
+        }
+    }
+
+    /// 内联图片演示的正文：三张本地（宽 / 方 / 竖）+ 远程 + 缺失。
+    private static let inlineImagesDemoBody = """
+    正文首行：下面三张是本地图片，渲染态按原比例显示，宽度各不相同。
+
+    ![宽图 1600×400](attachments/n-inline-img/wide.png)
+
+    ![方图 300×150](attachments/n-inline-img/square.png)
+
+    ![竖图 200×300](attachments/n-inline-img/tall.png)
+
+    正文末尾：这一行文字的位置与改动前一致。
+
+    ![超高 600×1600](attachments/n-inline-img/very-tall.png)
+
+    ![远程图片](https://example.com/photo.png)
+
+    ![缺失图片](attachments/n-inline-img/missing.png)
+
+    上面两张不是本地文件，应显示 alt 文字，不联网、不报错。
+    """
+
+    /// 把三张演示图写进 vault 的附件目录（只写不存在的，重复跑不覆盖）。
+    @MainActor
+    private static func writeInlineImageFixtures(app: AppState) {
+        let dir = ClipAttachments.directory(noteID: "n-inline-img", vaultURL: app.vaultURL)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let fixtures: [(name: String, size: NSSize, color: NSColor)] = [
+            // 三张挑成一张窗口截图装得下的一列，宽度各不相同：1600 宽那张盖到宽度上限，
+            // 另两张按原尺寸（不放大）。`very-tall` 盖到高度上限（1600 高压到 480），
+            // 出现在「远程 / 缺失」那张滚动截图里。
+            ("wide.png", NSSize(width: 1600, height: 400), .systemBlue),
+            ("square.png", NSSize(width: 300, height: 150), .systemGreen),
+            ("tall.png", NSSize(width: 200, height: 300), .systemOrange),
+            ("very-tall.png", NSSize(width: 600, height: 1600), .systemPurple),
+        ]
+        for fixture in fixtures {
+            let url = dir.appendingPathComponent(fixture.name)
+            guard !FileManager.default.fileExists(atPath: url.path) else { continue }
+            guard let data = inlineImagePNG(
+                size: fixture.size,
+                color: fixture.color,
+                label: "\(Int(fixture.size.width))×\(Int(fixture.size.height))"
+            ) else { continue }
+            try? data.write(to: url)
+        }
+    }
+
+    /// 一张带尺寸标注的纯色 PNG。标注是为了截图里一眼看出哪张图是哪个尺寸。
+    private static func inlineImagePNG(size: NSSize, color: NSColor, label: String) -> Data? {
+        guard let rep = NSBitmapImageRep(
+            bitmapDataPlanes: nil,
+            pixelsWide: Int(size.width),
+            pixelsHigh: Int(size.height),
+            bitsPerSample: 8,
+            samplesPerPixel: 4,
+            hasAlpha: true,
+            isPlanar: false,
+            colorSpaceName: .deviceRGB,
+            bytesPerRow: 0,
+            bitsPerPixel: 0
+        ) else { return nil }
+        NSGraphicsContext.saveGraphicsState()
+        NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: rep)
+        color.setFill()
+        NSBezierPath(rect: NSRect(origin: .zero, size: size)).fill()
+        let attributes: [NSAttributedString.Key: Any] = [
+            .font: NSFont.systemFont(ofSize: 48, weight: .semibold),
+            .foregroundColor: NSColor.white,
+        ]
+        let text = label as NSString
+        let textSize = text.size(withAttributes: attributes)
+        text.draw(
+            at: NSPoint(x: (size.width - textSize.width) / 2, y: (size.height - textSize.height) / 2),
+            withAttributes: attributes
+        )
+        NSGraphicsContext.restoreGraphicsState()
+        return rep.representation(using: .png, properties: [:])
     }
 
     /// 仅取证：`SILVICS_SHOW=ai-link-demo` 塞一段含 `[[ ]]` 的 AI 会话，供 `SILVICS_SELFTEST=ai-link` 用。
@@ -1903,6 +2031,31 @@ enum DebugCapture {
     private static func textViews(in view: NSView, into out: inout [NSTextView]) {
         if let textView = view as? NSTextView { out.append(textView) }
         for sub in view.subviews { textViews(in: sub, into: &out) }
+    }
+
+    /// 仅用于取证：`SILVICS_SCROLL=<文本>` 把含该文本的位置滚进可见区。
+    ///
+    /// 内联图片演示的一篇里上半是本地图、下半是远程 / 缺失对照，一张窗口截图装不下，
+    /// 靠它把要拍的那一段滚进屏幕（不拖动滚动条，也不能靠鼠标）。
+    @MainActor
+    static func applyScrollProbe(after delay: TimeInterval = 1.6) {
+        guard let keyword = ProcessInfo.processInfo.environment["SILVICS_SCROLL"],
+              !keyword.isEmpty else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let textView = findEditorTextView() else {
+                print("[scroll] 找不到编辑器，跳过")
+                return
+            }
+            let ns = textView.string as NSString
+            let range = ns.range(of: keyword)
+            guard range.location != NSNotFound else {
+                print("[scroll] 正文里找不到「\(keyword)」")
+                return
+            }
+            textView.scrollRangeToVisible(range)
+            print("[scroll] \(keyword) -> location=\(range.location)")
+            fflush(stdout)
+        }
     }
 
     /// 仅用于取证：`SILVICS_CARET=<文本>` 把光标放到含该文本的段落。
