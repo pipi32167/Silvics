@@ -11,13 +11,15 @@ struct WikiCursorState: Equatable {
     var commandHeld: Bool
     /// 指针是否落在引用上。
     var overLink: Bool
+    /// 这个视图里的引用是不是普通点击就跳转（只读视图，如 AI 会话气泡）。
+    var opensOnPlainClick: Bool = false
 
     /// 该主动设置的指针。`nil` 表示不干预，交给 AppKit 按 cursor rect 处理。
     var cursor: NSCursor? {
         guard overLink else { return nil }
-        return commandHeld ? .pointingHand : .iBeam
+        return commandHeld || opensOnPlainClick ? .pointingHand : .iBeam
     }
 
     /// 是否要把引用区注册成手型 cursor rect。
-    var registersHandRects: Bool { commandHeld }
+    var registersHandRects: Bool { commandHeld || opensOnPlainClick }
 }

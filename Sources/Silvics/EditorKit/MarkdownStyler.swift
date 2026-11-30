@@ -11,6 +11,12 @@ struct EditorSpans {
     var blockQuotes: [NSRange] = []
     var listItems: [NSRange] = []
     var markdownLinks: [NSRange] = []
+    /// 图片 `![alt](url)` 的整段区间（含 `![` 与 `](url)`）。
+    ///
+    /// 图片与链接分开收：链接的头部是 `[`，图片是 `![`，压宽时要呑掉两个字符；
+    /// 分成两个数组比在同一个数组里猜“这一条是链接还是图片”干净，
+    /// 调用方（染色 / 压宽）各取所需。
+    var images: [NSRange] = []
     /// 标题行首的 `#` 前缀，单独淡化。
     var headingMarkers: [NSRange] = []
 }
@@ -137,6 +143,7 @@ enum MarkdownStyler {
         spans.blockQuotes = collector.blockQuotes.compactMap(nsRange)
         spans.listItems = collector.listItems.compactMap(nsRange)
         spans.markdownLinks = collector.links.compactMap(inlineRange)
+        spans.images = collector.images.compactMap(inlineRange)
         spans.headingMarkers = headingMarkerRanges(in: text)
         return spans
     }
@@ -351,6 +358,12 @@ enum MarkdownStyler {
                 InlineSyntaxMark(range: $0, owner: span)
             }
         }
+        // 图片：头是 `![`（两个字符）、尾是 `](url)`，压完只留 alt 文字。
+        for span in spans.images {
+            out += linkDelimiterRanges(in: ns, span: span, leadingLength: 2).map {
+                InlineSyntaxMark(range: $0, owner: span)
+            }
+        }
         for link in links ?? WikiScanner.scan(text) {
             let range = link.nsRange(in: text)
             guard range.length >= 4, range.location + range.length <= ns.length else { continue }
@@ -397,17 +410,24 @@ enum MarkdownStyler {
         return (show, hide)
     }
 
-    /// 链接的定界符：头 `[`、尾 `](url)`。
+    /// 链接 / 图片的定界符：头 `[`（图片是 `![`）、尾 `](url)`。
     ///
-    /// 渲染态只留链接文字（Typora 同），光标进这一段才把原文露出来。
-    static func linkDelimiterRanges(in ns: NSString, span: NSRange) -> [NSRange] {
-        guard span.length >= 3, span.location >= 0,
+    /// 渲染态只留链接文字 / 图片说明（Typora 同），光标进这一段才把原文露出来。
+    /// - Parameter leadingLength: 头部标记的长度：链接 1（`[`），图片 2（`![`）。
+    static func linkDelimiterRanges(
+        in ns: NSString,
+        span: NSRange,
+        leadingLength: Int = 1
+    ) -> [NSRange] {
+        guard leadingLength >= 1,
+              span.length > leadingLength + 1, span.location >= 0,
               span.location + span.length <= ns.length else { return [] }
         let start = span.location
         let end = span.location + span.length
         var out: [NSRange] = []
-        if ns.character(at: start) == UInt16(UInt8(ascii: "[")) {
-            out.append(NSRange(location: start, length: 1))
+        // 头部标记的最后一个字符必须是 `[`，否则这一条不是链接 / 图片。
+        if ns.character(at: start + leadingLength - 1) == UInt16(UInt8(ascii: "[")) {
+            out.append(NSRange(location: start, length: leadingLength))
         }
         // `](url)` 在段尾：从后往前找 `](`。
         var index = end - 1
@@ -903,6 +923,7 @@ enum MarkdownStyler {
         var blockQuotes: [SourceRange?] = []
         var listItems: [SourceRange?] = []
         var links: [SourceRange?] = []
+        var images: [SourceRange?] = []
 
         mutating func visitHeading(_ heading: Heading) {
             headings.append((heading.level, heading.range))
@@ -933,6 +954,11 @@ enum MarkdownStyler {
         mutating func visitLink(_ link: Link) {
             links.append(link.range)
             descendInto(link)
+        }
+        /// 图片也得收：不收的话 `![alt](路径)` 的 `![` 与 `](路径)` 不在 spans 里，
+        /// 渲染态压不掉，整段原始 Markdown 就显在屏幕上。
+        mutating func visitImage(_ image: Image) {
+            images.append(image.range)
         }
     }
 }

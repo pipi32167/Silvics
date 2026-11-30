@@ -75,6 +75,8 @@ final class EditorTextView: NSTextView {
     var onEscape: (() -> Bool)?
     /// `⌘⇧K`：把光标所在提及转成引用。返回 true 表示已处理。
     var onConvertMention: (() -> Bool)?
+    /// `⌘K`：把选区包成 Markdown 链接。返回 true 表示已处理。
+    var onInsertMarkdownLink: (() -> Bool)?
 
     /// 撤销/重做交给 `Coordinator` 的自管撤销栈（issue #35）。
     ///
@@ -601,7 +603,9 @@ final class EditorTextView: NSTextView {
     }
 
     override func mouseDown(with event: NSEvent) {
-        if event.modifierFlags.contains(.command),
+        // 可编辑视图要按住 ⌘ 才跳转：普通点击得先给拖选与插入点让路。
+        // 只读视图（AI 会话气泡）没有插入点要保，引用按普通点击就是链接。
+        if (event.modifierFlags.contains(.command) || !isEditable),
            let target = wikiTarget(at: event) {
             onOpenWikiLink?(target)
             return
@@ -652,7 +656,12 @@ final class EditorTextView: NSTextView {
         let flags = debugModifierOverride ?? NSEvent.modifierFlags
         let point = debugPointerOverride ?? pointerLocation()
         let overLink = bounds.contains(point) && wikiTarget(at: point) != nil
-        return WikiCursorState(commandHeld: flags.contains(.command), overLink: overLink)
+        // 只读视图里的引用不用按 ⌘（见 `mouseDown`），指针也得相应直接给手型。
+        return WikiCursorState(
+            commandHeld: flags.contains(.command),
+            overLink: overLink,
+            opensOnPlainClick: !isEditable
+        )
     }
 
     private func pointerLocation() -> NSPoint {
@@ -909,6 +918,13 @@ final class EditorTextView: NSTextView {
            onConvertMention?() == true {
             return
         }
+        // ⌘K 只在编辑区里拦：搜索框、AI 输入框都是普通 NSTextField，走它们自己的行为。
+        if event.modifierFlags.contains(.command),
+           !event.modifierFlags.contains(.shift),
+           event.charactersIgnoringModifiers?.lowercased() == "k",
+           onInsertMarkdownLink?() == true {
+            return
+        }
         if event.modifierFlags.contains(.command),
            !event.modifierFlags.contains(.shift),
            event.charactersIgnoringModifiers == "/" {
@@ -1001,6 +1017,10 @@ struct NoteEditorView: NSViewRepresentable {
     var compact: Bool = false
     /// 高度跟着正文走。给 SwiftUI 的 `sizeThatFits` 用，气泡里不需要内层滚动（issue #50）。
     var autoHeight: Bool = false
+    /// 选区停下来后回报选中的文字（防抖见 `QuoteSelection`）。
+    ///
+    /// 只在「非空选区」时回报：点一下取消选择不调。不接这个回调的视图（AI 气泡）不报。
+    var onTextSelection: ((String) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1149,6 +1169,8 @@ struct NoteEditorView: NSViewRepresentable {
         private var charactersSinceBreak = 0
         /// 停笔后提交本次操作的定时器。
         private var idleCommitWork: DispatchWorkItem?
+        /// 选区引用的防抖定时器（issue #58 R4）。
+        private var quoteWork: DispatchWorkItem?
         /// 最后一次键入所在的段落。光标换段落时提交本次操作。
         private var lastEditParagraph: NSRange?
         /// 正在进行中的一次修改操作。
@@ -1330,6 +1352,8 @@ struct NoteEditorView: NSViewRepresentable {
             completion.hide()
             idleCommitWork?.cancel()
             idleCommitWork = nil
+            quoteWork?.cancel()
+            quoteWork = nil
             pendingEdit = nil
             undoStack.removeAll()
             textView?.onUndo = nil
@@ -1348,6 +1372,7 @@ struct NoteEditorView: NSViewRepresentable {
             }
             textView.onUndo = { [weak self] in self?.performUndo() ?? false }
             textView.onRedo = { [weak self] in self?.performRedo() ?? false }
+            textView.onInsertMarkdownLink = { [weak self] in self?.insertMarkdownLink() ?? false }
             textView.canUndoAction = { [weak self] in self?.canUndo ?? false }
             textView.canRedoAction = { [weak self] in self?.canRedo ?? false }
             textView.onToggleSourceMode = { [weak self, weak textView] in
@@ -1485,6 +1510,54 @@ struct NoteEditorView: NSViewRepresentable {
             didReceiveExternalText(text)
             restyle(force: true)
             parent.onChange(text)
+        }
+
+        /// ⌘K 取地址用的剪贴板。测试里替换掉，不碰真实剪贴板。
+        var clipboardText: () -> String? = { NSPasteboard.general.string(forType: .string) }
+
+        /// `⌘K`：把选区包成 Markdown 链接。走 `shouldChangeText`，可撤销。
+        ///
+        /// 三条分支（见 `MarkdownLinkInserter.edit`）：有选区则有地址时选区停在文字上、
+        /// 没地址时光标进括号；没选区时插入 `[](地址)`，光标停在方括号里等标题。
+        func insertMarkdownLink() -> Bool {
+            guard let textView,
+                  let edit = MarkdownLinkInserter.edit(
+                      selection: textView.selectedRange(),
+                      text: textView.string,
+                      clipboard: clipboardText()
+                  ) else { return false }
+            guard textView.shouldChangeText(in: edit.range, replacementString: edit.replacement) else {
+                return false
+            }
+            textView.textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
+            textView.didChangeText()
+            textView.setSelectedRange(edit.selection)
+            // 一次插入 = 一步撤销（issue #35）。
+            commitPendingEdit(named: "插入链接")
+            return true
+        }
+
+        /// 选区停下来后把选中的文字交给外部（AI 面板自动引用，issue #58 R4）。
+        ///
+        /// 每次选区变化都重排一次定时器，只有最后一次真的报出去，这就是防抖。
+        /// 空选区、纯空白、输入法组字期间一律不报（见 `QuoteSelection.shouldReport`），
+        /// 所以「点一下取消选择」不会把已有的引用清掉。
+        private func scheduleQuoteReport() {
+            quoteWork?.cancel()
+            quoteWork = nil
+            guard let textView, let report = parent.onTextSelection else { return }
+            guard !textView.isComposingText, !textView.hasMarkedText() else { return }
+            let work = DispatchWorkItem { [weak self] in
+                guard let self, let textView = self.textView else { return }
+                let selection = textView.selectedRange()
+                let composing = textView.isComposingText || textView.hasMarkedText()
+                guard QuoteSelection.shouldReport(
+                    selection: selection, text: textView.string, composing: composing
+                ) else { return }
+                report((textView.string as NSString).substring(with: selection))
+            }
+            quoteWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + QuoteSelection.debounce, execute: work)
         }
 
         /// `⌘⇧K`：把光标所在提及转成 `[[引用]]`。走 `shouldChangeText`，可撤销。
@@ -1649,12 +1722,56 @@ struct NoteEditorView: NSViewRepresentable {
                 // 行中间留 2.6–3.6 pt 空洞，`**加粗**` 一多正文就散了。
                 storage.addAttributes(Theme.zeroWidthAttributes(for: marker), range: r)
             }
+            // 标记自己的区间 → 所属那一段。`splitInline` 只回区间，恢复字号要知道它属于谁。
+            var ownerByRange: [String: NSRange] = [:]
+            for mark in marks { ownerByRange[inlineMarkKey(mark.range)] = mark.owner }
             for range in split.show {
                 guard let r = clamp(range, storage.length) else { continue }
-                // 只撤 kern、换字色：字重 / 等宽字号留给所属 span，露出来的就是原文。
+                // 撤 kern 只还原来宽度，字号得按所属那一段补回去：压宽时那是 0.1 pt，
+                // 光撤 kern 的话标记仍是 0.1 pt，光标进来照样看不见（issue #58 R2）。
                 storage.removeAttribute(.kern, range: r)
+                storage.addAttribute(
+                    .font,
+                    value: revealFont(
+                        owner: ownerByRange[inlineMarkKey(range)], marks: marks, storage: storage
+                    ),
+                    range: r
+                )
                 storage.addAttribute(.foregroundColor, value: Theme.syntaxMarkActive, range: r)
             }
+        }
+
+        private func inlineMarkKey(_ range: NSRange) -> String {
+            "\(range.location):\(range.length)"
+        }
+
+        /// 标记露出来时该用的字体：所属那一段里第一个**非标记**字符的字体。
+        ///
+        /// 不能写死 `Theme.bodyFont`：标记可能落在标题（28.6 pt）、行内代码（13.5 pt 等宽）
+        /// 或加粗段（同字号、更重的字重）里，露出来的字要与那一行的正文一致。
+        /// 整段都是标记（如 `***`）时退回正文字体。
+        private func revealFont(
+            owner: NSRange?,
+            marks: [InlineSyntaxMark],
+            storage: NSTextStorage
+        ) -> NSFont {
+            guard let owner, owner.length > 0 else { return Theme.bodyFont }
+            let end = min(owner.location + owner.length, storage.length)
+            var index = max(0, owner.location)
+            while index < end {
+                if let covering = marks.first(where: {
+                    index >= $0.range.location && index < $0.range.location + $0.range.length
+                }) {
+                    // 整段跳过这一处标记，取它后面那个可见字符。
+                    index = covering.range.location + covering.range.length
+                    continue
+                }
+                if let font = storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont {
+                    return font
+                }
+                index += 1
+            }
+            return Theme.bodyFont
         }
 
         /// 围栏行（` ```swift ` / ` ``` `）：渲染态整行折殁，光标进入才恢复。
@@ -1915,6 +2032,12 @@ struct NoteEditorView: NSViewRepresentable {
                 guard let r = clamp(range, storage.length) else { continue }
                 storage.addAttribute(.foregroundColor, value: Theme.linkText, range: r)
             }
+            // 图片：`![alt](路径)` 的 `![` 与 `](路径)` 同样被压宽，剩下的 alt 文字
+            // 按链接色画（本地路径与远程 URL 一个待遇）。
+            for range in spans.images {
+                guard let r = clamp(range, storage.length) else { continue }
+                storage.addAttribute(.foregroundColor, value: Theme.linkText, range: r)
+            }
         }
 
         private func applyBlocks(
@@ -2073,6 +2196,8 @@ struct NoteEditorView: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             // 光标移动要重算「哪一段露源码」，但不能重排全篇（否则滚动会跳）。
             refreshSyntaxMarksForCaret()
+            // 选中一段：防抖后把文字交出去（AI 面板自动引用，issue #58 R4）。
+            scheduleQuoteReport()
             // 光标移动时刷新补全的候选（在同一条引用内左右移动）
             if completion.isVisible {
                 refreshCompletionIfNeeded()
