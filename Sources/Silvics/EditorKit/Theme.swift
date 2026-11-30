@@ -12,6 +12,8 @@ enum Theme {
     /// 应用外观设置。只在主线程调用。
     static func apply(_ settings: AppearanceSettings) {
         appearance = settings.clamped
+        // 行高缓存跟着外观走：换了字号 / 字体族要重新量。
+        cachedBodyLineHeight = nil
     }
 
     // MARK: - 字体
@@ -239,17 +241,40 @@ enum Theme {
     ///
     /// `firstLineHeadIndent` 与 `headIndent` 相同：首行与软换行后的行左缘一致。
     /// 标记字符由 `compressedMarkerAttributes(for:)` 压到宽度 ≈ 0，空出来的位置交给自绘符号。
+    ///
+    /// `minimumLineHeight` 是给「空列表行」的：那一行只剩压宽后的标记（0.1 pt 字号），
+    /// 不给下限时整行按 0.1 pt 算 —— 实测行高与插入点高度都是 **0.0001 pt**，
+    /// 于是回车后新行矮一大截、光标几乎看不见，一敲正文（正文字体）就恢复（issue #58 E1）。
+    /// 插入点高度跟的是行片段高度，不是插入点处字体的字号，所以行高下限一并解决光标。
     static func listParagraph(level: Int = 1) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = CGFloat(appearance.lineSpacing)
         p.paragraphSpacing = 9
         p.lineBreakMode = .byWordWrapping
+        p.minimumLineHeight = bodyLineHeight
         // 每深一级右移 `ListLayout.levelStep`，第 1 级与标题、正文同左缘（issue #50）。
         let indent = ListLayout.offset(level: level)
         p.firstLineHeadIndent = indent
         p.headIndent = indent
         collapseTabStops(in: p)
         return p
+    }
+
+    /// 正文一行的实际排版高度。列表段落拿它当行高下限。
+    ///
+    /// 只能手算：实测（serif 16.5；`EditorView` 的 TextKit 2 真排版下正文行高 = 20.00）
+    /// - `ascender - descender` = 19.69，再 `ceil` = **20.00** ✔
+    /// - `NSLayoutManager.lineFragmentUsedRect` = 23.00
+    /// - 单独搭一套 `NSTextLayoutManager` 量的 `typographicBounds` 也是 23.00
+    ///
+    /// 后两者把行间空隙也算进去了（文本视图里不用），拿它们等于把列表行抬高三 pt。
+    private static var cachedBodyLineHeight: CGFloat?
+
+    static var bodyLineHeight: CGFloat {
+        if let cached = cachedBodyLineHeight { return cached }
+        let height = ceil(bodyFont.ascender - bodyFont.descender)
+        cachedBodyLineHeight = height
+        return height
     }
 
     /// 把列表 / 引用段落里的制表位压到最小。
@@ -268,7 +293,12 @@ enum Theme {
 
     // MARK: - 行首标记的两种宽度
 
-    /// 隐藏态标记的字号。小到几乎只剩字形原点，配负 kern 把总宽压到 0。
+    /// 压宽后标记的字号。小到几乎只剩字形原点，配负 kern 把总宽压到 0。
+    ///
+    /// 字号不能再退回去改成正文字号再用大负 kern：实测（`- [ ] ` / bodyFont）
+    /// 每字约 −4.74 pt，TextKit 2 仍会留下 3.9–4.3 pt 的净宽度，
+    /// 三种列表的标记宽度因此各不相同，正文左缘对不齐（issue #58 E1 / E2 实测）。
+    /// 小字号真正的副作用是「空列表行行高塌陷」，那个在 `listParagraph` 里用行高下限解决。
     static let hiddenMarkerFont = NSFont.systemFont(ofSize: 0.1)
 
     private static var markerKernCache: [String: CGFloat] = [:]
@@ -276,14 +306,16 @@ enum Theme {
     /// 让一段标记的总宽 ≈ 0 的 kern 值：`-总宽 / 字符数`。
     ///
     /// kern 在 AppKit 里是每个字形之后都加一次，所以除以字符数即可。
-    /// 结果按标记原文缓存：正文重排时不会重新测量（按键不重测全篇）。
-    static func compressedMarkerKern(for marker: String) -> CGFloat {
+    /// 结果按「字体 + 标记原文」缓存：正文重排时不会重新测量（按键不重测全篇），
+    /// 但字号一变必须重算 —— 只拿原文当 key 会命中旧字号的旧值。
+    static func compressedMarkerKern(for marker: String, font: NSFont = hiddenMarkerFont) -> CGFloat {
         guard !marker.isEmpty else { return 0 }
-        if let cached = markerKernCache[marker] { return cached }
-        let width = (marker as NSString).size(withAttributes: [.font: hiddenMarkerFont]).width
+        let key = "\(font.fontName)@\(font.pointSize)|\(marker)"
+        if let cached = markerKernCache[key] { return cached }
+        let width = (marker as NSString).size(withAttributes: [.font: font]).width
         let kern = -width / CGFloat(marker.utf16.count)
         if markerKernCache.count > 512 { markerKernCache.removeAll(keepingCapacity: true) }
-        markerKernCache[marker] = kern
+        markerKernCache[key] = kern
         return kern
     }
 
@@ -314,6 +346,7 @@ enum Theme {
     /// 这两类行在渲染态没有阅读价值，还会把块顶与表格内部顶出一条空行：
     /// 整行字号压到 0.1 + 负 kern → 宽 ≈ 0，再把行高压到 1 pt。
     /// 光标落在这一行时改回原文（否则那一行没法直接改）。
+    /// 这类行**要**矮，与行首标记不是一回事（标记的行高由 `listParagraph` 的下限兜住）。
     static func collapsedLineAttributes(for line: String) -> [NSAttributedString.Key: Any] {
         [
             .font: hiddenMarkerFont,
