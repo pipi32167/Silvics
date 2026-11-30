@@ -251,6 +251,21 @@ Silvics/
 按「目录与类型一致优先」去重（`VaultFormat.dedupe`），旧目录那份仍在磁盘上；保存时按 `updated:`
 保留较新的一份，另一份写进 `.trash/`，不直接删。
 
+### 体验优化 20261130（issue #58，0.10.3）
+
+八项，七项是缺陷、一项是剪藏增强。验收报告在 `docs/acceptance/体验优化-20261130-v0.10.3/`（9 个用例全通过、3 项未覆盖已写明）。
+
+- **E1 空列表行行高塌陷**：标记压宽时把字号也设成 0.1 pt，空行整行（以及插入点）按 0.1 pt 算 —— 实测 0.0001 pt。改成两段式：正文部分用正文字号 + 饱和负 kern，**末尾空白**单独 0.1 pt。残差 0.01–0.02 pt，行高由正文撑住。别再动回「正文字号 + 大负 kern」，TextKit 2 有饱和下限，残差恒 2 pt，三种列表对不齐。`Theme.compressedLinePrefix` 是行首前缀压宽的唯一构造点。
+- **E2 三种列表列对齐**：`ListLayout` 的标记几何量（`markerGap` / `markerRight` / 各 `*Frame`）统一，标记墨迹右缘落同一列。
+- **E3 `[[]]` 后整篇样式崩**：补全浮层里访问了 `textView.layoutManager`（TextKit 1 API），整篇退回 TextKit 1、列表装饰全消失。改用 TextKit 2 的 `firstRect(forCharacterRange:)`。**编辑区里不要再碰 `layoutManager`。**
+- **剪藏面板 footer 被裁**：footer 钉底边、内容区 ScrollView、最小高度 260。
+- **剪藏远程图片落本地**：`ClipAttachments.localize()` 下载 `![](url)` 到 `attachments/<note-id>/<sha256前16>.<ext>`，同址只下一次，404 / 非图片保留原址，失败不拦保存，附件不进 manifest。
+- **图片外露源码**：`MarkdownStyler` 原来只收 `visitLink`、没收 `visitImage`，`![alt](路径)` 压不掉标记。现在收进 `EditorSpans.images`。
+- **标记露出来时仍是隐形**：`applyInlineMarks` 的 show 分支只撤 kern，字号还是压宽用的 0.1 pt，只有「移动光标」那条链路踩得到。改成按所属 span 里第一个非标记字符的字体补回去。
+- **⌘K 插入链接**：有选区时包 `[文字](地址)`，剪贴板不是地址则 `[文字]()` 光标进括号，无选区则 `[](地址)` 光标进方括号。逻辑在 `MarkdownLinkInserter`。
+- **AI 会话里的 `[[…]]` 可点**：走 `WikiScanner` 解析，点击复用 `openWikiLinkFromConversation`；悬空只出状态条提示、**不建笔记**。
+- **选中正文即成 AI 引用**：`QuoteSelection` 防抖 0.15 s，空白与输入法组字期间不报，超长按 `AISettings.evidenceLimit` 截断并在卡片上注明。
+
 ## 5. 怎么跑
 
 ```bash
