@@ -47,12 +47,17 @@ final class JournalBackdateTests: XCTestCase {
         ((try? FileManager.default.contentsOfDirectory(atPath: journalDir(vault).path)) ?? []).sorted()
     }
 
-    /// 往 vault 里放一份模板。
-    private func writeTemplate(_ name: String, order: Int, in vault: TempVault? = nil) throws {
+    /// 往 vault 里放一份模板。`body` 是 `---` 之后的正文，新建日记时注入骨架。
+    private func writeTemplate(
+        _ name: String,
+        order: Int,
+        body: String = "",
+        in vault: TempVault? = nil
+    ) throws {
         let dir = (vault ?? self.vault).url
             .appendingPathComponent(VaultFormat.templatesDir, isDirectory: true)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        try "---\ntemplate:\n  name: \(name)\n  order: \(order)\n---\n".write(
+        try "---\ntemplate:\n  name: \(name)\n  order: \(order)\n---\n\(body)".write(
             to: dir.appendingPathComponent("\(name).md"),
             atomically: true,
             encoding: .utf8
@@ -392,5 +397,134 @@ final class JournalBackdateTests: XCTestCase {
         XCTAssertEqual(repo.journalDays(), Set(["2025-12-31", "2026-01-01"]))
         XCTAssertEqual(try repo.note(id: newYear.id)?.body, "- [ ] 元旦没做完的事\n", "补前一天不改后一天的正文")
         XCTAssertEqual(try repo.nextJournal(after: eve.metaFields["date"] ?? "")?.id, newYear.id)
+    }
+
+    // MARK: - 面板与提交（AppState）
+
+    // 下面这组走 `AppState` 的真实提交路径：日期校验、状态栏文案、面板关闭时机。
+    // 日期全部相对 `JournalDate.today()` 算，不写死常量 —— 写死会在日期过去后变成「未来日」。
+
+    /// 缺失日：建出笔记与 vault 文件，状态栏报「已建」，面板关掉。
+    @MainActor
+    func testBackfillCreatesAndReportsStatus() throws {
+        let vault = TempVault("journal-backdate-app-create")
+        try writeTemplate("工作", order: 1, in: vault)
+        let repo = try makeRepo(vault)
+        let app = AppState(repo: repo)
+        app.isShowingBackdateSheet = true
+
+        let day = JournalDate.offset(JournalDate.today(), by: -3)
+        XCTAssertFalse(repo.journalExists(on: day))
+
+        let note = app.backfillJournal(on: day)
+
+        XCTAssertEqual(note?.id, NoteTypes.journalID(for: day))
+        XCTAssertTrue(repo.journalExists(on: day))
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: journalFileURL(day, in: vault).path),
+            journalFileURL(day, in: vault).path
+        )
+        let status = try XCTUnwrap(app.statusMessage)
+        XCTAssertTrue(status.contains("已建"), status)
+        XCTAssertTrue(status.contains(day), status)
+        XCTAssertFalse(app.isShowingBackdateSheet, "建完要关面板")
+        XCTAssertNil(app.backdateError)
+    }
+
+    /// 已有日记：打开同一篇，正文逐字不变，状态栏报「打开」。
+    @MainActor
+    func testBackfillExistingDayReportsOpen() throws {
+        let vault = TempVault("journal-backdate-app-open")
+        try writeTemplate("工作", order: 1, in: vault)
+        let repo = try makeRepo(vault)
+        let day = JournalDate.offset(JournalDate.today(), by: -3)
+        let seeded = try seedJournal(repo, date: day, body: "那天已经写好的正文\n- [ ] 还没做完\n")
+        let app = AppState(repo: repo)
+
+        let note = app.backfillJournal(on: day)
+
+        XCTAssertEqual(note?.id, seeded.id, "已有日记只能打开，不能新建第二篇")
+        XCTAssertEqual(try repo.journalEntries().filter { $0.date == day }.count, 1)
+        let fileText = try String(contentsOf: journalFileURL(day, in: vault), encoding: .utf8)
+        XCTAssertTrue(fileText.contains("那天已经写好的正文\n- [ ] 还没做完\n"), "正文逐字不变：\(fileText)")
+        let status = try XCTUnwrap(app.statusMessage)
+        XCTAssertTrue(status.contains("打开"), status)
+        XCTAssertTrue(status.contains(day), status)
+    }
+
+    /// B01：未来日期在 `backfillJournal` 里被拦下，状态栏与面板都给原因，不落文件。
+    @MainActor
+    func testBackfillRejectsFutureDay() throws {
+        let vault = TempVault("journal-backdate-app-future")
+        try writeTemplate("工作", order: 1, in: vault)
+        let repo = try makeRepo(vault)
+        let app = AppState(repo: repo)
+
+        let future = JournalDate.offset(JournalDate.today(), by: 1)
+        XCTAssertNil(app.backfillJournal(on: future))
+
+        let error = try XCTUnwrap(app.backdateError)
+        XCTAssertTrue(error.contains("不能补记"), error)
+        XCTAssertEqual(app.statusMessage, error, "面板与状态栏同一句话")
+        XCTAssertFalse(repo.journalExists(on: future))
+        XCTAssertTrue(journalFileNames(in: vault).isEmpty, "不能落文件：\(journalFileNames(in: vault))")
+    }
+
+    /// 非法日期（2 月 30 日）不猜，直接报错返回 nil。
+    @MainActor
+    func testBackfillRejectsMalformedDay() throws {
+        let vault = TempVault("journal-backdate-app-malformed")
+        let repo = try makeRepo(vault)
+        let app = AppState(repo: repo)
+
+        XCTAssertNil(app.backfillJournal(on: "2026-02-30"))
+        XCTAssertNotNil(app.backdateError)
+        XCTAssertTrue(journalFileNames(in: vault).isEmpty, "不能落文件：\(journalFileNames(in: vault))")
+        XCTAssertTrue(try repo.journalDays().isEmpty)
+    }
+
+    /// R1 反例：预演条数必须是**真并入数**，不是上一篇未完成项的条数。
+    /// 骨架里已有同名待办的那条会被判重跳过，所以这里只带 1 条进来。
+    @MainActor
+    func testPreviewCarryCountEqualsActuallyMergedCount() throws {
+        let vault = TempVault("journal-backdate-app-carry")
+        try writeTemplate("工作", order: 1, body: "- [ ] 骨架里已经有的那条\n", in: vault)
+        let repo = try makeRepo(vault)
+        let day = JournalDate.offset(JournalDate.today(), by: -2)
+        let earlier = JournalDate.offset(day, by: -1)
+        _ = try seedJournal(repo, date: earlier, body: """
+        ## 工作
+        - [ ] 骨架里已经有的那条
+        - [ ] 只在上篇有的那条
+        """)
+        let app = AppState(repo: repo)
+
+        let preview = app.backdatePreview(day: day)
+        XCTAssertEqual(preview.sourceOpenCount, 2, "来源有两处未完成项")
+        XCTAssertEqual(preview.carryCount, 1, "骨架里已有的那条会被判重跳过，真并入数是 1")
+        XCTAssertEqual(preview.carryFrom, earlier)
+
+        // 真建一遍，确认预演数字与实际落盘一致。
+        let note = try XCTUnwrap(app.backfillJournal(on: day))
+        XCTAssertEqual(JournalTodos.openCount(in: note.body), 2, "骨架 1 条 + 带入 1 条：\(note.body)")
+        XCTAssertEqual(
+            note.body.components(separatedBy: "骨架里已经有的那条").count - 1, 1,
+            "判重跳过的那条不能重复出现：\(note.body)"
+        )
+        XCTAssertTrue(note.body.contains("只在上篇有的那条"), note.body)
+        XCTAssertEqual(note.metaFields["carryFrom"], earlier)
+    }
+
+    /// B04：昨天已有日记时，默认日期退到前天。
+    @MainActor
+    func testDefaultBackdateDayPicksNearestMissing() throws {
+        let vault = TempVault("journal-backdate-app-default")
+        let repo = try makeRepo(vault)
+        let yesterday = JournalDate.offset(JournalDate.today(), by: -1)
+        _ = try seedJournal(repo, date: yesterday, body: "昨天的正文\n")
+        let app = AppState(repo: repo)
+
+        XCTAssertEqual(app.defaultBackdateDay(), JournalDate.offset(yesterday, by: -1))
+        XCTAssertFalse(repo.journalExists(on: app.defaultBackdateDay()), "默认日必须是缺失日")
     }
 }
