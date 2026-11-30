@@ -93,6 +93,8 @@ final class AppState: ObservableObject {
     @Published var isShowingMentionsSheet: Bool = false
     @Published var isShowingAliasSheet: Bool = false
     @Published var isShowingRenameSheet: Bool = false
+    /// 补记日记面板（issue #59）。
+    @Published var isShowingBackdateSheet: Bool = false
     /// 当前笔记的未链接提及（L2）。
     @Published private(set) var mentions: [MentionOccurrence] = []
     /// 全库提及，按目标聚合。批量面板用。
@@ -591,6 +593,104 @@ final class AppState: ObservableObject {
     /// `⌘⇧J`：打开今天。没有就建。
     func goToToday() {
         _ = openJournal(on: JournalDate.today())
+    }
+
+    // MARK: - 日记补记（issue #59）
+
+    /// 补记面板的预演结论。视图只读它，不自己算。
+    struct BackdatePreview: Equatable {
+        var day: String
+        /// 这一天是否已有日记。为真时面板的按钮是「打开」。
+        var exists: Bool
+        /// 下一次新建会用到的模板名。
+        var templateNames: [String]
+        /// 上一篇日记里未完成待办的条数。已有日记时为 0。
+        var carryCount: Int
+        /// 上一篇日记的日期。
+        var carryFrom: String?
+        /// 下一篇日记的日期。面板提示「不会改动它」用。
+        var nextDay: String?
+        var isToday: Bool
+    }
+
+    /// 取证/调试用：面板打开时优先用它当初始日期。面板取走一次就清掉。
+    var pendingBackdateDay: String?
+    /// 面板里最近一次失败的原因。就地显示在按钮上方，换日期或成功时清掉。
+    @Published var backdateError: String?
+
+    /// 面板默认日期：从「昨天」往前找最近一个没有日记的日子，最多回看 60 天。
+    ///
+    /// 不默认今天：补记的常见场景是补前一天，落在缺失日上打开就能直接回车。
+    func defaultBackdateDay() -> String {
+        let yesterday = JournalDate.offset(JournalDate.today(), by: -1)
+        return JournalBackfill.nearestMissingDay(startingAt: yesterday, known: repo.journalDays(), limit: 60)
+            ?? yesterday
+    }
+
+    /// 某一天的预演结论。面板每次改日期都重新算一次。
+    ///
+    /// 已有日记时 `carryCount` / `carryFrom` 归零：那天的正文不会被重写，也就没有「带入」。
+    func backdatePreview(day: String) -> BackdatePreview {
+        let normalized = (try? JournalDate.normalized(day)) ?? day
+        let exists = repo.journalExists(on: normalized)
+        let previous = (try? repo.previousJournal(before: normalized)) ?? nil
+        let next = (try? repo.nextJournal(after: normalized)) ?? nil
+        return BackdatePreview(
+            day: normalized,
+            exists: exists,
+            templateNames: JournalTemplates.newJournalNames(in: repo.vaultURL),
+            carryCount: exists ? 0 : previous.map { JournalMerge.openTodos(in: $0.body).count } ?? 0,
+            carryFrom: exists ? nil : previous.flatMap { GRDBNoteRepository.journalDay(of: $0) },
+            nextDay: next.flatMap { GRDBNoteRepository.journalDay(of: $0) },
+            isToday: normalized == JournalDate.today()
+        )
+    }
+
+    /// 打开补记面板。`pendingBackdateDay` 已经被预置时不覆盖它。
+    func openBackdateSheet() {
+        backdateError = nil
+        if pendingBackdateDay == nil { pendingBackdateDay = defaultBackdateDay() }
+        isShowingBackdateSheet = true
+    }
+
+    /// 补记某天：没有就按模板 + 上一篇未完成待办新建，已有就打开。
+    ///
+    /// 复用 `openJournal(on:)` 那条链路，模板、待办融合、落盘、索引刷新、选中都不另写一份。
+    /// 失败时把原因写进 `backdateError` 与状态栏并返回 nil，面板留在原地。
+    @discardableResult
+    func backfillJournal(on day: String) -> Note? {
+        let normalized: String
+        do {
+            normalized = try JournalDate.normalized(day)
+        } catch {
+            return failBackdate("补记失败：\(error.localizedDescription)")
+        }
+        // 选择器只给到今天；这里是第二道，防止别的入口绕过去（设计 B01）。
+        guard !JournalBackfill.isFuture(normalized, today: JournalDate.today()) else {
+            return failBackdate("\(normalized) 还没到，不能补记未来的日记。")
+        }
+        // 必须在建之前取：建完再问就永远返回「已存在」。
+        let preview = backdatePreview(day: normalized)
+        guard let note = openJournal(on: normalized) else {
+            // `openJournal` 已经把原因写进状态栏，这里同步一份给面板。
+            return failBackdate(statusMessage ?? "补记失败：\(normalized) 的日记没建成。")
+        }
+        if preview.exists {
+            statusMessage = "打开 \(normalized) 的日记。"
+        } else if preview.carryCount > 0, let from = preview.carryFrom {
+            statusMessage = "已建 \(normalized) 的日记，从 \(JournalTodo.short(from)) 带入 \(preview.carryCount) 条。"
+        } else {
+            statusMessage = "已建 \(normalized) 的日记。"
+        }
+        backdateError = nil
+        isShowingBackdateSheet = false
+        return note
+    }
+
+    private func failBackdate(_ message: String) -> Note? {
+        backdateError = message
+        statusMessage = message
+        return nil
     }
 
     // MARK: - 日记待办融合（issue #48）

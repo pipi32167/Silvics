@@ -62,6 +62,9 @@ struct SilvicsApp: App {
                 Button("今天的日记") { app.goToToday() }
                     .keyboardShortcut("j", modifiers: [.command, .shift])
 
+                Button("补记日记…") { app.openBackdateSheet() }
+                    .keyboardShortcut("d", modifiers: [.command, .shift])
+
                 Button("待办总览") { app.openTodoOverview() }
                     .keyboardShortcut("t", modifiers: [.command, .shift])
 

@@ -502,6 +502,24 @@ open -a .build/Build/Products/Debug/Silvics.app \
   `SILVICS_SELECT_CLIP=<关键字>`。
 - 验收：`docs/acceptance/ux-issue50-v0.9.0/report.md`。
 
+### 日记补记（issue #59，分支 `feat/issue-59-backdate`）
+
+- **三个入口**：菜单「视图 → 补记日记…」`⇧⌘D`、日记列表底部新建行右端的日历按钮（`list-backdate`）、
+  日记为空 / 今天没日记时的空态文案。都只做一件事：打开补记面板。
+- **补记不新写创建逻辑**：提交仍走 `AppState.openJournal(on:)` → `journalNote(on:using:)`，
+  模板、待办融合、落盘、索引刷新、选中全部复用那条链路。`backfillJournal(on:)` 只负责
+  「校验日期 → 建之前先问这一天是否存在 → 给状态栏文案」。
+- **「建之前是否存在」必须在 `openJournal` 之前取**，否则永远返回存在、状态栏永远说「打开」。
+- **日期绑定用本机零点**：面板 `@State Date` 与 `JournalDate.dayString` / `localStartOfDay` 互转。
+  不要用 `JournalDate.date(from:)`（UTC 零点，UTC 负偏移时区会显示成前一天）。
+- **默认日期落在「最近缺失日」**：从昨天往前回看 60 天（`JournalBackfill.nearestMissingDay`），
+  全占满则退回昨天。不默认今天：补记的常见场景是补前一天。
+- **未来日期两道闸**：选择器 `in: ...Date()`；`backfillJournal` 再校验一次（B01），失败面板不关、就地报错。
+- 取证钩子：`SILVICS_SHOW=backdate`（开面板）+ `SILVICS_BACKDATE=<YYYY-MM-DD>`（面板选中的那天）、
+  `SILVICS_SHOW=backdate-result`（不开面板，直接补记这一天）。`backdate-result` 那张不清状态栏，
+  因为证据就是「已建 … 带入 N 条」那句。
+- 验收报告：`/tmp/reports/silvics-issue-59-backdate/report.md`（发版后拷进 `docs/acceptance/日记补记-v0.10.1/`）。
+
 ## 9. 下一步：P5
 
 1. **P5 图**：局部图（当前笔记 2 跳内）与全局图。剪藏默认不进图。

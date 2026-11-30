@@ -116,29 +116,50 @@ struct ListPaneView: View {
     }
 
     /// 列表底部的固定新建入口。与 `⌘N` 走同一个入口，按模块分流。
+    ///
+    /// 日记模块在右端多一个日历按钮（补记）：它只负责打开面板，不碰新建那条路径。
     private var newRow: some View {
-        Button {
-            app.newInActiveModule()
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "plus")
-                    .font(.system(size: 10, weight: .semibold))
-                Text(newRowTitle)
-                    .font(.system(size: Tokens.TypeScale.body.size))
-                Spacer(minLength: 0)
+        HStack(spacing: 0) {
+            Button {
+                app.newInActiveModule()
+            } label: {
+                HStack(spacing: 5) {
+                    Image(systemName: "plus")
+                        .font(.system(size: 10, weight: .semibold))
+                    Text(newRowTitle)
+                        .font(.system(size: Tokens.TypeScale.body.size))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(Tokens.ink2)
+                // 左缘对齐列表里的图标列，右缘留 12：看起来是列表的续行，不是另一块控件。
+                .padding(.leading, 20)
+                .padding(.trailing, 12)
+                .padding(.vertical, 8)
+                .contentShape(Rectangle())
             }
-            .foregroundStyle(Tokens.ink2)
-            // 左缘对齐列表里的图标列，右缘留 12：看起来是列表的续行，不是另一块控件。
-            .padding(.leading, 20)
-            .padding(.trailing, 12)
-            .padding(.vertical, 8)
-            .background(isNewRowHovering ? Color.primary.opacity(0.06) : Color.clear)
-            .contentShape(Rectangle())
+            .buttonStyle(.plain)
+            .help("\(newRowTitle)（⌘N）")
+            .accessibilityIdentifier("list-new-item")
+
+            if app.nav.active == .journal {
+                Button {
+                    app.openBackdateSheet()
+                } label: {
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.system(size: 11))
+                        .foregroundStyle(Tokens.ink2)
+                        .padding(.leading, 2)
+                        .padding(.trailing, 10)
+                        .padding(.vertical, 6)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("补记日记（⇧⌘D）")
+                .accessibilityIdentifier("list-backdate")
+            }
         }
-        .buttonStyle(.plain)
+        .background(isNewRowHovering ? Color.primary.opacity(0.06) : Color.clear)
         .onHover { isNewRowHovering = $0 }
-        .help("\(newRowTitle)（⌘N）")
-        .accessibilityIdentifier("list-new-item")
     }
 
     // MARK: - 列表内容
@@ -338,8 +359,8 @@ struct ListPaneView: View {
             return "这个范围里没有剪藏"
         case .journal:
             return app.journalEntries.isEmpty
-                ? "还没有日记。按 ⌘⇧J 打开今天。"
-                : "今天还没有日记。⌘⇧J 建一篇。"
+                ? "还没有日记。按 ⌘⇧J 打开今天，或按 ⇧⌘D 补记某天。"
+                : "今天还没有日记。⌘⇧J 建一篇，⇧⌘D 补记别的日子。"
         case .notes:
             if case .tag = app.nav.noteScope, app.noteCount > 0 { return "这个标签下没有笔记" }
             return app.noteCount == 0 ? "还没有笔记。按 ⌘N 开始。" : "这个范围里没有笔记"

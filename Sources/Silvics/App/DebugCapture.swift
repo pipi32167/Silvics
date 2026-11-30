@@ -10,7 +10,8 @@ import SwiftUI
 ///
 /// 两个环境变量：
 /// - `SILVICS_CAPTURE=/tmp/reports/x.png`：图片路径前缀。有多个可见窗口时追加 `-1`、`-2`。
-/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result`：启动后直接打开对应面板，便于截取。
+/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result`：启动后直接打开对应面板，便于截取。
+/// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
 enum DebugCapture {
 
@@ -27,7 +28,7 @@ enum DebugCapture {
         "quickopen", "mentions", "mentions-preview", "todos", "todo-overview", "todo-jump",
         "settings", "settings-providers", "settings-providers-demo", "settings-about",
         "sync", "journal-templates", "journal-template", "templates", "templates-result",
-        "alias", "rename",
+        "alias", "rename", "backdate", "backdate-result",
     ]
 
     /// 启动时按环境变量打开面板。
@@ -145,7 +146,8 @@ enum DebugCapture {
         }
 
         // 取证时先把状态条清掉，截图里不出现「已从 vault 重建…」这类启动提示。
-        if path != nil {
+        // 补记结果那张例外：它的证据就是状态栏里「已建…带入 N 条」那句。
+        if path != nil, showPanel != "backdate-result" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { app.clearStatus() }
         }
     }
@@ -197,6 +199,16 @@ enum DebugCapture {
             case "indent", "indent-demo": seedIndentDemo(app)
             case "tables", "tables-demo": seedTablesDemo(app)
             case "journal-today": app.goToToday()
+            case "backdate":
+                // 取证：`SILVICS_BACKDATE=<YYYY-MM-DD>` 指定面板打开时选中的那天。
+                // 面板 `onAppear` 优先用它，取走一次就清掉。
+                app.pendingBackdateDay = ProcessInfo.processInfo.environment["SILVICS_BACKDATE"]
+                app.openBackdateSheet()
+            case "backdate-result":
+                // 取证：不开面板，直接走提交的同一个入口，截「补记完成」的那一刻。
+                if let day = ProcessInfo.processInfo.environment["SILVICS_BACKDATE"], !day.isEmpty {
+                    app.backfillJournal(on: day)
+                }
             case "settings":
                 SettingsWindowController.show(app: app, tab: .appearance)
             case "settings-providers-demo":

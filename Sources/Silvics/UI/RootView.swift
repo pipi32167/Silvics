@@ -37,6 +37,10 @@ struct RootView: View {
             RenameSheet()
                 .environmentObject(app)
         }
+        .sheet(isPresented: $app.isShowingBackdateSheet) {
+            BackdateJournalSheet()
+                .environmentObject(app)
+        }
         .sheet(isPresented: $app.isShowingConflicts) {
             ConflictSheet()
                 .environmentObject(app)
