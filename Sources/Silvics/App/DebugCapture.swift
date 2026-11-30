@@ -575,6 +575,29 @@ enum DebugCapture {
 
             光标停在最后一行，三条待办都保持渲染态。
             """),
+            ("列表列对齐演示", """
+            ## 无序
+            - 一级
+              - 二级
+                - 三级
+
+            ## 有序
+            1. 一级
+              1. 二级
+                10. 三级
+
+            ## 待办
+            - [ ] 一级
+              - [ ] 二级
+                - [ ] 三级
+
+            ## 同层级三种列表
+            - 圆点
+            1. 序号
+            - [ ] 方框
+
+            光标停在这里。
+            """),
             ("多级列表演示", """
             ## 两级
             - 一级：正文与标题同左缘
@@ -1552,6 +1575,10 @@ enum DebugCapture {
         guard let escaped = ProcessInfo.processInfo.environment["SILVICS_TYPE"], !escaped.isEmpty else { return }
         // 环境变量里写不了真换行，`\n` 两个字符当回车。
         let raw = escaped.replacingOccurrences(of: "\\n", with: "\n")
+        // 插入点只在 key 窗口里画，而取证进程是后台启动的：先激活再键入，
+        // 否则截出来的「光标可见」全是假阴性。
+        NSApp.activate(ignoringOtherApps: true)
+        textView.window?.makeKeyAndOrderFront(nil)
         textView.window?.makeFirstResponder(textView)
         if let anchor = ProcessInfo.processInfo.environment["SILVICS_TYPE_AT"], !anchor.isEmpty {
             let ns = textView.string as NSString
