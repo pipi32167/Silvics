@@ -194,6 +194,10 @@ enum DebugCapture {
             case "new-clip": app.selectModule(.clips); app.applyScope(.clip(.unread)); app.isShowingNewClip = true
             case "settings-clips": SettingsWindowController.show(app: app, tab: .clips)
             case "lists", "lists-demo": seedListsDemo(app)
+            case "link-demo": seedLinkDemo(app)
+            case "clip-images": seedClipImageDemo(app)
+            case "image-demo": seedImageNoteDemo(app)
+            case "ai-link-demo": seedAIWikiLinkDemo(app)
             case "indent", "indent-demo": seedIndentDemo(app)
             case "tables", "tables-demo": seedTablesDemo(app)
             case "journal-today": app.goToToday()
@@ -653,6 +657,108 @@ enum DebugCapture {
         }
     }
 
+    /// 仅取证：`SILVICS_SHOW=link-demo` 建一篇「⌘K 链接演示」，供 `SILVICS_SELFTEST=link` 用。
+    ///
+    /// 三行各对应一条分支，每行都留了一个字面标记（间隔 / 括号 / 结尾），
+    /// 自检脚本靠它定选区，不靠写死偏移。
+    @MainActor
+    private static func seedLinkDemo(_ app: AppState) {
+        let title = "⌘K 链接演示"
+        let body = """
+        甲：把「间隔」选中再按 ⌘K，剪贴板里是地址时会包成链接。
+        乙：把「括号」选中再按 ⌘K，剪贴板不是地址时留一对空括号，光标停在里面。
+        丙：不选中任何东西按 ⌘K，插入空方括号，光标停在方括号里。
+        """
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+        } else if let note = app.createNote(title: title) {
+            app.select(note.id)
+        }
+        app.bodyDidChange(body)
+        app.flushPendingSave()
+    }
+
+    /// 图片演示正文：远程 URL 与本地路径（C2 落盘后的形态）并排放。
+    private static let imageDemoBody = """
+    正文首行：下面两行是图片，渲染态都只留说明文字。
+    ![远程图片](https://example.com/photo.png)
+    ![本地图片](attachments/n-demo/9f8c1a.png)
+    光标落在图片那一行时才会露出源码。
+    """
+
+    /// 仅取证：`SILVICS_SHOW=image-demo` 建一篇可编辑的「图片渲染演示」笔记。
+    ///
+    /// 剪藏阅读视图是只读的，`caretParagraph` 恒为 nil（整篇渲染态），露不出源码；
+    /// 「光标落在图片行露源码」要在可编辑视图里截，所以另建一篇笔记。
+    @MainActor
+    private static func seedImageNoteDemo(_ app: AppState) {
+        // 标题不能与剪藏演示重名：建笔记会因重名失败，视图就还停在上一次选中的笔记上。
+        let title = "图片渲染演示笔记"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+        } else if let note = app.createNote(title: title) {
+            app.select(note.id)
+        }
+        app.bodyDidChange(imageDemoBody)
+        app.flushPendingSave()
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+    }
+
+    /// 仅取证：`SILVICS_SHOW=clip-images` 建一篇带图片的剪藏（issue #58 R2）。
+    ///
+    /// 远程 URL 与本地路径（C2 落盘后的形态）并排放，截的是同一条渲染路径。
+    /// 首行是正文，所以默认光标（位置 0）不在图片行，图片应是渲染态。
+    @MainActor
+    private static func seedClipImageDemo(_ app: AppState) {
+        let body = imageDemoBody
+        let existing = app.clipSummaries.first { $0.title == "图片渲染演示" }
+        if existing == nil {
+            let draft = ClipDraft(
+                url: "https://example.com/clip-image-demo",
+                title: "图片渲染演示",
+                site: "少数派",
+                body: body,
+                summary: "图片渲染演示",
+                tags: ["截图"],
+                status: .read,
+                aiState: .done
+            )
+            _ = try? app.repo.createClip(draft)
+        }
+        app.refreshClips()
+        app.selectModule(.clips)
+        app.applyScope(.clip(.all))
+        if let match = app.clipSummaries.first(where: { $0.title == "图片渲染演示" }) {
+            app.select(match.id)
+        }
+    }
+
+    /// 仅取证：`SILVICS_SHOW=ai-link-demo` 塞一段含 `[[ ]]` 的 AI 会话，供 `SILVICS_SELFTEST=ai-link` 用。
+    ///
+    /// 只放两条消息：面板窄，消息多了目标是需要滚动的，LazyVStack 可能还不创建它。
+    @MainActor
+    private static func seedAIWikiLinkDemo(_ app: AppState) {
+        // `SILVICS_AI_LINK_TARGET` 换掉引用目标：默认指向演示库里存在的笔记，
+        // 给一个不存在的标题就能截到「悬空只提示、不建笔记」。
+        let target = ProcessInfo.processInfo.environment["SILVICS_AI_LINK_TARGET"] ?? "稀疏重复优于集中突击"
+        let base = AIMessage.now() - 5_000
+        // id 带上目标：面板的 `ForEach` 按 id 认视图，同 id 换了正文时只读渲染视图会留着
+        // 上一轮的文字（换目标重跑取证就会截到上一次的引用，而不是这一次的目标）。
+        let messages: [AIMessage] = [
+            AIMessage(id: "wiki-1-\(target)", at: base, role: AIMessage.roleUser, content: "这套间隔怎么排？"),
+            AIMessage(
+                id: "wiki-2-\(target)", at: base + 1_000, role: AIMessage.roleAssistant,
+                content: "按 [[\(target)]] 里的判据排：先用 1 天、3 天、7 天三档，再按回忆难度拉开。",
+                model: "deepseek-chat"
+            ),
+        ]
+        _ = try? app.aiStore.save(messages, noteID: app.aiSessionID)
+        // 不用 `reloadAIConversation()`：它给发送中的会话让路，取证时该直接以文件为准。
+        app.loadAIConversation()
+        app.setAIPanel(.ai)
+    }
+
     /// 仅取证：`SILVICS_SHOW=indent` 建一篇「行首缩进」演示笔记（issue #41）。
     ///
     /// 一篇里放齐五类带行首空白的块级标记：无序 / 有序 / 待办 / 引用 / 标题，另加一个 tab 缩进项。
@@ -901,6 +1007,10 @@ enum DebugCapture {
         case "enter-continue": runEnterContinueProbe(app)
         case "undo-rename": runUndoRenameSelfTest(app)
         case "undo-spaced": runUndoSpacedSelfTest(app)
+        case "link": runLinkInsertSelfTest(app)
+        case "quote": runSelectionQuoteSelfTest(app)
+        case "ai-link": runAIConversationLinkSelfTest(app)
+        case "image-source": runImageSourceSelfTest(app)
         default: return
         }
     }
@@ -1356,6 +1466,219 @@ enum DebugCapture {
             textView.keyDown(with: event)
             print("[selftest] 已在 caret=\(caret) 发送 ⌘⇧K，目标《\(mention.targetTitle)》")
         }
+    }
+
+    /// `SILVICS_SELFTEST=link`：⌘K 一条分支走一次真链路，走完存一张图（issue #58 R1）。
+    ///
+    /// 链路是 `keyDown` → `shouldChangeText` → `replaceCharacters` → `didChangeText`，
+    /// 剪贴板用真的 `NSPasteboard`（真人也是先复制再按 ⌘K）。
+    ///
+    /// `SILVICS_LINK_CASE=a|b|c` 选分支；一次进程只跑一条，三张图互不干扰：
+    /// - `a`：有选区 + 剪贴板是地址；
+    /// - `b`：有选区 + 剪贴板不是地址；
+    /// - `c`：没选区 + 地址。
+    ///
+    /// 图存成 `<SILVICS_CAPTURE 前缀>-link-a/-link-b/-link-c.png`。`SILVICS_LINK_URL` 可换地址。
+    @MainActor
+    private static func runLinkInsertSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[link] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            let env = ProcessInfo.processInfo.environment
+            let tag = (env["SILVICS_LINK_CASE"] ?? "a").lowercased()
+            let url = env["SILVICS_LINK_URL"] ?? "https://example.com/spaced-repetition"
+            window.makeFirstResponder(editor)
+
+            let board = NSPasteboard.general
+            board.clearContents()
+            board.setString(tag == "b" ? "随手复制的正文，不是地址" : url, forType: .string)
+
+            let ns = editor.string as NSString
+            if tag == "c" {
+                // 没选区：光标停在末行行尾。
+                let tail = ns.range(of: "光标停在方括号里。")
+                let caret = tail.location == NSNotFound ? ns.length : tail.location + tail.length
+                editor.setSelectedRange(NSRange(location: caret, length: 0))
+            } else {
+                let needle = tag == "b" ? "括号" : "间隔"
+                let range = ns.range(of: needle)
+                guard range.location != NSNotFound else {
+                    log("找不到「\(needle)」")
+                    return
+                }
+                editor.setSelectedRange(range)
+            }
+
+            guard let event = NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: [.command],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil,
+                characters: "k", charactersIgnoringModifiers: "k",
+                isARepeat: false, keyCode: 40
+            ) else {
+                log("合成 ⌘K 失败")
+                return
+            }
+            editor.keyDown(with: event)
+
+            let after = editor.string as NSString
+            let selection = editor.selectedRange()
+            let from = max(0, selection.location - 10)
+            let context = after.substring(with: NSRange(location: from, length: min(50, after.length - from)))
+            log("\(tag) 选区=\(NSStringFromRange(selection)) 字数=\(after.length)"
+                + " 下一字=\(selection.location < after.length ? after.substring(with: NSRange(location: selection.location, length: 1)) : "文末")"
+                + " 上下文=\(context.debugDescription)")
+
+            // 等一拍：让重排把「光标段落露源码」画完再截。
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            // 插入点有闪烁相位，截图可能正好碰上「灭」。挪开一格再挪回来会让它从「亮」重新开始。
+            if selection.length == 0, selection.location > 0 {
+                editor.setSelectedRange(NSRange(location: selection.location - 1, length: 0))
+                editor.setSelectedRange(selection)
+            }
+            try? await Task.sleep(nanoseconds: 120_000_000)
+            capture("link-\(tag)")
+        }
+    }
+
+    /// `SILVICS_SELFTEST=image-source`：把光标放进图片那一行，截「光标行露源码」（issue #58 R2）。
+    ///
+    /// 配 `SILVICS_SHOW=image-demo` 用。只读视图里 `caretParagraph` 恒为 nil（整篇渲染态），
+    /// 所以这张图必须用可编辑的笔记，不能用剪藏阅读视图。
+    @MainActor
+    private static func runImageSourceSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[image] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            let ns = editor.string as NSString
+            let anchor = ProcessInfo.processInfo.environment["SILVICS_IMAGE_ANCHOR"] ?? "本地图片"
+            let found = ns.range(of: anchor)
+            guard found.location != NSNotFound else {
+                log("正文里没有「\(anchor)」")
+                return
+            }
+            let paragraph = ns.paragraphRange(for: NSRange(location: found.location, length: 0))
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            editor.setSelectedRange(NSRange(location: paragraph.location, length: 0))
+            log("光标段落=\(NSStringFromRange(paragraph)) 起点=\(paragraph.location)"
+                + " 正文=\(ns.substring(with: paragraph).debugDescription)")
+            // 插入点闪烁相位不可控：挪一格再挪回来，让它在截图时是「亮」的。
+            try? await Task.sleep(nanoseconds: 200_000_000)
+            editor.setSelectedRange(NSRange(location: paragraph.location + 1, length: 0))
+            editor.setSelectedRange(NSRange(location: paragraph.location, length: 0))
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            NSApp.activate(ignoringOtherApps: true)
+            capture("image-source")
+            _ = app
+        }
+    }
+
+    /// `SILVICS_SELFTEST=quote`：在正文里选中一段，等防抖过后截图（issue #58 R4）。
+    ///
+    /// 走的是真 `setSelectedRange` → `textViewDidChangeSelection` → 防抖 → `aiQuote` 链路，
+    /// 不直接写 `app.aiQuote`，否则截不到「选中就自动带上」这件事。
+    /// 配 `SILVICS_SHOW=ai` 把右栏切到 AI 页。
+    @MainActor
+    private static func runSelectionQuoteSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[quote] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            let env = ProcessInfo.processInfo.environment
+            let needle = env["SILVICS_QUOTE_TEXT"] ?? "同样的总时长"
+            let ns = editor.string as NSString
+            // `SILVICS_QUOTE_CHARS=<字数>`：从正文开头起选这么长一段。取证「超长选区被截断」
+            // 要用超过会话证据上限（6000 字）的选区，得配 `SILVICS_CLIP_LONG` 造一篇长文。
+            let chars = Int(env["SILVICS_QUOTE_CHARS"] ?? "") ?? 0
+            var range: NSRange
+            if chars > 0 {
+                range = NSRange(location: 0, length: min(chars, ns.length))
+            } else {
+                range = ns.range(of: needle)
+                if range.location == NSNotFound {
+                    // 退一步：选第一段的整行，总比什么都不选强。
+                    range = ns.paragraphRange(for: NSRange(location: 0, length: 0))
+                    log("找不到「\(needle)」，改选第一段")
+                }
+            }
+            window.makeFirstResponder(editor)
+            editor.setSelectedRange(range)
+            log("选中 \(NSStringFromRange(range)) 共 \(range.length) 字，等防抖")
+            try? await Task.sleep(nanoseconds: UInt64((QuoteSelection.debounce + 0.5) * 1_000_000_000))
+            let quote = app.aiQuote.map { "《\($0.noteTitle)》\($0.text.count) 字 截断=\($0.wasTruncated)" }
+            log("aiQuote=\(quote ?? "nil") 面板=\(app.aiPanel)")
+            NSApp.activate(ignoringOtherApps: true)
+            capture("quote")
+        }
+    }
+
+    /// `SILVICS_SELFTEST=ai-link`：在 AI 气泡里点一下 `[[ ]]`，看主区域是否换到目标笔记（issue #58 R3）。
+    ///
+    /// 合成一次真的 `mouseDown`（窗口坐标），走 `wikiTarget(at:)` → `onOpenWikiLink` → `openWikiLinkFromConversation`。
+    /// 两张图：点之前（`ai-link-before`）、点之后（`ai-link-after`）。
+    @MainActor
+    private static func runAIConversationLinkSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[ai-link] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let content = window.contentView else {
+                log("找不到窗口")
+                return
+            }
+            var candidates: [EditorTextView] = []
+            collectEditorTextViews(in: content, into: &candidates)
+            guard let bubble = candidates.first(where: { !$0.wikiHitRects.isEmpty }),
+                  let rect = bubble.wikiLinkCursorRects().first,
+                  let target = bubble.wikiHitRects.first?.1 else {
+                log("AI 气泡里没有可点的引用（气泡数=\(candidates.count)）")
+                return
+            }
+            log("点之前 当前=\(app.current?.title ?? "nil") 目标=\(target) 矩形=\(NSStringFromRect(rect))")
+            NSApp.activate(ignoringOtherApps: true)
+            capture("ai-link-before")
+
+            let point = bubble.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            guard let event = NSEvent.mouseEvent(
+                with: .leftMouseDown, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime,
+                windowNumber: window.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1
+            ) else {
+                log("合成鼠标事件失败")
+                return
+            }
+            bubble.mouseDown(with: event)
+
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            log("点之后 当前=\(app.current?.title ?? "nil") 状态=\(app.statusMessage ?? "-")")
+            capture("ai-link-after")
+        }
+    }
+
+    /// 窗口里的全部 `EditorTextView`（AI 气泡、编辑区、剪藏阅读都算）。
+    @MainActor
+    private static func collectEditorTextViews(in view: NSView, into out: inout [EditorTextView]) {
+        if let editor = view as? EditorTextView { out.append(editor) }
+        for sub in view.subviews { collectEditorTextViews(in: sub, into: &out) }
     }
 
     /// 仅用于取证：`SILVICS_CONFLICT_DEMO=1` 塞一组冲突并打开冲突面板，
