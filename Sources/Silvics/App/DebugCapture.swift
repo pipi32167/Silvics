@@ -97,6 +97,10 @@ enum DebugCapture {
         if let raw = ProcessInfo.processInfo.environment["SILVICS_CLIP_LONG"], let count = Int(raw), count > 0 {
             seedLongClip(app, paragraphs: count)
         }
+        // `SILVICS_EDGE_NOTE=1`：造一篇「行宽边界」笔记（issue #57 的验收用例 4）。
+        if ProcessInfo.processInfo.environment["SILVICS_EDGE_NOTE"] == "1" {
+            seedLineWidthEdgeNote(app)
+        }
         // `SILVICS_SELECT_CLIP=<关键字>`：取证时选中某篇剪藏（剪藏不在 `summaries` 里，故单独一个开关）。
         if let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT_CLIP"], !keyword.isEmpty {
             app.selectModule(.clips)
@@ -365,6 +369,41 @@ enum DebugCapture {
             aiState: .done
         )
         _ = try? app.saveClip(draft)
+    }
+
+    /// 仅取证：`SILVICS_EDGE_NOTE=1` 造一篇「行宽边界」笔记（issue #57）。
+    ///
+    /// 正文专挑「按词换行会顶出列外」的东西：长 URL、长英文单词、中英混排、五列表格、
+    /// 一行放不下的代码。列宽上限生效时它们必须留在列内，且不能出现横向滚动条。
+    @MainActor
+    static func seedLineWidthEdgeNote(_ app: AppState) {
+        let title = "行宽边界"
+        guard !app.summaries.contains(where: { $0.title == title }) else {
+            if let existing = app.summaries.first(where: { $0.title == title }) { app.select(existing.id) }
+            return
+        }
+        let body = #"""
+        长链接：https://example.com/a-very-long-path-without-spaces/segment-one/segment-two/segment-three/segment-four?id=1234567890&token=abcdefghijklmnopqrstuvwxyz
+
+        长英文单词：Pneumonoultramicroscopicsilicovolcanoconiosis_and_then_some_more_suffix_characters
+
+        中英混排：稀疏重复优于集中突击（spaced repetition）。The quick brown fox jumps over the lazy dog，仍然要在列内换行。
+
+        | 列一 | 列二 | 第三列 | 第四列 | 第五列 |
+        | --- | --- | --- | --- | --- |
+        | 甲甲甲 | 乙乙乙乙 | 丙丙丙丙丙 | 丁丁丁 | 戊戊戊戊 |
+        | a longer cell | b | c | d | e |
+
+        ```swift
+        let veryLongIdentifierThatShouldNotPushTheColumnWiderThanTheCap = [1, 3, 7, 14, 28, 56, 112]
+        ```
+        """#
+        if let note = app.createNote(title: title) {
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+            app.loadAll()
+            app.select(note.id)
+        }
     }
 
     /// 仅取证：`SILVICS_SELFTEST=clip-switch`。
