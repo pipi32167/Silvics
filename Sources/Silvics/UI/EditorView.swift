@@ -1572,9 +1572,7 @@ struct NoteEditorView: NSViewRepresentable {
 
             applyHeadings(spans, storage, fullRange)
             // 标题前缀与列表标记同一套：隐藏态压到 0 宽（issue #8）。
-            applyHeadingMarkers(
-                spans.headingMarkers, caretParagraph: caretParagraph, expanded: expanded, storage: storage
-            )
+            applyHeadingMarkers(spans.headingMarkers, expanded: expanded, storage: storage)
             // 表格先写等宽 + kern，`applyInline` 的加粗 / 斜体再叠在它上面。
             applyTables(tableBlocks, in: text, caretParagraph: caretParagraph, expanded: expanded, storage: storage)
             applyInline(spans, storage, fullRange)
@@ -1647,7 +1645,9 @@ struct NoteEditorView: NSViewRepresentable {
             for range in split.hide {
                 guard let r = clamp(range, storage.length) else { continue }
                 let marker = ns.substring(with: r)
-                storage.addAttributes(Theme.compressedMarkerAttributes(for: marker), range: r)
+                // 行内标记用 0.1 pt 的压宽（宽度真为 0）：行首标记那套正文字号会在
+                // 行中间留 2.6–3.6 pt 空洞，`**加粗**` 一多正文就散了。
+                storage.addAttributes(Theme.zeroWidthAttributes(for: marker), range: r)
             }
             for range in split.show {
                 guard let r = clamp(range, storage.length) else { continue }
@@ -1807,7 +1807,19 @@ struct NoteEditorView: NSViewRepresentable {
             let ns = storage.string as NSString
             for range in ranges {
                 guard let r = clamp(range, storage.length) else { continue }
-                storage.addAttributes(ListLayout.indentAttributes(for: ns.substring(with: r)), range: r)
+                compressPrefix(ns.substring(with: r), at: r.location, storage: storage)
+            }
+        }
+
+        /// 把一段行首前缀（列表标记 / 引用标记 / 标题前缀 / 缩进）压到 ≈ 0 宽。
+        ///
+        /// 分段属性由 `Theme.compressedLinePrefix` 给：正文部分用正文字号（空行行高与插入点
+        /// 靠它撑着），末尾空白用 0.1 pt（负 kern 的残差出在行尾那个字符上）。
+        private func compressPrefix(_ prefix: String, at location: Int, storage: NSTextStorage) {
+            for piece in Theme.compressedLinePrefix(prefix) {
+                let range = NSRange(location: location + piece.range.location, length: piece.range.length)
+                guard let r = clamp(range, storage.length) else { continue }
+                storage.addAttributes(piece.attributes, range: r)
             }
         }
 
@@ -1815,7 +1827,7 @@ struct NoteEditorView: NSViewRepresentable {
             guard let r = clamp(range, storage.length) else { return }
             let marker = (storage.string as NSString).substring(with: r)
             if compressed {
-                storage.addAttributes(Theme.compressedMarkerAttributes(for: marker), range: r)
+                compressPrefix(marker, at: r.location, storage: storage)
             } else {
                 storage.removeAttribute(.kern, range: r)
                 storage.addAttributes(Theme.visibleMarkerAttributes(), range: r)
@@ -1842,13 +1854,12 @@ struct NoteEditorView: NSViewRepresentable {
             // 前缀宽度与颜色由 `applyHeadingMarkers` 与 `applySyntaxMarks` 按光标段落处理。
         }
 
-        /// 标题前缀（`#` 加其后空格）：隐藏态压到 0 宽，光标段落恢复原标题字号。
+        /// 标题前缀（`#` 加其后空格）：隐藏态压到 0 宽，源码模式恢复原标题字号。
         ///
         /// 只改属性不改字符。压宽之前正文被 `#` 顶出一个缩进（issue #8）。
-        /// 属性构造在 `HeadingLayout`（纯函数，有单测）。
+        /// 与列表标记同一套压宽（`compressPrefix`）。
         private func applyHeadingMarkers(
             _ ranges: [NSRange],
-            caretParagraph: NSRange?,
             expanded: Bool,
             storage: NSTextStorage
         ) {
@@ -1859,10 +1870,14 @@ struct NoteEditorView: NSViewRepresentable {
                 guard let r = clamp(range, storage.length) else { continue }
                 let marker = ns.substring(with: r)
                 storage.removeAttribute(.kern, range: r)
-                let attributes = expanded
-                    ? HeadingLayout.visibleAttributes(forMarker: marker)
-                    : HeadingLayout.attributes(forMarker: marker, range: r, caretParagraph: caretParagraph)
-                storage.addAttributes(attributes, range: r)
+                if expanded {
+                    storage.addAttributes(
+                        HeadingLayout.visibleAttributes(forMarker: marker), range: r
+                    )
+                } else {
+                    // 前缀永远压到 ≈ 0 宽（对齐 Typora）：光标进标题行也不露源码。
+                    compressPrefix(marker, at: r.location, storage: storage)
+                }
             }
         }
 

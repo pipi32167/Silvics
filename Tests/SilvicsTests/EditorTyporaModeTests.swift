@@ -71,6 +71,18 @@ final class EditorTyporaModeTests: XCTestCase {
         return nil
     }
 
+    /// 标记是否处于压宽态：字符还在、透明、带负 kern。
+    ///
+    /// 不用字号当签名：行首标记的正文部分用正文字号撑行高（issue #58 E1），
+    /// 只有末尾空白与行内标记是 0.1 pt。
+    private func isCompressed(_ textView: EditorTextView, at index: Int) -> Bool {
+        guard let storage = textView.textStorage, index < storage.length else { return false }
+        let kern = storage.attribute(.kern, at: index, effectiveRange: nil) as? CGFloat
+        let color = storage.attribute(.foregroundColor, at: index, effectiveRange: nil) as? NSColor
+        let clear = (color?.alphaComponent ?? 1) < 0.01
+        return (kern ?? 0) < 0 && clear
+    }
+
     private func fontSize(_ textView: EditorTextView, at index: Int) -> CGFloat? {
         guard let storage = textView.textStorage, index < storage.length else { return nil }
         return (storage.attribute(.font, at: index, effectiveRange: nil) as? NSFont)?.pointSize
@@ -90,8 +102,8 @@ final class EditorTyporaModeTests: XCTestCase {
         let before = characterX(textView, at: 3)!
         setCaret(5, textView, coordinator)
         XCTAssertEqual(characterX(textView, at: 3)!, before, accuracy: 0.5, "光标进标题行，正文 x 不该变")
-        XCTAssertLessThan(fontSize(textView, at: 0)!, 1, "`##` 不该因为光标而露出")
-        XCTAssertLessThan(fontSize(textView, at: 1)!, 1)
+        XCTAssertTrue(isCompressed(textView, at: 0), "`##` 不该因为光标而露出")
+        XCTAssertTrue(isCompressed(textView, at: 1))
     }
 
     func testListMarkerNeverTakesWidth() {
@@ -100,7 +112,7 @@ final class EditorTyporaModeTests: XCTestCase {
         let before = characterX(textView, at: 2)!
         setCaret(4, textView, coordinator)
         XCTAssertEqual(characterX(textView, at: 2)!, before, accuracy: 0.5, "光标进列表行，正文 x 不该变")
-        XCTAssertLessThan(fontSize(textView, at: 0)!, 1)
+        XCTAssertTrue(isCompressed(textView, at: 0))
     }
 
     func testTodoMarkerNeverTakesWidthAndCheckboxStays() {
@@ -109,15 +121,16 @@ final class EditorTyporaModeTests: XCTestCase {
         let before = characterX(textView, at: 6)!
         setCaret(8, textView, coordinator)
         XCTAssertEqual(characterX(textView, at: 6)!, before, accuracy: 0.5, "光标进待办行，正文 x 不该变")
-        XCTAssertLessThan(fontSize(textView, at: 0)!, 1)
+        XCTAssertTrue(isCompressed(textView, at: 0))
         XCTAssertEqual(textView.todoCheckboxItems.count, 1, "光标在这一行时复选框也还在")
     }
 
     func testQuoteEveryLinePrefixIsCompressed() {
         let text = "> 甲行\n> 乙行\n\n正文一段。"
         let (textView, _, _) = makeEditor(text)
+        // 两行各自正文首字符：`> 甲行` 的「甲」在第 2 位，`> 乙行` 的「乙」在第 7 位。
         let first = characterX(textView, at: 2)!
-        let second = characterX(textView, at: 6)!
+        let second = characterX(textView, at: 7)!
         XCTAssertEqual(first, second, accuracy: 0.5, "多行引用第二行不该比第一行右移")
     }
 
@@ -167,7 +180,7 @@ final class EditorTyporaModeTests: XCTestCase {
         textView.showsSource = false
         coordinator.restyle(force: true)
         textView.layoutSubtreeIfNeeded()
-        XCTAssertLessThan(fontSize(textView, at: 0)!, 1)
+        XCTAssertTrue(isCompressed(textView, at: 0), "回渲染态要重新压宽")
     }
 
     // MARK: - 围栏行与分隔行

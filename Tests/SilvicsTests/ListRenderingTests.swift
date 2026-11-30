@@ -439,6 +439,24 @@ final class ListRenderingTests: XCTestCase {
         XCTAssertEqual(editor.string, text, "渲染不改正文")
     }
 
+    /// 行内标记压到真 0 宽：`**` 不把后面的正文推走（issue #50 审计 01 的「空洞」回归点）。
+    ///
+    /// 行首标记那套正文字号压宽会在行中间留 2.6–3.6 pt 空洞，行内标记必须停在 0.1 pt。
+    func testS50InlineMarkKeepsZeroWidth() {
+        // 对照：没有标记时 `乙` 的位置
+        let (plain, _) = makeTextView("甲乙")
+        let expected = characterX(plain, at: 1) ?? -1
+
+        let text = "甲**乙"
+        let (textView, _) = makeTextView(text)
+        guard let storage = textView.textStorage else { return XCTFail("no storage") }
+        storage.addAttributes(Theme.zeroWidthAttributes(for: "**"), range: NSRange(location: 1, length: 2))
+        textView.layoutSubtreeIfNeeded()
+
+        XCTAssertEqual(characterX(textView, at: 3) ?? -1, expected, accuracy: 0.5,
+                       "`**` 压宽后「乙」要和「甲」紧接（与没有标记时同位）")
+    }
+
     // MARK: - 渲染链路辅助
 
     /// 把列表标记压宽 / 还原应用到真的文本视图上，模拟 `Coordinator.applyLists`。
@@ -457,7 +475,12 @@ final class ListRenderingTests: XCTestCase {
                 storage.addAttributes(Theme.visibleMarkerAttributes(), range: marker.markerRange)
             } else {
                 let piece = ns.substring(with: marker.markerRange)
-                storage.addAttributes(Theme.compressedMarkerAttributes(for: piece), range: marker.markerRange)
+                for part in Theme.compressedLinePrefix(piece) {
+                    storage.addAttributes(part.attributes, range: NSRange(
+                        location: marker.markerRange.location + part.range.location,
+                        length: part.range.length
+                    ))
+                }
             }
         }
         storage.endEditing()

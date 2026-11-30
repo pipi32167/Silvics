@@ -1,4 +1,5 @@
 import AppKit
+import CoreText
 
 /// 编辑区与侧栏的视觉常量。
 ///
@@ -12,8 +13,6 @@ enum Theme {
     /// 应用外观设置。只在主线程调用。
     static func apply(_ settings: AppearanceSettings) {
         appearance = settings.clamped
-        // 行高缓存跟着外观走：换了字号 / 字体族要重新量。
-        cachedBodyLineHeight = nil
     }
 
     // MARK: - 字体
@@ -240,41 +239,22 @@ enum Theme {
     /// 列表行（无序 / 有序 / 待办）的段落样式。
     ///
     /// `firstLineHeadIndent` 与 `headIndent` 相同：首行与软换行后的行左缘一致。
-    /// 标记字符由 `compressedMarkerAttributes(for:)` 压到宽度 ≈ 0，空出来的位置交给自绘符号。
+    /// 标记字符由 `compressedLinePrefix(_:)` 压到宽度 ≈ 0（实测 0.02 pt），空出来的位置交给自绘符号。
     ///
-    /// `minimumLineHeight` 是给「空列表行」的：那一行只剩压宽后的标记（0.1 pt 字号），
-    /// 不给下限时整行按 0.1 pt 算 —— 实测行高与插入点高度都是 **0.0001 pt**，
-    /// 于是回车后新行矮一大截、光标几乎看不见，一敲正文（正文字体）就恢复（issue #58 E1）。
-    /// 插入点高度跟的是行片段高度，不是插入点处字体的字号，所以行高下限一并解决光标。
+    /// 这里**不**设行高下限：空列表行的行高由标记自己的字号兜住（标记用正文字号）。
+    /// 早先用 0.1 pt 字号压宽，空行整行按 0.1 pt 算，行高与插入点高度都是 0.0001 pt
+    /// （issue #58 E1）。
     static func listParagraph(level: Int = 1) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = CGFloat(appearance.lineSpacing)
         p.paragraphSpacing = 9
         p.lineBreakMode = .byWordWrapping
-        p.minimumLineHeight = bodyLineHeight
         // 每深一级右移 `ListLayout.levelStep`，第 1 级与标题、正文同左缘（issue #50）。
         let indent = ListLayout.offset(level: level)
         p.firstLineHeadIndent = indent
         p.headIndent = indent
         collapseTabStops(in: p)
         return p
-    }
-
-    /// 正文一行的实际排版高度。列表段落拿它当行高下限。
-    ///
-    /// 只能手算：实测（serif 16.5；`EditorView` 的 TextKit 2 真排版下正文行高 = 20.00）
-    /// - `ascender - descender` = 19.69，再 `ceil` = **20.00** ✔
-    /// - `NSLayoutManager.lineFragmentUsedRect` = 23.00
-    /// - 单独搭一套 `NSTextLayoutManager` 量的 `typographicBounds` 也是 23.00
-    ///
-    /// 后两者把行间空隙也算进去了（文本视图里不用），拿它们等于把列表行抬高三 pt。
-    private static var cachedBodyLineHeight: CGFloat?
-
-    static var bodyLineHeight: CGFloat {
-        if let cached = cachedBodyLineHeight { return cached }
-        let height = ceil(bodyFont.ascender - bodyFont.descender)
-        cachedBodyLineHeight = height
-        return height
     }
 
     /// 把列表 / 引用段落里的制表位压到最小。
@@ -293,37 +273,102 @@ enum Theme {
 
     // MARK: - 行首标记的两种宽度
 
-    /// 压宽后标记的字号。小到几乎只剩字形原点，配负 kern 把总宽压到 0。
+    /// 0.1 pt 的字号：小到几乎只剩字形原点，配负 kern 把总宽压到真 0。
     ///
-    /// 字号不能再退回去改成正文字号再用大负 kern：实测（`- [ ] ` / bodyFont）
-    /// 每字约 −4.74 pt，TextKit 2 仍会留下 3.9–4.3 pt 的净宽度，
-    /// 三种列表的标记宽度因此各不相同，正文左缘对不齐（issue #58 E1 / E2 实测）。
-    /// 小字号真正的副作用是「空列表行行高塌陷」，那个在 `listParagraph` 里用行高下限解决。
+    /// 只给「不需要撑行高」的地方用：行内语法标记、行首前缀的末尾空白、整行折叠。
+    /// 行首标记的正文部分不能用它：那一行可能只剩标记（空列表行），按 0.1 pt 算行高与
+    /// 插入点就一起塌到 0.0001 pt（issue #58 E1）。
     static let hiddenMarkerFont = NSFont.systemFont(ofSize: 0.1)
 
     private static var markerKernCache: [String: CGFloat] = [:]
 
-    /// 让一段标记的总宽 ≈ 0 的 kern 值：`-总宽 / 字符数`。
+    /// 让一段文字整形后的总宽 ≈ 0 的 kern 值：`-整形宽度 × 3 / 字符数`。
     ///
-    /// kern 在 AppKit 里是每个字形之后都加一次，所以除以字符数即可。
-    /// 结果按「字体 + 标记原文」缓存：正文重排时不会重新测量（按键不重测全篇），
-    /// 但字号一变必须重算 —— 只拿原文当 key 会命中旧字号的旧值。
-    static func compressedMarkerKern(for marker: String, font: NSFont = hiddenMarkerFont) -> CGFloat {
+    /// kern 在 AppKit 里是每个字形之后都加一次，所以除以字符数。
+    /// 乘 3 是为了越过 TextKit 2 的饱和下限：实测（NewYork / SF，14 / 16.5 / 20 pt）
+    /// 按 ×1 算还差 1–3 pt，×2 起就到底，×3 留余量。
+    ///
+    /// 宽度只能用 CoreText 整形量（`CTLineCreateWithAttributedString` +
+    /// `CTLineGetTypographicBounds`）。`NSString.size(withAttributes:)` 不走整形，
+    /// 对 `- [ ] ` 这类混合字宽的文字量出来偏小，压不干净。
+    ///
+    /// 结果按「字体 + 原文」缓存：正文重排时不重复测量，但字号变了必须重算。
+    static func compressedMarkerKern(for marker: String, font: NSFont = bodyFont) -> CGFloat {
         guard !marker.isEmpty else { return 0 }
         let key = "\(font.fontName)@\(font.pointSize)|\(marker)"
         if let cached = markerKernCache[key] { return cached }
-        let width = (marker as NSString).size(withAttributes: [.font: font]).width
-        let kern = -width / CGFloat(marker.utf16.count)
+        let shaped = CTLineCreateWithAttributedString(
+            NSAttributedString(string: marker, attributes: [.font: font])
+        )
+        let width = CGFloat(CTLineGetTypographicBounds(shaped, nil, nil, nil))
+        let kern = -width * 3 / CGFloat(marker.utf16.count)
         if markerKernCache.count > 512 { markerKernCache.removeAll(keepingCapacity: true) }
         markerKernCache[key] = kern
         return kern
     }
 
-    /// 隐藏态标记属性：字号 0.1 + 负 kern + 无色。字符一个不动。
+    /// 行首前缀（列表标记 / 标题前缀 / 引用前缀 / 缩进）压宽后的分段属性，范围相对前缀起点。
+    ///
+    /// 分两段：
+    /// - **其余字符**用正文字号 + 饱和负 kern。空列表行只剩它们，行高与插入点高度靠它撑。
+    /// - **末尾空白**单独用 0.1 pt。负 kern 压到底的残差出在行尾那个字符上：实测正文字号下
+    ///   `- ` / `- [ ] ` 的残差是 1.98 / 2.14 pt（≈ 空格 advance 的一半，与 kern 大小无关，
+    ///   −8 到 −60 都不变）。把末尾空白换成 0.1 pt 后残差降到 **0.02 pt**，
+    ///   而行高仍由前面的正文字号字符撑着（空行 20.00 = 正文行高）。
+    ///   不这么分就只能接受列表正文比段落右移两 pt，issue #50 的第 1 级同左缘会破。
+    ///
+    /// 实测（六种标记 `- ` / `- [ ] ` / `1. ` / `10. ` / `> ` / `# ` × 14 / 16.5 / 20 pt ×
+    /// 衬线 / 无衬线）：标记后正文起点 0.01–0.02 pt，行高 = 正文行高。
+    static func compressedLinePrefix(
+        _ prefix: String
+    ) -> [(range: NSRange, attributes: [NSAttributedString.Key: Any])] {
+        guard !prefix.isEmpty else { return [] }
+        let ns = prefix as NSString
+        var trailing = 0
+        while trailing < ns.length {
+            let last = ns.substring(with: NSRange(location: ns.length - 1 - trailing, length: 1))
+            guard last == " " || last == "\t" else { break }
+            trailing += 1
+        }
+        let headLength = ns.length - trailing
+        var pieces: [(NSRange, [NSAttributedString.Key: Any])] = []
+        if headLength > 0 {
+            pieces.append((
+                NSRange(location: 0, length: headLength),
+                compressedMarkerAttributes(for: ns.substring(to: headLength))
+            ))
+        }
+        if trailing > 0 {
+            pieces.append((
+                NSRange(location: headLength, length: trailing),
+                zeroWidthAttributes(for: ns.substring(from: headLength))
+            ))
+        }
+        return pieces
+    }
+
+    /// 行首标记正文部分的属性：**正文字号** + 饱和负 kern + 无色。字符一个不动。
+    ///
+    /// 字号必须与正文一致：行高与插入点高度取自这一行里最大的字体，而空列表行只剩标记。
+    /// 只经 `compressedLinePrefix(_:)` 使用 —— 它会把末尾空白换成 0.1 pt，
+    /// 否则行尾那个字符会留下两 pt 残差。
     static func compressedMarkerAttributes(for marker: String) -> [NSAttributedString.Key: Any] {
         [
-            .font: hiddenMarkerFont,
+            .font: bodyFont,
             .kern: compressedMarkerKern(for: marker),
+            .foregroundColor: syntaxMarkHidden,
+        ]
+    }
+
+    /// 真 0 宽的隐藏属性，0.1 pt 字号。两处用：
+    ///
+    /// 1. 行内语法标记（`**`、`[[`、`` ` ``）：它们永远和正文同处一行，撑行高没意义，
+    ///    而正文字号压宽后每个标记会留 2.6–3.6 pt 横向空洞，`**加粗**` 一多正文就散了。
+    /// 2. 行首前缀的末尾空白：那是负 kern 残差的来源（见 `compressedLinePrefix(_:)`）。
+    static func zeroWidthAttributes(for marker: String) -> [NSAttributedString.Key: Any] {
+        [
+            .font: hiddenMarkerFont,
+            .kern: compressedMarkerKern(for: marker, font: hiddenMarkerFont),
             .foregroundColor: syntaxMarkHidden,
         ]
     }
@@ -346,11 +391,11 @@ enum Theme {
     /// 这两类行在渲染态没有阅读价值，还会把块顶与表格内部顶出一条空行：
     /// 整行字号压到 0.1 + 负 kern → 宽 ≈ 0，再把行高压到 1 pt。
     /// 光标落在这一行时改回原文（否则那一行没法直接改）。
-    /// 这类行**要**矮，与行首标记不是一回事（标记的行高由 `listParagraph` 的下限兜住）。
+    /// 这类行**要**矮，与行首标记不是一回事（标记用正文字号，靠负 kern 压宽）。
     static func collapsedLineAttributes(for line: String) -> [NSAttributedString.Key: Any] {
         [
             .font: hiddenMarkerFont,
-            .kern: compressedMarkerKern(for: line),
+            .kern: compressedMarkerKern(for: line, font: hiddenMarkerFont),
             .foregroundColor: syntaxMarkHidden,
             .paragraphStyle: collapsedParagraph(),
         ]

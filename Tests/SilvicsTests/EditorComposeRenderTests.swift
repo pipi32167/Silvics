@@ -366,8 +366,8 @@ final class EditorComposeRenderTests: XCTestCase {
         guard let firstTodo = markers.first(where: { $0.markerRange.location == lineStart(text, 1) }) else {
             return XCTFail("没识别出第一条待办")
         }
-        let font = editor.textView.textStorage?.attribute(.font, at: firstTodo.markerRange.location, effectiveRange: nil) as? NSFont
-        XCTAssertLessThan(font?.pointSize ?? 99, 1, "光标在待办行时标记也要压宽，否则正文会右移")
+        let kern = editor.textView.textStorage?.attribute(.kern, at: firstTodo.markerRange.location, effectiveRange: nil) as? CGFloat
+        XCTAssertLessThan(kern ?? 0, 0, "光标在待办行时标记也要压宽（带负 kern），否则正文会右移")
         XCTAssertTrue(editor.textView.todoCheckboxItems.contains { $0.location == firstTodo.markerRange.location },
                       "光标在待办行时复选框还要在，可点区域不能闪没")
         assertBoxesMatchText(editor, "光标在待办行")

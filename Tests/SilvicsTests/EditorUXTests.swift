@@ -292,22 +292,23 @@ final class EditorUXTests: XCTestCase {
         XCTAssertEqual(HeadingLayout.level(ofMarker: "##   "), 2, "多空格仍是同一级")
     }
 
+    /// 前缀压宽后的总宽 ≈0。压宽属性与列表标记同一套（`Theme.compressedLinePrefix`），
+    /// 光标在不在这一行都一样（对齐 Typora，否则整行右移 33 pt）。
     func testHeadingMarkerCompressesToZeroWidth() {
         for marker in ["# ", "## ", "### ", "#   "] {
-            let attributes = HeadingLayout.attributes(forMarker: marker, range: NSRange(location: 0, length: marker.count), caretParagraph: nil)
-            let width = NSAttributedString(string: marker, attributes: attributes).size().width
+            let compressed = NSMutableAttributedString(string: marker)
+            for part in Theme.compressedLinePrefix(marker) {
+                compressed.addAttributes(part.attributes, range: part.range)
+            }
+            let width = compressed.size().width
             XCTAssertLessThan(width, 0.5, "隐藏态标题前缀「\(marker)」总宽应 ≈0，实际 \(width)")
         }
-        // 对齐 Typora 之后：光标在标题行里也照样压宽（否则整行右移 33pt）。
-        let inCaret = NSAttributedString(
-            string: "## ",
-            attributes: HeadingLayout.attributes(
-                forMarker: "## ",
-                range: NSRange(location: 0, length: 3),
-                caretParagraph: NSRange(location: 0, length: 5)
-            )
-        )
-        XCTAssertLessThan(inCaret.size().width, 0.5, "光标段落里的标题前缀同样是 0 宽")
+        // 压宽与光标无关：`compressedLinePrefix` 的输入只有前缀原文。
+        let withCaret = NSMutableAttributedString(string: "## ")
+        for part in Theme.compressedLinePrefix("## ") {
+            withCaret.addAttributes(part.attributes, range: part.range)
+        }
+        XCTAssertLessThan(withCaret.size().width, 0.5, "光标段落里的标题前缀同样是 0 宽")
     }
 
     func testHeadingMarkerVisibleInCaretParagraphOnly() {
@@ -365,10 +366,11 @@ final class EditorUXTests: XCTestCase {
             guard range.location + range.length <= ns.length else { continue }
             let marker = ns.substring(with: range)
             storage.removeAttribute(.kern, range: range)
-            storage.addAttributes(
-                HeadingLayout.attributes(forMarker: marker, range: range, caretParagraph: caretParagraph),
-                range: range
-            )
+            for part in Theme.compressedLinePrefix(marker) {
+                storage.addAttributes(part.attributes, range: NSRange(
+                    location: range.location + part.range.location, length: part.range.length
+                ))
+            }
         }
         storage.endEditing()
     }

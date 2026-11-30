@@ -232,4 +232,63 @@ final class Issue58ListRowHeightTests: XCTestCase {
         )
     }
 
+    // MARK: - E1 返工：六种行首前缀的正文左缘与行高
+
+    /// 六种行首标记压宽后的正文左缘都要落在段落左缘上（issue #58 E1 / issue #50）。
+    ///
+    /// 标记的正文部分用**正文字号**压宽（空行行高与插入点靠它撑着），末尾空白换成 0.1 pt
+    /// （负 kern 压到底的两 pt 残差只出在行尾那个字符上）。
+    /// 残差已被消掉，所以这里按 0.2 pt 判：余量来自字形整形。
+    private func assertPrefixesEndAtParagraphLeftEdge(file: StaticString = #filePath, line: UInt = #line) {
+        let text = """
+        正文参照行
+        - 无序
+        - [ ] 待办
+        - [x] 已完成
+        1. 一位数序号
+        10. 两位数序号
+        > 引用
+        ## 二级标题
+        """
+        let prefixes = ["- ", "- [ ] ", "- [x] ", "1. ", "10. ", "> ", "## "]
+        let (textView, _, _) = makeEditor(text, caretLine: 0)
+        let expected = expectedBodyLeft(textView, level: 1)
+        for (offset, prefix) in prefixes.enumerated() {
+            let start = paragraphStart(text, line: offset + 1)
+            assertClose(
+                characterX(textView, at: start + (prefix as NSString).length), expected,
+                "「\(prefix)」后的正文左缘要落在段落左缘（残差已由末尾空白换 0.1 pt 消掉）",
+                accuracy: 0.2, file: file, line: line
+            )
+        }
+        // 空列表行的行高也必须等于正文行高（不靠 minimumLineHeight）
+        guard let body = firstLineHeight(textView, line: 0) else {
+            return XCTFail("量不到正文行高", file: file, line: line)
+        }
+        for lineIndex in 1...3 {
+            assertClose(
+                firstLineHeight(textView, line: lineIndex), body,
+                "第 \(lineIndex) 行（只有前缀）行高要与正文一致",
+                file: file, line: line
+            )
+        }
+    }
+
+    func testE1EveryLinePrefixEndsAtParagraphLeftEdge() {
+        assertPrefixesEndAtParagraphLeftEdge()
+    }
+
+    /// 残差与字号无关：14 / 20 pt 下六种前缀同样要落回段落左缘。
+    ///
+    /// 压宽的两段（正文字号 + 0.1 pt 末尾空白）都随外观重算，没有硬编码的偏移量。
+    func testE1EveryLinePrefixEndsAtParagraphLeftEdgeAtOtherSizes() {
+        for size in [14.0, 20.0] {
+            var settings = AppearanceSettings()
+            settings.bodySize = size
+            Theme.apply(settings)
+            assertPrefixesEndAtParagraphLeftEdge()
+        }
+        Theme.apply(AppearanceSettings())
+    }
+
 }
