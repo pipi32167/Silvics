@@ -307,12 +307,10 @@ final class EditorTextView: NSTextView {
 
         for marker in wanted {
             guard let frame = firstLineFrame(forCharacterAt: marker.markerRange.location) else { continue }
-            let box = NSRect(
-                x: textContainerOrigin.x + frame.minX - ListLayout.gutter + 2,
-                y: textContainerOrigin.y + frame.minY
-                    + (frame.height - ListLayout.checkboxSize) / 2,
-                width: ListLayout.checkboxSize,
-                height: ListLayout.checkboxSize
+            let box = ListLayout.checkboxFrame(
+                bodyLeft: textContainerOrigin.x + frame.minX,
+                lineMinY: textContainerOrigin.y + frame.minY,
+                lineHeight: frame.height
             )
             guard box.intersects(visible) else { continue }
             keep.insert(marker.markerRange.location)
@@ -441,24 +439,17 @@ final class EditorTextView: NSTextView {
 
     /// 项目符号。按层级换形状：一级实心圆、二级空心圆、三级小方块（issue #50）。
     ///
-    /// 位置挂在 `ListLayout.gutter` 里，正文因此与标题同左缘（第 1 级）。
+    /// 位置由 `ListLayout.bulletFrame` 算：右缘与序号、复选框共线（issue #58 E2）。
     private func drawBullet(level: Int, box: NSRect) {
-        let x = box.minX - 10
-        let y = box.midY
+        let frame = ListLayout.bulletFrame(bodyLeft: box.minX, lineMidY: box.midY)
+        let x = frame.midX
+        let y = frame.midY
         Theme.secondaryText.setFill()
         switch level {
         case 1:
-            let diameter = ListLayout.bulletDiameter
-            NSBezierPath(ovalIn: NSRect(
-                x: x - diameter / 2, y: y - diameter / 2,
-                width: diameter, height: diameter
-            )).fill()
+            NSBezierPath(ovalIn: frame).fill()
         case 2:
-            let diameter = ListLayout.bulletDiameter
-            let ring = NSBezierPath(ovalIn: NSRect(
-                x: x - diameter / 2, y: y - diameter / 2,
-                width: diameter, height: diameter
-            ))
+            let ring = NSBezierPath(ovalIn: frame)
             ring.lineWidth = 1
             ring.stroke()
         default:
@@ -470,20 +461,21 @@ final class EditorTextView: NSTextView {
     }
 
     /// 有序列表的序号。**用原文序号，不重排**（S38）。
+    ///
+    /// 序号按**右缘**对齐到标记列：`1.` 与 `10.` 位数不同也不会把正文推走（issue #58 E2）。
     private func drawOrderedNumber(_ number: Int, box: NSRect) {
-        let label = "\(number)." as NSString
+        let label = ListLayout.orderedNumberLabel(number)
         let attributes: [NSAttributedString.Key: Any] = [
-            .font: Theme.font(ofSize: Theme.bodySize * 0.92, weight: .regular),
+            .font: ListLayout.orderedNumberFont(),
             .foregroundColor: Theme.secondaryText,
         ]
-        let size = label.size(withAttributes: attributes)
-        let rect = NSRect(
-            x: box.minX - 8 - size.width,
-            y: box.midY - size.height / 2,
-            width: size.width,
-            height: size.height
+        let rect = ListLayout.orderedNumberFrame(
+            textWidth: label.size.width,
+            textHeight: label.size.height,
+            bodyLeft: box.minX,
+            lineMidY: box.midY
         )
-        label.draw(in: rect, withAttributes: attributes)
+        label.text.draw(in: rect, withAttributes: attributes)
     }
 
     /// 代码块整块底色。

@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// 行首列表的识别结果（S28–S38）。
 ///
@@ -58,7 +58,8 @@ enum ListLayout {
     /// 支持的最大层级。更深的缩进按第 3 级排（不做无限缩进）。
     static let maxLevel = 3
 
-    /// 项目符号 / 复选框 / 引用竖线到正文左缘的距离。装饰物挂在这条间隙里，不占正文位置。
+    /// 紧凑排版（AI 气泡）留出的左边距：装饰物挂在正文左缘左侧，边距给 0 会被裁掉。
+    /// 正常排版靠 `textContainerInset`（28）留白，不读这个值。
     static let gutter: CGFloat = 22
 
     /// 待办复选框边长。比正文略小一号，简体与宋体下都看得清（issue #50 要求再大一点）。
@@ -66,6 +67,79 @@ enum ListLayout {
 
     /// 无序列表符号（实心圆）直径。
     static let bulletDiameter: CGFloat = 5
+
+    // MARK: - 标记列
+
+    /// 标记右缘到正文左缘的间距。
+    static let markerGap: CGFloat = 6
+
+    /// 标记列的右缘（相对该行正文左缘的偏移，负数表示在左）。
+    ///
+    /// 三种列表共用这条竖线：项目符号的右缘、有序序号的右缘、待办复选框的右缘都落在它上面，
+    /// 所以同一层级下三种列表的标记看起来在一列（issue #58 E2）。
+    /// 为什么按右缘对齐：有序序号可能是多位（`10.`），按左缘对齐会让「序号越宽、正文越远」；
+    /// 按右缘对齐后位数变化只让序号往左长，正文左缘不动。
+    static var markerRight: CGFloat { -markerGap }
+
+    /// 待办复选框左缘相对正文左缘的偏移。
+    private static var checkboxLeft: CGFloat { markerRight - checkboxSize }
+
+    /// 项目符号的圆。`bodyLeft` 是该行正文左缘，`lineMidY` 是该视觉行的中线。
+    static func bulletFrame(bodyLeft: CGFloat, lineMidY: CGFloat) -> NSRect {
+        NSRect(
+            x: bodyLeft + markerRight - bulletDiameter,
+            y: lineMidY - bulletDiameter / 2,
+            width: bulletDiameter,
+            height: bulletDiameter
+        )
+    }
+
+    /// 有序序号的字号（比正文略小一号）。
+    static func orderedNumberFont() -> NSFont {
+        Theme.font(ofSize: Theme.bodySize * 0.92, weight: .regular)
+    }
+
+    /// 有序序号的文案与占位宽。**用原文序号，不重排**（S38）。
+    static func orderedNumberLabel(_ number: Int) -> (text: NSString, size: NSSize) {
+        let label = "\(number)." as NSString
+        return (label, label.size(withAttributes: [.font: orderedNumberFont()]))
+    }
+
+    /// 有序序号的文字矩形：按**右缘**对齐标记列，位数变化只让序号往左长。
+    static func orderedNumberFrame(
+        textWidth: CGFloat, textHeight: CGFloat, bodyLeft: CGFloat, lineMidY: CGFloat
+    ) -> NSRect {
+        NSRect(
+            x: bodyLeft + markerRight - textWidth,
+            y: lineMidY - textHeight / 2,
+            width: textWidth,
+            height: textHeight
+        )
+    }
+
+    /// 复选框里**看得见的方框**边长。
+    ///
+    /// 复选框是 SF Symbol `square`，符号自带留白：17 pt 的按钮框里画出来只有 12 pt。
+    /// 实测：按钮离屏渲染后量墨迹，`checkboxSize = 17` 得 12×12，四周各留 2.5 pt
+    /// （勾选态 `checkmark.square.fill` 同样是 12×12）。
+    static let checkboxInkSize: CGFloat = 12
+
+    /// 方框墨迹到按钮框边缘的留白。
+    static let checkboxInkInset: CGFloat = (checkboxSize - checkboxInkSize) / 2
+
+    /// 待办复选框：**看得见的方框**右缘与项目符号、序号共线。
+    ///
+    /// 按钮框比墨迹大一圈留白，框按 `checkboxLeft` 对齐时方框看起来比圆点、序号偏左 2.5 pt
+    /// （issue #58 E2 的首版就是按 frame 对齐，实测截图里仍看得出偏）。这里把留白补掉，
+    /// 让墨迹右缘落在标记列上。
+    static func checkboxFrame(bodyLeft: CGFloat, lineMinY: CGFloat, lineHeight: CGFloat) -> NSRect {
+        NSRect(
+            x: bodyLeft + checkboxLeft + checkboxInkInset,
+            y: lineMinY + (lineHeight - checkboxSize) / 2,
+            width: checkboxSize,
+            height: checkboxSize
+        )
+    }
 
     /// 某一级的额外缩进量。
     static func offset(level: Int) -> CGFloat {
@@ -153,6 +227,6 @@ enum QuoteLayout {
     /// 左侧竖线宽度。
     static let barWidth: CGFloat = 2
 
-    /// 竖线到正文左缘的距离（往左）。挂在 `ListLayout.gutter` 里，正文因此与标题同左缘。
+    /// 竖线到正文左缘的距离（往左）。挂在正文左缘左侧，正文因此与标题同左缘。
     static let barInset: CGFloat = 9
 }
