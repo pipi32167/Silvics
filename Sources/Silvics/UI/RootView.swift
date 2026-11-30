@@ -259,7 +259,8 @@ private struct EditorPane: View {
                         completionProvider: { query, limit in app.completionItems(query: query, limit: limit) },
                         onCreateNote: { title in app.createIfNeeded(title: title) },
                         onOpenLink: { title in app.openTitle(title) },
-                        onCompletionVisibilityChange: { visible in app.setCompletionVisible(visible) }
+                        onCompletionVisibilityChange: { visible in app.setCompletionVisible(visible) },
+                        onTextSelection: { text in app.captureAutoQuote(text) }
                     )
                     .id(note.id)
                 }

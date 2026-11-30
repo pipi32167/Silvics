@@ -18,6 +18,9 @@ struct AIContextRequest: Equatable {
 /// 把上下文拼成 `[ChatMessage]`。全部是纯函数，单测不碰网络。
 enum AIContextBuilder {
 
+    /// 截断后插在中间的标记的开头。界面靠它判断「这一段是被截过的」（issue #58 R4）。
+    static let omittedMarker = "（中间省略"
+
     /// 正文截断：0 表示不带正文。超限取头 2/3 与尾 1/3，中间标省略字数。
     static func truncateBody(_ body: String, limit: Int) -> String {
         guard limit > 0 else { return "" }
@@ -28,7 +31,7 @@ enum AIContextBuilder {
         let head = String(trimmed.prefix(headLength))
         let tail = String(trimmed.suffix(tailLength))
         let omitted = trimmed.count - headLength - tailLength
-        return head + "\n（中间省略 \(omitted) 字）\n" + tail
+        return head + "\n\(omittedMarker) \(omitted) 字）\n" + tail
     }
 
     /// 引用截断：上限 500 字，超了取头 300 加尾 200。
@@ -38,7 +41,7 @@ enum AIContextBuilder {
         let head = String(trimmed.prefix(300))
         let tail = String(trimmed.suffix(200))
         let omitted = trimmed.count - 500
-        return head + "\n（中间省略 \(omitted) 字）\n" + tail
+        return head + "\n\(omittedMarker) \(omitted) 字）\n" + tail
     }
 
     /// 证据截断：上限 6000 字，超了取头尾。
@@ -50,7 +53,7 @@ enum AIContextBuilder {
         let head = String(trimmed.prefix(headLength))
         let tail = String(trimmed.suffix(tailLength))
         let omitted = trimmed.count - headLength - tailLength
-        return head + "\n（中间省略 \(omitted) 字）\n" + tail
+        return head + "\n\(omittedMarker) \(omitted) 字）\n" + tail
     }
 
     /// 历史截断：保留最近 `rounds` 轮。一轮 = 一问一答 = 2 条。

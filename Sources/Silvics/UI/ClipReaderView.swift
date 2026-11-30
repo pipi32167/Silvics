@@ -93,7 +93,8 @@ struct ClipReaderView: View {
             completionProvider: { _, _ in [] },
             onCreateNote: { _ in nil },
             onOpenLink: { _ in },
-            onCompletionVisibilityChange: { _ in }
+            onCompletionVisibilityChange: { _ in },
+            onTextSelection: { text in app.captureAutoQuote(text) }
         )
         .id("\(note.id)-\(isEditing)")
     }

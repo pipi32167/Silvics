@@ -114,6 +114,44 @@ extension AppState {
         aiQuote = nil
     }
 
+    /// 编辑器里选中一段就自动带上，不用再按 `⌘⇧Q`（issue #58 R4）。
+    ///
+    /// 三条规则：
+    /// - 只覆盖、不清空：空选区编辑器根本不回报（见 `QuoteSelection.shouldReport`），
+    ///   所以「刚选中就被撤销」不会发生；清空只发生在换笔记（`loadAIConversation`）与显式移除。
+    /// - 长度按会话证据上限（`AISettings.evidenceLimit`）截断：会话要随 vault 同步，
+    ///   一条引用把整个选区塞进去会把 `ai/*.jsonl` 撞到 200 KB 的闸上。
+    ///   截断用的就是发请求时同一个 `truncateEvidence`，不另造数字。
+    /// - 同一个选区重复报（拖选回来）不再发一次 `@Published`，右栏不重画。
+    @discardableResult
+    func captureAutoQuote(_ selection: String) -> Bool {
+        let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty, let note = current else { return false }
+        let quote = AIQuote(
+            noteID: note.id,
+            noteTitle: note.title,
+            text: AIContextBuilder.truncateEvidence(trimmed)
+        )
+        guard aiQuote != quote else { return false }
+        aiQuote = quote
+        return true
+    }
+
+    /// AI 会话里点 `[[标题]]`（issue #58 R3）。
+    ///
+    /// 已存在的目标直接走编辑器里同一条跳转链路（`openTitle` → `select` → `loadNote`）。
+    /// 悬空目标不建笔记：在这里点一下就把一篇笔记创建出来太突然，只给状态条提示。
+    /// （渲染态已经用悬空配色区分了，所以「不跳转 + 提示」不会让人误以为是应用卡了。）
+    func openWikiLinkFromConversation(_ title: String) {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return }
+        guard resolvedKeys.contains(TextNormalizer.key(trimmed)) else {
+            statusMessage = "还没有《\(trimmed)》这篇笔记。"
+            return
+        }
+        openTitle(trimmed)
+    }
+
     // MARK: - 网页证据
 
     /// 抓一个网页作为本轮材料。只支持 http / https，上限 5 MB。

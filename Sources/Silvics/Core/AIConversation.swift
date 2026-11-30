@@ -5,6 +5,12 @@ struct AIQuote: Codable, Equatable {
     var noteID: String
     var noteTitle: String
     var text: String
+
+    /// 这段是不是被截过。
+    ///
+    /// 选中即引用会把长选区截到 `AISettings.evidenceLimit`（见 `AppStateAI.captureAutoQuote`），
+    /// 截断标记在中间、卡片只显示头部几行，所以得单独告诉界面一句「已截断」。
+    var wasTruncated: Bool { text.contains(AIContextBuilder.omittedMarker) }
 }
 
 /// 抓回来的一段网页正文。只作为当轮材料，不回灌历史。

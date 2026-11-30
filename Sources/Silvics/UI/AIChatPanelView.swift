@@ -17,11 +17,11 @@ private struct MarkdownMessageText: View {
             mentions: [],
             appearance: app.appearance,
             editable: false,
-            rendersWikiLinks: false,
+            rendersWikiLinks: true,
             onChange: { _ in },
             completionProvider: { _, _ in [] },
             onCreateNote: { _ in nil },
-            onOpenLink: { _ in },
+            onOpenLink: { title in app.openWikiLinkFromConversation(title) },
             onCompletionVisibilityChange: { _ in },
             compact: true,
             autoHeight: true
@@ -183,10 +183,7 @@ struct AIChatPanelView: View {
 
     private func quoteRow(_ quote: AIQuote) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("引用 · \(quote.noteTitle)")
-                .font(PanelFont.meta())
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
+            quoteHeader(quote)
             Text(quote.text)
                 .font(PanelFont.label())
                 .foregroundStyle(.secondary)
@@ -326,16 +323,33 @@ struct AIChatPanelView: View {
         .padding(.bottom, 12)
     }
 
+    /// 引用卡片的标题行：`引用 · 标题`，长选区再跟一句「已截断到 N 字」。
+    ///
+    /// 为什么「已截断」要单独占一段并且 `fixedSize()`：长选区在采集时被截到证据上限，
+    /// 截断标记在正文中间、卡片只看得到头几行，所以这条提示是唯一的信号；
+    /// 而笔记标题往往比面板还宽，把它塞进同一串文字会被 `lineLimit(1)` 从尾巴截掉 ——
+    /// 越长的选区越看不到它（issue #58 R4）。
+    private func quoteHeader(_ quote: AIQuote) -> some View {
+        HStack(spacing: 4) {
+            Text("引用 · \(quote.noteTitle)")
+                .lineLimit(1)
+                .truncationMode(.tail)
+            if quote.wasTruncated {
+                Text("· 已截断到 \(AISettings.evidenceLimit) 字")
+                    .fixedSize()
+            }
+        }
+        .font(PanelFont.meta())
+        .foregroundStyle(.tertiary)
+    }
+
     private func activeQuoteCard(_ quote: AIQuote) -> some View {
         HStack(alignment: .top, spacing: 5) {
             Image(systemName: "text.quote")
                 .font(PanelFont.meta())
                 .foregroundStyle(.tertiary)
             VStack(alignment: .leading, spacing: 1) {
-                Text("引用 · \(quote.noteTitle)")
-                    .font(PanelFont.meta())
-                    .foregroundStyle(.tertiary)
-                    .lineLimit(1)
+                quoteHeader(quote)
                 Text(quote.text)
                     .font(PanelFont.label())
                     .foregroundStyle(.secondary)
