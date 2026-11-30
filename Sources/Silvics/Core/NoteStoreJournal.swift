@@ -73,6 +73,43 @@ extension GRDBNoteRepository {
         return journals.first { $0.metaFields["date"] == date }
     }
 
+    /// 这一天是否已有日记。
+    ///
+    /// 口径必须与 `journalNote(on:using:)` 一致：先看派生 id，再看同类型段日期相同的笔记。
+    /// 后者不能省：手写的日记（或旧版本导入的）id 不是 `j` + 日期，但确实是那一天的日记。
+    /// 日期不合法时返回 false，与 `journalNote` 抛错前的判断对齐（不建也不打开）。
+    func journalExists(on date: String) -> Bool {
+        guard let day = try? JournalDate.normalized(date) else { return false }
+        if (try? note(id: NoteTypes.journalID(for: day))) != nil { return true }
+        return (try? journal(on: day)) != nil
+    }
+
+    /// 已经存在的日记日期集合。补记面板算「最近缺失日」用。
+    ///
+    /// 一次读全表后在内存里收日期，避免面板每改一次日期就扫一遍库 60 次。
+    func journalDays() -> Set<String> {
+        let journals: [Note] = (try? db.reader.read { conn in
+            try Note.filter(Column("type") == NoteTypes.journalID).fetchAll(conn)
+        }) ?? []
+        return Set(journals.compactMap { Self.journalDay(of: $0) })
+    }
+
+    /// `date` 之后最近的日记。补记面板用它提示「下一篇不会改动」。
+    ///
+    /// 与 `journalEntries()` 同口径取日期：类型段优先，缺了按 id 推。
+    func nextJournal(after date: String) throws -> Note? {
+        let journals: [Note] = try db.reader.read { conn in
+            try Note.filter(Column("type") == NoteTypes.journalID).fetchAll(conn)
+        }
+        return journals
+            .compactMap { note -> (day: String, note: Note)? in
+                guard let day = Self.journalDay(of: note), day > date else { return nil }
+                return (day, note)
+            }
+            .sorted { $0.day < $1.day }
+            .first?.note
+    }
+
     /// 日记提及开关变化后重扫全部日记。
     ///
     /// `MentionIndex.reindex` 先清本篇再按 `descriptor.scanMentions` 决定要不要扫，
@@ -139,9 +176,31 @@ enum JournalDate {
 
     /// 本机时区的今天，`YYYY-MM-DD`。`⌘⇧J` 与新建日记都从这里取日期。
     static func today(_ now: Date = Date()) -> String {
+        dayString(now)
+    }
+
+    /// 某个时区的当天 `00:00`。给 DatePicker 当绑定值用。
+    ///
+    /// **不要用 `date(from:)`**：那是 UTC 零点，UTC 负偏移的时区会显示成前一天。
+    /// 时区做成参数只为单测能固定住；调用方一律走默认的本机时区。
+    static func localStartOfDay(_ day: String, timeZone: TimeZone = .current) -> Date? {
+        guard let normalized = try? normalized(day) else { return nil }
+        let parts = normalized.split(separator: "-").compactMap { Int($0) }
+        guard parts.count == 3 else { return nil }
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = .current
-        let parts = calendar.dateComponents([.year, .month, .day], from: now)
+        calendar.timeZone = timeZone
+        var components = DateComponents()
+        components.year = parts[0]
+        components.month = parts[1]
+        components.day = parts[2]
+        return calendar.date(from: components)
+    }
+
+    /// `Date` → 某个时区的 `YYYY-MM-DD`。与 `today(_:)` 同一口径，命名区分用途。
+    static func dayString(_ date: Date, timeZone: TimeZone = .current) -> String {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = timeZone
+        let parts = calendar.dateComponents([.year, .month, .day], from: date)
         guard let year = parts.year, let month = parts.month, let day = parts.day else { return "" }
         return String(format: "%04d-%02d-%02d", year, month, day)
     }

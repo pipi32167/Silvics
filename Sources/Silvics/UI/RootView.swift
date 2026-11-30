@@ -37,6 +37,10 @@ struct RootView: View {
             RenameSheet()
                 .environmentObject(app)
         }
+        .sheet(isPresented: $app.isShowingBackdateSheet) {
+            BackdateJournalSheet()
+                .environmentObject(app)
+        }
         .sheet(isPresented: $app.isShowingConflicts) {
             ConflictSheet()
                 .environmentObject(app)
@@ -422,7 +426,7 @@ private struct EditorPane: View {
         case .notes:
             return "选一条笔记，或按 ⌘N 新建"
         case .journal:
-            return "选一篇日记，或按 ⌘⇧J 打开今天"
+            return "选一篇日记，⌘⇧J 打开今天，⇧⌘D 补记某天"
         case .clips:
             return "选一篇剪藏，或按 ⌘⇧V 收一篇"
         }

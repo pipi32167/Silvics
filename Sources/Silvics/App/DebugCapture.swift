@@ -10,7 +10,8 @@ import SwiftUI
 ///
 /// 两个环境变量：
 /// - `SILVICS_CAPTURE=/tmp/reports/x.png`：图片路径前缀。有多个可见窗口时追加 `-1`、`-2`。
-/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result`：启动后直接打开对应面板，便于截取。
+/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result`：启动后直接打开对应面板，便于截取。
+/// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
 enum DebugCapture {
 
@@ -27,7 +28,7 @@ enum DebugCapture {
         "quickopen", "mentions", "mentions-preview", "todos", "todo-overview", "todo-jump",
         "settings", "settings-providers", "settings-providers-demo", "settings-about",
         "sync", "journal-templates", "journal-template", "templates", "templates-result",
-        "alias", "rename",
+        "alias", "rename", "backdate", "backdate-result",
     ]
 
     /// 启动时按环境变量打开面板。
@@ -53,7 +54,8 @@ enum DebugCapture {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: resize)
             }
         }
-        // SILVICS_APPEARANCE="body=18,code=14,spacing=7,panel=16,family=serif"：取证时预置外观。
+        // SILVICS_APPEARANCE="body=18,code=14,spacing=7,panel=16,family=serif,width=off"：取证时预置外观。
+        // `width` 是「限制正文行宽」开关（issue #57），`on` 以外的值都当关闭。
         if let raw = ProcessInfo.processInfo.environment["SILVICS_APPEARANCE"] {
             var settings = app.appearance
             for pair in raw.split(separator: ",") {
@@ -65,6 +67,7 @@ enum DebugCapture {
                 case "spacing": settings.lineSpacing = Double(parts[1]) ?? settings.lineSpacing
                 case "panel": settings.panelSize = Double(parts[1]) ?? settings.panelSize
                 case "family": settings.fontFamily = AppearanceSettings.FontFamily(rawValue: parts[1]) ?? settings.fontFamily
+                case "width": settings.lineWidthEnabled = parts[1] != "off"
                 default: break
                 }
             }
@@ -94,6 +97,10 @@ enum DebugCapture {
         // `SILVICS_CLIP_LONG=<段数>`：先造一篇长剪藏（issue #50 的性能取证）。
         if let raw = ProcessInfo.processInfo.environment["SILVICS_CLIP_LONG"], let count = Int(raw), count > 0 {
             seedLongClip(app, paragraphs: count)
+        }
+        // `SILVICS_EDGE_NOTE=1`：造一篇「行宽边界」笔记（issue #57 的验收用例 4）。
+        if ProcessInfo.processInfo.environment["SILVICS_EDGE_NOTE"] == "1" {
+            seedLineWidthEdgeNote(app)
         }
         // `SILVICS_SELECT_CLIP=<关键字>`：取证时选中某篇剪藏（剪藏不在 `summaries` 里，故单独一个开关）。
         if let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT_CLIP"], !keyword.isEmpty {
@@ -145,7 +152,8 @@ enum DebugCapture {
         }
 
         // 取证时先把状态条清掉，截图里不出现「已从 vault 重建…」这类启动提示。
-        if path != nil {
+        // 补记结果那张例外：它的证据就是状态栏里「已建…带入 N 条」那句。
+        if path != nil, showPanel != "backdate-result" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { app.clearStatus() }
         }
     }
@@ -201,6 +209,16 @@ enum DebugCapture {
             case "indent", "indent-demo": seedIndentDemo(app)
             case "tables", "tables-demo": seedTablesDemo(app)
             case "journal-today": app.goToToday()
+            case "backdate":
+                // 取证：`SILVICS_BACKDATE=<YYYY-MM-DD>` 指定面板打开时选中的那天。
+                // 面板 `onAppear` 优先用它，取走一次就清掉。
+                app.pendingBackdateDay = ProcessInfo.processInfo.environment["SILVICS_BACKDATE"]
+                app.openBackdateSheet()
+            case "backdate-result":
+                // 取证：不开面板，直接走提交的同一个入口，截「补记完成」的那一刻。
+                if let day = ProcessInfo.processInfo.environment["SILVICS_BACKDATE"], !day.isEmpty {
+                    app.backfillJournal(on: day)
+                }
             case "settings":
                 SettingsWindowController.show(app: app, tab: .appearance)
             case "settings-providers-demo":
@@ -370,6 +388,41 @@ enum DebugCapture {
         // 紧接着跑的 `clip-switch` 探针读不到这篇。
         _ = try? app.repo.createClip(draft)
         app.refreshClips()
+    }
+
+    /// 仅取证：`SILVICS_EDGE_NOTE=1` 造一篇「行宽边界」笔记（issue #57）。
+    ///
+    /// 正文专挑「按词换行会顶出列外」的东西：长 URL、长英文单词、中英混排、五列表格、
+    /// 一行放不下的代码。列宽上限生效时它们必须留在列内，且不能出现横向滚动条。
+    @MainActor
+    static func seedLineWidthEdgeNote(_ app: AppState) {
+        let title = "行宽边界"
+        guard !app.summaries.contains(where: { $0.title == title }) else {
+            if let existing = app.summaries.first(where: { $0.title == title }) { app.select(existing.id) }
+            return
+        }
+        let body = #"""
+        长链接：https://example.com/a-very-long-path-without-spaces/segment-one/segment-two/segment-three/segment-four?id=1234567890&token=abcdefghijklmnopqrstuvwxyz
+
+        长英文单词：Pneumonoultramicroscopicsilicovolcanoconiosis_and_then_some_more_suffix_characters
+
+        中英混排：稀疏重复优于集中突击（spaced repetition）。The quick brown fox jumps over the lazy dog，仍然要在列内换行。
+
+        | 列一 | 列二 | 第三列 | 第四列 | 第五列 |
+        | --- | --- | --- | --- | --- |
+        | 甲甲甲 | 乙乙乙乙 | 丙丙丙丙丙 | 丁丁丁 | 戊戊戊戊 |
+        | a longer cell | b | c | d | e |
+
+        ```swift
+        let veryLongIdentifierThatShouldNotPushTheColumnWiderThanTheCap = [1, 3, 7, 14, 28, 56, 112]
+        ```
+        """#
+        if let note = app.createNote(title: title) {
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+            app.loadAll()
+            app.select(note.id)
+        }
     }
 
     /// 仅取证：`SILVICS_SELFTEST=clip-switch`。

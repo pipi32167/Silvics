@@ -38,7 +38,7 @@ Silvics 是一个单人用的 macOS 原生笔记应用。笔记正文是 Markdow
 
    依赖拉好之后，后续构建不需要代理。
 3. **`api.github.com`、`codeload.github.com` 直连可用，SSH 推送也可用。** 只有 `github.com` 的 HTTPS 与 git-over-https 不通。
-4. **上一份文档记的「构建位置陷阱」在这台机器上不存在。** `defaults read com.apple.dt.Xcode IDEBuildLocationStyle` 无值，`-derivedDataPath .build` 正常生效，产物在 `.build/Build/Products/Debug/Silvics.app`。
+4. **构建产物位置由 Xcode 偏好决定，`-derivedDataPath .build` 管不住它。** 现在 `defaults read com.apple.dt.Xcode IDEBuildLocationStyle` 是 `Custom`、`IDECustomBuildProductsPath = /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products`，于是 `.build/Build/Products/Debug/Silvics.app` 根本不生成。要固定的 `.build/Build/Products`（AGENTS.md 的命令都按它写）就同时传 `SYMROOT="$PWD/.build/Build/Products" OBJROOT="$PWD/.build/Build/Intermediates.noindex"`；不传就先 `xcodebuild -showBuildSettings | grep CONFIGURATION_BUILD_DIR` 看产物落哪。
 
 ## 3. 目录
 
@@ -501,6 +501,39 @@ open -a .build/Build/Products/Debug/Silvics.app \
   `SILVICS_CLIP_LONG=<段数>`（造一篇长剪藏）、`SILVICS_SELFTEST=clip-switch|enter-continue`、
   `SILVICS_SELECT_CLIP=<关键字>`。
 - 验收：`docs/acceptance/ux-issue50-v0.9.0/report.md`。
+
+### 日记补记（issue #59，分支 `feat/issue-59-backdate`）
+
+- **三个入口**：菜单「视图 → 补记日记…」`⇧⌘D`、日记列表底部新建行右端的日历按钮（`list-backdate`）、
+  日记为空 / 今天没日记时的空态文案。都只做一件事：打开补记面板。
+- **补记不新写创建逻辑**：提交仍走 `AppState.openJournal(on:)` → `journalNote(on:using:)`，
+  模板、待办融合、落盘、索引刷新、选中全部复用那条链路。`backfillJournal(on:)` 只负责
+  「校验日期 → 建之前先问这一天是否存在 → 给状态栏文案」。
+- **「建之前是否存在」必须在 `openJournal` 之前取**，否则永远返回存在、状态栏永远说「打开」。
+- **日期绑定用本机零点**：面板 `@State Date` 与 `JournalDate.dayString` / `localStartOfDay` 互转。
+  不要用 `JournalDate.date(from:)`（UTC 零点，UTC 负偏移时区会显示成前一天）。
+- **默认日期落在「最近缺失日」**：从昨天往前回看 60 天（`JournalBackfill.nearestMissingDay`），
+  全占满则退回昨天。不默认今天：补记的常见场景是补前一天。
+- **未来日期两道闸**：选择器 `in: ...Date()`；`backfillJournal` 再校验一次（B01），失败面板不关、就地报错。
+- 取证钩子：`SILVICS_SHOW=backdate`（开面板）+ `SILVICS_BACKDATE=<YYYY-MM-DD>`（面板选中的那天）、
+  `SILVICS_SHOW=backdate-result`（不开面板，直接补记这一天）。`backdate-result` 那张不清状态栏，
+  因为证据就是「已建 … 带入 N 条」那句。
+- 验收报告：`/tmp/reports/silvics-issue-59-backdate/report.md`（发版后拷进 `docs/acceptance/日记补记-v0.10.1/`）。
+
+### 正文列宽上限（issue #57，v0.10.2）
+
+- 开关在「设置 → 外观 → 文字 → 限制正文行宽」（`line-width-toggle`），**默认开**，缺键的老 JSON 也解成开。
+  上限是 `AppearanceSettings.lineWidthEm = 34`（em，不是 px），13 / 16.5 / 19 号字对应文字宽 442 / 561 / 646 pt。
+- 三个量只在一处算（`EditorTextView.updateColumnLayout`）：文字宽 = min(34 em, 视图宽 − 2×28 − 2×`lineFragmentPadding`)；
+  容器宽 = 文字宽 + 2×padding（开启上限时另补 0.5 pt，否则 34 个汉字正好 561 pt 时浮点相等会掉成 33 个）；
+  两侧留白 = max(28, (视图宽 − 容器宽)/2)。对外报的数一律是文字宽（`columnTextWidth`），别报容器宽。
+- 关掉开关时容器宽 = 视图宽 − 56、两侧 28，与改动前 `widthTracksTextView` 逐像素一致；1280×900 下开与关的像素差异为 0。
+- 紧凑模式（AI 气泡）与自动高度不接管列宽：`NoteEditorView.managesColumnWidth = !compact && !autoHeight`。
+- 取证：`SILVICS_COLUMN_TRACE=1` 打 `[editor] 列宽=… 容器宽=… 两侧留白=… 首行字数=…`（写 `/tmp/silvics-debug.log`）；
+  2560 宽必须走离屏通道（窗口通道被屏幕宽度截断到 1500 px）：
+  `.build/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics` 加
+  `SILVICS_OFFSCREEN=/tmp/x.png SILVICS_OFFSCREEN_SIZE=2560x1500 SILVICS_OFFSCREEN_SCALE=2 SILVICS_APPEARANCE=width=on|off`。
+  验收报告：`docs/acceptance/linewidth-v0.10.2/report.md`（10 项通过、4 项未覆盖；含长 URL / 长英文单词 / 宽表格的边界用例）。
 
 ## 9. 下一步：P5
 

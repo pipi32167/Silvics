@@ -134,10 +134,16 @@ build_app() {
   ok "$PROJECT"
 
   say "Release 构建（arm64）"
+  # SYMROOT / OBJROOT 必须显式给：本机 `com.apple.dt.Xcode` 的 IDEBuildLocationStyle=Custom
+  # （IDECustomBuildProductsPath 为绝对路径）会无视 `-derivedDataPath`，产物落到那个固定目录，
+  # 下面按 `$DERIVED` 推导的 APP_PATH 就找不到。命令行 build setting 优先级高于该偏好，
+  # 环境变量不行 —— 别把这两行删掉，删了本机打包会报「找不到产物」。
   xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Release \
     -destination 'platform=macOS,arch=arm64' \
     -derivedDataPath "$DERIVED" \
     ARCHS=arm64 ONLY_ACTIVE_ARCH=NO \
+    SYMROOT="$ROOT/$DERIVED/Build/Products" \
+    OBJROOT="$ROOT/$DERIVED/Build/Intermediates.noindex" \
     build > "${TMPDIR:-/tmp}/silvics-release-build.log" 2>&1 \
     || { tail -30 "${TMPDIR:-/tmp}/silvics-release-build.log"; die "构建失败"; }
 
