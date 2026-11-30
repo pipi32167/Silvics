@@ -66,30 +66,48 @@ struct BackdateJournalSheet: View {
                     .font(.system(size: 11.5))
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
-                if let next = preview.nextDay {
-                    label("\(JournalTodo.short(next)) 的日记已存在，不会改动它。", warning: false)
-                }
-                if preview.isToday {
-                    label("就是今天。等同 ⌘⇧J。", warning: false)
+                // 已有日记时只说「打开」：这时提「下一篇存在」「就是今天」都是噪声。
+                if !preview.exists {
+                    if let next = preview.nextDay {
+                        label("\(JournalTodo.short(next)) 的日记已存在，不会改动它。", warning: false)
+                    }
+                    if preview.isToday {
+                        label("就是今天。等同 ⌘⇧J。", warning: false)
+                    }
                 }
             }
         }
     }
 
-    /// 四种结论。只写系统会做什么，不评价用户。
+    /// 模板句 + 带入句拼起来的结论。只写系统会做什么，不评价用户。
+    ///
+    /// 两句必须各自独立：模板为空时也会把上一篇未完成项并进正文，
+    /// 提前返回就漏掉了「会带入 N 条」这句话。
     private func conclusionText(_ preview: AppState.BackdatePreview) -> String {
         if preview.exists {
             return "这一天已有日记，点「打开」直接进去。"
         }
+        return templateSentence(preview) + carrySentence(preview)
+    }
+
+    /// 模板句：有模板就点名，没模板就直说空日记。
+    private func templateSentence(_ preview: AppState.BackdatePreview) -> String {
         let templates = preview.templateNames.joined(separator: "、")
         guard !templates.isEmpty else {
             return "这一天还没有日记。会新建一篇空日记（没有模板）。"
         }
-        let head = "这一天还没有日记。会新建一篇，模板：\(templates)。"
+        return "这一天还没有日记。会新建一篇，模板：\(templates)。"
+    }
+
+    /// 带入句。三种情况互斥，且不依赖模板句。
+    private func carrySentence(_ preview: AppState.BackdatePreview) -> String {
         if preview.carryCount > 0, let from = preview.carryFrom {
-            return head + "会从 \(JournalTodo.short(from)) 带入 \(preview.carryCount) 条未完成待办。"
+            return "会从 \(JournalTodo.short(from)) 带入 \(preview.carryCount) 条未完成待办。"
         }
-        return head + "没有更早的日记可带入。"
+        if preview.sourceOpenCount > 0 {
+            return "上一篇的未完成待办已经在骨架里了。"
+        }
+        return "没有更早的日记可带入。"
     }
 
     private func label(_ text: String, warning: Bool) -> some View {

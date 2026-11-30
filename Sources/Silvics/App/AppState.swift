@@ -604,8 +604,12 @@ final class AppState: ObservableObject {
         var exists: Bool
         /// 下一次新建会用到的模板名。
         var templateNames: [String]
-        /// 上一篇日记里未完成待办的条数。已有日记时为 0。
+        /// **真正会并进正文的条数**：与 `journalNote(on:using:)` 同一套骨架、同一个 `JournalMerge.merge`，
+        /// 骨架里已有的同名待办会被判重跳过。已有日记时为 0。
         var carryCount: Int
+        /// 上一篇里未完成待办的候选条数（并入前）。`carryCount` 为 0 时用它区分
+        /// 「来源没有待办」与「来源的待办骨架里已经有了」。
+        var sourceOpenCount: Int
         /// 上一篇日记的日期。
         var carryFrom: String?
         /// 下一篇日记的日期。面板提示「不会改动它」用。
@@ -629,17 +633,28 @@ final class AppState: ObservableObject {
 
     /// 某一天的预演结论。面板每次改日期都重新算一次。
     ///
-    /// 已有日记时 `carryCount` / `carryFrom` 归零：那天的正文不会被重写，也就没有「带入」。
+    /// 已有日记时 `carryCount` / `sourceOpenCount` / `carryFrom` 归零：那天的正文不会被重写，也就没有「带入」。
+    ///
+    /// `carryCount` 必须是**真并入数**，不能拿来源的未完成项条数顶替：模板骨架里已有同名待办时
+    /// `JournalMerge.merge` 会判重跳过，面板说「带入 4 条」就得真是 4 条。
     func backdatePreview(day: String) -> BackdatePreview {
         let normalized = (try? JournalDate.normalized(day)) ?? day
         let exists = repo.journalExists(on: normalized)
         let previous = (try? repo.previousJournal(before: normalized)) ?? nil
         let next = (try? repo.nextJournal(after: normalized)) ?? nil
+        let templateNames = JournalTemplates.newJournalNames(in: repo.vaultURL)
+        // 与 `journalNote(on:using:)` 完全同一套：骨架取自同名模板，融合走同一个 `merge`。
+        let items = previous.map { JournalMerge.openTodos(in: $0.body) } ?? []
+        let carried = JournalMerge.merge(
+            into: JournalTemplates.skeleton(named: templateNames, in: repo.vaultURL),
+            from: items
+        ).added
         return BackdatePreview(
             day: normalized,
             exists: exists,
-            templateNames: JournalTemplates.newJournalNames(in: repo.vaultURL),
-            carryCount: exists ? 0 : previous.map { JournalMerge.openTodos(in: $0.body).count } ?? 0,
+            templateNames: templateNames,
+            carryCount: exists ? 0 : carried,
+            sourceOpenCount: exists ? 0 : items.count,
             carryFrom: exists ? nil : previous.flatMap { GRDBNoteRepository.journalDay(of: $0) },
             nextDay: next.flatMap { GRDBNoteRepository.journalDay(of: $0) },
             isToday: normalized == JournalDate.today()
