@@ -53,7 +53,8 @@ enum DebugCapture {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: resize)
             }
         }
-        // SILVICS_APPEARANCE="body=18,code=14,spacing=7,panel=16,family=serif"：取证时预置外观。
+        // SILVICS_APPEARANCE="body=18,code=14,spacing=7,panel=16,family=serif,width=off"：取证时预置外观。
+        // `width` 是「限制正文行宽」开关（issue #57），`on` 以外的值都当关闭。
         if let raw = ProcessInfo.processInfo.environment["SILVICS_APPEARANCE"] {
             var settings = app.appearance
             for pair in raw.split(separator: ",") {
@@ -65,6 +66,7 @@ enum DebugCapture {
                 case "spacing": settings.lineSpacing = Double(parts[1]) ?? settings.lineSpacing
                 case "panel": settings.panelSize = Double(parts[1]) ?? settings.panelSize
                 case "family": settings.fontFamily = AppearanceSettings.FontFamily(rawValue: parts[1]) ?? settings.fontFamily
+                case "width": settings.lineWidthEnabled = parts[1] != "off"
                 default: break
                 }
             }

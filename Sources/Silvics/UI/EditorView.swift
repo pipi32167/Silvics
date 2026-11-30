@@ -215,6 +215,114 @@ final class EditorTextView: NSTextView {
         }
     }
 
+    // MARK: 正文列宽（issue #57）
+
+    /// 建立视图时用的基础留白。正文是 28，紧凑模式（AI 气泡）是 `ListLayout.gutter`。
+    var baseTextInset = NSSize(width: 28, height: 24)
+
+    /// 正文列宽上限是否生效。由 `NoteEditorView` 按外观开关与模式设定；紧凑 / 自动高度恒为 false。
+    var limitsLineWidth = false {
+        didSet {
+            guard oldValue != limitsLineWidth else { return }
+            updateColumnLayout()
+        }
+    }
+
+    /// 是否由本视图自己管列宽。只有主编辑区接管；紧凑模式与自动高度由外部给定宽度，不动。
+    var managesColumnWidth = false {
+        didSet {
+            guard oldValue != managesColumnWidth else { return }
+            updateColumnLayout()
+        }
+    }
+
+    /// 当前正文列宽（容器宽）。关掉上限时等于可用宽 = 视图宽 − 两侧基础留白。
+    private(set) var columnWidth: CGFloat = 0
+
+    /// 正在改容器尺寸：改尺寸会回调 `layout()`，挡住重入。
+    private var isUpdatingColumn = false
+
+    /// 重算列宽并横向居中（issue #57）。
+    ///
+    /// 列宽 = min(34 em, 视图宽 − 2 × 基础留白)；两侧留白取 (视图宽 − 列宽)/2 与基础留白的较大者。
+    /// 所以窗口窄到装不下 34 em 时，列宽退化成可用宽，与关掉上限的行为完全一致。
+    /// 居中靠左右对称的 `textContainerInset`，容器自身不铺满视图 —— 后面所有拿
+    /// `textContainerOrigin` 摆位置的装饰（项目符号、复选框、引用竖线、代码块底色、表格竖线）
+    /// 就自动跟着列左缘走。
+    func updateColumnLayout() {
+        guard managesColumnWidth, !isUpdatingColumn, let container = textContainer, bounds.width > 1 else {
+            return
+        }
+        isUpdatingColumn = true
+        defer { isUpdatingColumn = false }
+
+        let base = baseTextInset.width
+        let available = max(1, bounds.width - base * 2)
+        let width = limitsLineWidth
+            ? min(AppearanceSettings.columnCap(bodySize: Double(Theme.bodySize)), available)
+            : available
+        let side = max(base, (bounds.width - width) / 2)
+        let inset = NSSize(width: side, height: baseTextInset.height)
+
+        let widthChanged = abs(width - container.containerSize.width) > 0.5
+        let insetChanged = abs(textContainerInset.width - side) > 0.5
+            || abs(textContainerInset.height - inset.height) > 0.5
+        // 列宽是无条件算出来的真值，即使容器已经是这个宽（`NSTextView` 自己跟随时也可能恰好相等）。
+        columnWidth = width
+
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["SILVICS_COLUMN_TRACE"] != nil {
+            DebugLog.write("[editor] 列宽=\(Int(width)) 两侧留白=\(Int(side))"
+                + " 视图宽=\(Int(bounds.width)) 上限=\(limitsLineWidth ? "开" : "关")"
+                + " 字号=\(Theme.bodySize) 首行字数=\(firstLineCharacterCount(columnWidth: width))"
+                + " 改=\(widthChanged || insetChanged ? "是" : "否")"
+                + " 在窗口=\(window == nil ? "否" : "是")")
+        }
+        #endif
+
+        guard widthChanged || insetChanged || container.widthTracksTextView else { return }
+
+        // 容器宽自己管，不让它跟随视图：否则下一次 resize 会把列宽重新铺满。
+        container.widthTracksTextView = false
+        guard widthChanged || insetChanged else { return }
+        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        textContainerInset = inset
+        if let manager = textLayoutManager {
+            manager.invalidateLayout(for: manager.documentRange)
+        }
+        needsDisplay = true
+        relayoutTodoCheckboxes()
+    }
+
+    #if DEBUG
+    /// 第一段第一个视觉行能排下几个字符。
+    ///
+    /// 用一套独立的 `NSLayoutManager` 按给定列宽量，而不是读视图里现成的行片段：
+    /// 列宽刚改完时视图的排版还是旧的，读出来是上一个宽度的结果（取证脚本踩过，
+    /// 561 pt 的列宽量出 22 字）。这里的量法与「关掉上限后能排多少字」同源，可对账。
+    func firstLineCharacterCount(columnWidth: CGFloat? = nil) -> Int {
+        guard let container = textContainer, let storage = textStorage, storage.length > 0 else { return 0 }
+        let width = columnWidth ?? container.containerSize.width
+        guard width > 1 else { return 0 }
+        let ns = storage.string as NSString
+        let paragraph = ns.paragraphRange(for: NSRange(location: 0, length: 0))
+        let text = ns.substring(with: paragraph)
+        guard !text.isEmpty else { return 0 }
+
+        let measured = NSTextStorage(string: text, attributes: [.font: Theme.bodyFont])
+        let manager = NSLayoutManager()
+        let probe = NSTextContainer(size: NSSize(width: width, height: .greatestFiniteMagnitude))
+        probe.lineFragmentPadding = container.lineFragmentPadding
+        manager.addTextContainer(probe)
+        measured.addLayoutManager(manager)
+        manager.ensureLayout(for: probe)
+
+        var glyphs = NSRange()
+        _ = manager.lineFragmentRect(forGlyphAt: 0, effectiveRange: &glyphs)
+        return manager.characterRange(forGlyphRange: glyphs, actualGlyphRange: nil).length
+    }
+    #endif
+
     /// 已画出的复选框数量（测试与自检用）。
     var todoCheckboxCount: Int { todoCheckboxes.count }
 
@@ -288,7 +396,17 @@ final class EditorTextView: NSTextView {
 
     override func layout() {
         super.layout()
+        updateColumnLayout()
         relayoutTodoCheckboxes()
+    }
+
+    /// 宽度一变就重算列宽（issue #57）。
+    ///
+    /// 靠这个而不是只靠 `layout()`：`NSTextView` 是滚动视图的 documentView，宽度由滚动视图的
+    /// autoresizing 直接设 frame 得来，不保证每次都走一轮 `layout()`。
+    override func setFrameSize(_ newSize: NSSize) {
+        super.setFrameSize(newSize)
+        updateColumnLayout()
     }
 
     /// 按第一视觉行的位置重排复选框：可见范围内才建控件。
@@ -1017,6 +1135,9 @@ struct NoteEditorView: NSViewRepresentable {
     /// 当前要写进视图的正文。`liveText` 优先，避免陈旧快照。
     var currentText: String { liveText?() ?? text }
 
+    /// 列宽上限是否生效：只有主编辑区（非紧凑、非自动高度）才跟随外观开关。
+    var clampsLineWidth: Bool { !compact && !autoHeight && appearance.lineWidthEnabled }
+
     #if DEBUG
     /// 仅 DEBUG：这一段建过几个视图。取证脚本用它证明「敲字不再重建视图」。
     nonisolated(unsafe) static var makeCount = 0
@@ -1040,16 +1161,19 @@ struct NoteEditorView: NSViewRepresentable {
         textView.isVerticallyResizable = true
         textView.isHorizontallyResizable = false
         textView.autoresizingMask = [.width]
-        textView.textContainer?.widthTracksTextView = true
         textView.textContainer?.containerSize = NSSize(
             width: 0,
             height: CGFloat.greatestFiniteMagnitude
         )
         // 紧凑模式仍留出 `ListLayout.gutter` 的左边距：项目符号 / 复选框是挂在正文左缘左侧的，
         // 边距给 0 会被气泡裁掉（issue #50 踩过）。
-        textView.textContainerInset = compact
+        textView.baseTextInset = compact
             ? NSSize(width: ListLayout.gutter, height: 1)
             : NSSize(width: 28, height: 24)
+        textView.textContainerInset = textView.baseTextInset
+        // 列宽上限只管主编辑区（issue #57）：气泡与自动高度按外部给的宽度排。
+        textView.managesColumnWidth = !compact && !autoHeight
+        textView.limitsLineWidth = clampsLineWidth
 
         // 富文本：需要区间属性。但粘贴一律降级为纯文本。
         textView.isRichText = true
@@ -1119,6 +1243,11 @@ struct NoteEditorView: NSViewRepresentable {
                     || context.coordinator.lastAppearance != appearance {
             context.coordinator.restyle(force: true)
         }
+
+        // 外观开关或字号变了，列宽跟着变（issue #57）：不重算会留着旧行宽。
+        textView.managesColumnWidth = !compact && !autoHeight
+        textView.limitsLineWidth = clampsLineWidth
+        textView.updateColumnLayout()
     }
 
     /// 气泡高度：按给定宽度把正文排完，返回实际高度（issue #50）。

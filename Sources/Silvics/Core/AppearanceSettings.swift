@@ -1,6 +1,6 @@
 import Foundation
 
-/// 外观设置：正文字号、代码字号、行距、字体族。
+/// 外观设置：正文字号、代码字号、行距、字体族、正文列宽上限。
 ///
 /// 存 UserDefaults，不进数据库。理由与 `SyncSettings` 相同：设置属于本机，
 /// 不该跟着笔记 vault 同步走。样式不进正文，`note.body` 永远是纯文本。
@@ -55,6 +55,11 @@ struct AppearanceSettings: Codable, Equatable {
     ///
     /// 比正文小一档，但仍要能读。默认 13.5：旧版本这里写死 11–12，偏小（issue #42）。
     var panelSize: Double = 13.5
+    /// 是否把正文列宽限制在 `lineWidthEm` 以内（issue #57）。默认开启。
+    ///
+    /// 关掉就是旧行为：文本列跟随窗口宽度铺满。存的是布尔，不带像素值 ——
+    /// 上限跟着 `bodySize` 走，用户调字号时列宽自己就会跟着变。
+    var lineWidthEnabled: Bool = true
 
     static let bodySizeRange: ClosedRange<Double> = 13...19
     static let codeSizeRange: ClosedRange<Double> = 11...16
@@ -62,6 +67,22 @@ struct AppearanceSettings: Codable, Equatable {
     static let panelSizeRange: ClosedRange<Double> = 11...18
 
     static let defaultsKey = "silvics.appearance.settings"
+
+    // MARK: - 正文列宽（issue #57）
+
+    /// 列宽上限：34 em。
+    ///
+    /// 一行放 34 个汉字（≈ 70 个英文字符）是长文阅读的常见上限，再宽眼睛回行容易串行。
+    /// 用 em 而不是 px：上限按正文比例走，13 / 16.5 / 19 三种字号分别得到 442 / 561 / 646 pt。
+    static let lineWidthEm: Double = 34
+
+    /// 设置页开关下面的说明。换算规则由 `lineWidthEm` 决定，文案与数字放一处，免得改了一处忘了另一处。
+    static let lineWidthHint = "约 34 个汉字 / 70 个英文字符换行；窄窗口自动跟随窗口"
+
+    /// 列宽上限换算成点数。只管上限，窗口够不够宽由调用方和可用宽取小。
+    static func columnCap(bodySize: Double) -> CGFloat { CGFloat(bodySize * lineWidthEm) }
+
+    var columnCap: CGFloat { Self.columnCap(bodySize: bodySize) }
 
     // 标题字号按正文比例缩放。基准：正文 15 时一级标题 26。
     static let headingRatios: [Double] = [26, 21, 18, 16.5, 15.5, 15]
@@ -79,6 +100,9 @@ struct AppearanceSettings: Codable, Equatable {
         fontFamily = try container.decodeIfPresent(FontFamily.self, forKey: .fontFamily) ?? fallback.fontFamily
         panelSize = try container.decodeIfPresent(Double.self, forKey: .panelSize) ?? fallback.panelSize
         themeColor = try container.decodeIfPresent(ThemeColor.self, forKey: .themeColor) ?? fallback.themeColor
+        // 老版本存下的 JSON 没有这个键：缺键要当「开启」，不能当「关闭」，也不能整体解码失败。
+        lineWidthEnabled = try container.decodeIfPresent(Bool.self, forKey: .lineWidthEnabled)
+            ?? fallback.lineWidthEnabled
         clamp()
     }
 

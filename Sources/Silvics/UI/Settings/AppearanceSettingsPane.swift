@@ -59,6 +59,14 @@ struct AppearanceSettingsPane: View {
                             .frame(width: 48, alignment: .trailing)
                     }
                 }
+
+                VStack(alignment: .leading, spacing: 2) {
+                    Toggle("限制正文行宽", isOn: $draft.lineWidthEnabled)
+                        .accessibilityIdentifier("line-width-toggle")
+                    Text(AppearanceSettings.lineWidthHint)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
             } header: {
                 Text("文字")
             } footer: {
