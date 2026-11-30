@@ -38,7 +38,7 @@ Silvics 是一个单人用的 macOS 原生笔记应用。笔记正文是 Markdow
 
    依赖拉好之后，后续构建不需要代理。
 3. **`api.github.com`、`codeload.github.com` 直连可用，SSH 推送也可用。** 只有 `github.com` 的 HTTPS 与 git-over-https 不通。
-4. **上一份文档记的「构建位置陷阱」在这台机器上不存在。** `defaults read com.apple.dt.Xcode IDEBuildLocationStyle` 无值，`-derivedDataPath .build` 正常生效，产物在 `.build/Build/Products/Debug/Silvics.app`。
+4. **构建产物位置由 Xcode 偏好决定，`-derivedDataPath .build` 管不住它。** 现在 `defaults read com.apple.dt.Xcode IDEBuildLocationStyle` 是 `Custom`、`IDECustomBuildProductsPath = /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products`，于是 `.build/Build/Products/Debug/Silvics.app` 根本不生成。要固定的 `.build/Build/Products`（AGENTS.md 的命令都按它写）就同时传 `SYMROOT="$PWD/.build/Build/Products" OBJROOT="$PWD/.build/Build/Intermediates.noindex"`；不传就先 `xcodebuild -showBuildSettings | grep CONFIGURATION_BUILD_DIR` 看产物落哪。
 
 ## 3. 目录
 
@@ -501,6 +501,21 @@ open -a .build/Build/Products/Debug/Silvics.app \
   `SILVICS_CLIP_LONG=<段数>`（造一篇长剪藏）、`SILVICS_SELFTEST=clip-switch|enter-continue`、
   `SILVICS_SELECT_CLIP=<关键字>`。
 - 验收：`docs/acceptance/ux-issue50-v0.9.0/report.md`。
+
+### 正文列宽上限（issue #57，分支 `feat/linewidth-issue57`）
+
+- 开关在「设置 → 外观 → 文字 → 限制正文行宽」（`line-width-toggle`），**默认开**，缺键的老 JSON 也解成开。
+  上限是 `AppearanceSettings.lineWidthEm = 34`（em，不是 px），13 / 16.5 / 19 号字对应文字宽 442 / 561 / 646 pt。
+- 三个量只在一处算（`EditorTextView.updateColumnLayout`）：文字宽 = min(34 em, 视图宽 − 2×28 − 2×`lineFragmentPadding`)；
+  容器宽 = 文字宽 + 2×padding（开启上限时另补 0.5 pt，否则 34 个汉字正好 561 pt 时浮点相等会掉成 33 个）；
+  两侧留白 = max(28, (视图宽 − 容器宽)/2)。对外报的数一律是文字宽（`columnTextWidth`），别报容器宽。
+- 关掉开关时容器宽 = 视图宽 − 56、两侧 28，与改动前 `widthTracksTextView` 逐像素一致；1280×900 下开与关的像素差异为 0。
+- 紧凑模式（AI 气泡）与自动高度不接管列宽：`NoteEditorView.managesColumnWidth = !compact && !autoHeight`。
+- 取证：`SILVICS_COLUMN_TRACE=1` 打 `[editor] 列宽=… 容器宽=… 两侧留白=… 首行字数=…`（写 `/tmp/silvics-debug.log`）；
+  2560 宽必须走离屏通道（窗口通道被屏幕宽度截断到 1500 px）：
+  `.build/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics` 加
+  `SILVICS_OFFSCREEN=/tmp/x.png SILVICS_OFFSCREEN_SIZE=2560x1500 SILVICS_OFFSCREEN_SCALE=2 SILVICS_APPEARANCE=width=on|off`。
+  验收报告：`/tmp/reports/silvics-feat-linewidth-issue57/report.md`（离屏通道重做后的一份，1/2 两条旧缺陷都在那里对过）。
 
 ## 9. 下一步：P5
 

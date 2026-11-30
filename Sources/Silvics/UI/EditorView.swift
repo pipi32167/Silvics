@@ -236,16 +236,25 @@ final class EditorTextView: NSTextView {
         }
     }
 
-    /// 当前正文列宽（容器宽）。关掉上限时等于可用宽 = 视图宽 − 两侧基础留白。
-    private(set) var columnWidth: CGFloat = 0
+    /// 当前正文列宽：一列文字真正能排字的宽度（容器宽减两侧 `lineFragmentPadding`）。
+    ///
+    /// 对外只报这个数，不报容器宽 —— 34 em 的承诺是「一行排得下 34 个汉字」的排版宽度，
+    /// 拿容器宽去比会多算两侧各 5 pt。关掉上限时等于可用宽 = 视图宽 − 两侧基础留白 − 两侧 padding。
+    private(set) var columnTextWidth: CGFloat = 0
 
     /// 正在改容器尺寸：改尺寸会回调 `layout()`，挡住重入。
     private var isUpdatingColumn = false
 
     /// 重算列宽并横向居中（issue #57）。
     ///
-    /// 列宽 = min(34 em, 视图宽 − 2 × 基础留白)；两侧留白取 (视图宽 − 列宽)/2 与基础留白的较大者。
-    /// 所以窗口窄到装不下 34 em 时，列宽退化成可用宽，与关掉上限的行为完全一致。
+    /// 三个量（`padding` = `lineFragmentPadding`，默认 5 pt，容器两侧各吃掉一次）：
+    /// - 文字宽 = min(34 em, 视图宽 − 2 × 基础留白 − 2 × padding)
+    /// - 容器宽 = 文字宽 + 2 × padding（开启上限时另补 0.5 pt，见下）
+    /// - 两侧留白 = max(基础留白, (视图宽 − 容器宽)/2)
+    ///
+    /// 所以窗口窄到装不下 34 em 时，文字宽退化成可用宽，与关掉上限的行为完全一致。
+    /// 0.5 pt 的余量只在上限生效时加：34 个汉字正好 561 pt，浮点相等会让第 34 个字被挤下去
+    /// （实测一行只排下 33 个）。关掉上限时不留余量，保证与改动前逐像素一致。
     /// 居中靠左右对称的 `textContainerInset`，容器自身不铺满视图 —— 后面所有拿
     /// `textContainerOrigin` 摆位置的装饰（项目符号、复选框、引用竖线、代码块底色、表格竖线）
     /// 就自动跟着列左缘走。
@@ -257,24 +266,30 @@ final class EditorTextView: NSTextView {
         defer { isUpdatingColumn = false }
 
         let base = baseTextInset.width
-        let available = max(1, bounds.width - base * 2)
-        let width = limitsLineWidth
+        let padding = container.lineFragmentPadding
+        // 视图里真正能排字的宽度：两侧基础留白之内，还要再去掉容器两侧的 padding。
+        let available = max(1, bounds.width - base * 2 - padding * 2)
+        let textWidth = limitsLineWidth
             ? min(AppearanceSettings.columnCap(bodySize: Double(Theme.bodySize)), available)
             : available
-        let side = max(base, (bounds.width - width) / 2)
+        // 关掉上限时容器宽取整数值 `视图宽 − 2 × 基础留白`，与改动前 widthTracksTextView 的结果一致。
+        let containerWidth = limitsLineWidth
+            ? textWidth + padding * 2 + 0.5
+            : bounds.width - base * 2
+        let side = max(base, (bounds.width - containerWidth) / 2)
         let inset = NSSize(width: side, height: baseTextInset.height)
 
-        let widthChanged = abs(width - container.containerSize.width) > 0.5
+        let widthChanged = abs(containerWidth - container.containerSize.width) > 0.5
         let insetChanged = abs(textContainerInset.width - side) > 0.5
             || abs(textContainerInset.height - inset.height) > 0.5
-        // 列宽是无条件算出来的真值，即使容器已经是这个宽（`NSTextView` 自己跟随时也可能恰好相等）。
-        columnWidth = width
+        // 文字宽是无条件算出来的真值，即使容器已经是这个宽（`NSTextView` 自己跟随时也可能恰好相等）。
+        columnTextWidth = textWidth
 
         #if DEBUG
         if ProcessInfo.processInfo.environment["SILVICS_COLUMN_TRACE"] != nil {
-            DebugLog.write("[editor] 列宽=\(Int(width)) 两侧留白=\(Int(side))"
+            DebugLog.write("[editor] 列宽=\(Int(textWidth)) 容器宽=\(Int(containerWidth)) 两侧留白=\(Int(side))"
                 + " 视图宽=\(Int(bounds.width)) 上限=\(limitsLineWidth ? "开" : "关")"
-                + " 字号=\(Theme.bodySize) 首行字数=\(firstLineCharacterCount(columnWidth: width))"
+                + " 字号=\(Theme.bodySize) 首行字数=\(firstLineCharacterCount(containerWidth: containerWidth))"
                 + " 改=\(widthChanged || insetChanged ? "是" : "否")"
                 + " 在窗口=\(window == nil ? "否" : "是")")
         }
@@ -285,7 +300,7 @@ final class EditorTextView: NSTextView {
         // 容器宽自己管，不让它跟随视图：否则下一次 resize 会把列宽重新铺满。
         container.widthTracksTextView = false
         guard widthChanged || insetChanged else { return }
-        container.containerSize = NSSize(width: width, height: .greatestFiniteMagnitude)
+        container.containerSize = NSSize(width: containerWidth, height: .greatestFiniteMagnitude)
         textContainerInset = inset
         if let manager = textLayoutManager {
             manager.invalidateLayout(for: manager.documentRange)
@@ -297,12 +312,14 @@ final class EditorTextView: NSTextView {
     #if DEBUG
     /// 第一段第一个视觉行能排下几个字符。
     ///
-    /// 用一套独立的 `NSLayoutManager` 按给定列宽量，而不是读视图里现成的行片段：
+    /// 用一套独立的 `NSLayoutManager` 按给定容器宽量，而不是读视图里现成的行片段：
     /// 列宽刚改完时视图的排版还是旧的，读出来是上一个宽度的结果（取证脚本踩过，
     /// 561 pt 的列宽量出 22 字）。这里的量法与「关掉上限后能排多少字」同源，可对账。
-    func firstLineCharacterCount(columnWidth: CGFloat? = nil) -> Int {
+    ///
+    /// 参数是容器宽（含两侧 `lineFragmentPadding`），省略时用当前容器的实际宽度。
+    func firstLineCharacterCount(containerWidth: CGFloat? = nil) -> Int {
         guard let container = textContainer, let storage = textStorage, storage.length > 0 else { return 0 }
-        let width = columnWidth ?? container.containerSize.width
+        let width = containerWidth ?? container.containerSize.width
         guard width > 1 else { return 0 }
         let ns = storage.string as NSString
         let paragraph = ns.paragraphRange(for: NSRange(location: 0, length: 0))
