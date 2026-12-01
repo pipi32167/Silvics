@@ -138,6 +138,7 @@ Silvics/
 | 设置窗口（`⌘,`） | 完成 | `NSWindowController` + `NavigationSplitView`，外观 / 关于两页 |
 | 正文字号 / 代码字号 / 行距 | 完成 | 滑块即时生效，落 UserDefaults |
 | 字体族（无衬线 / 衬线 / 等宽） | 完成 | 编辑区与预览同步 |
+| 自装字体（霞鹜文楷 / 汉仪空山楷） | 完成 | 缺字体时设置页给「下载并安装 / 从文件安装 / 打开字体册」；`视图 → 字体安装…` 直达该页。步骤见 [字体安装.md](字体安装.md) |
 | 样式不进正文 | 完成 | `testBaseAttributesCarryCurrentFont` 等 13 + 5 项测试 |
 | 模型服务（BYOK） | 完成 | 12 家预设 + 自定义、Keychain 存 key、测试连接（401 实测映射为中文）、L3/L4 各自绑定、未配置时提示原因 |
 | 本地 LLM（magpie） | 完成 | 预设 `http://127.0.0.1:3425/v1`，`requiresKey=false`；模型列表拉取支持筛选 |
@@ -149,6 +150,10 @@ Silvics/
 | 恢复全部设置 | 完成 | 清 UserDefaults + 全部 `provider-*` 钥匙串项 |
 
 `Theme` 从静态常量改为 `Theme.apply(settings)` 驱动；`AppearanceSettings` 存 UserDefaults（key `silvics.appearance.settings`），与 `SyncSettings` 一致。
+
+自装字体（`Core/FontInstallation.swift` + `scripts/install-fonts.sh`，步骤见 [字体安装.md](字体安装.md)）：**判定只有一份**——脚本读字体文件的 name 表（nameID 1/2/6/16），报出 `family` / `postscript` / `weight` / `path`；Swift 不维护字体名清单，`Theme` 只拿这份结果去 `NSFont(name:)`。设置页能出现哪些动作也是纯函数 `FontInstallActions.actions(for:installed:)`：已安装时只留「在字体册中显示」，**不会再有下载入口**（免得重复下载 25 MB），这条由单测钉住。
+
+字体检查四个时机：启动（`AppState.init`）、打开设置页、窗口变活跃（`applicationDidBecomeActive`）、装完或装失败之后（`refreshFontAvailability(force: true)`）。前三个共用 3 秒防抖（`AppState.fontCheckInterval`），避免窗口反复激活时起一串进程；**结论不缓存**，把字体文件删掉后下一次检查就回到「未安装」。检查是后台刷新，不能盖掉装完 / 装失败的提示：`FontInstaller` 记 `phaseSource`（检查 / 安装），`check()` 只清自己上一次留下的失败——否则非字体文件被拒的红字会被紧随其后的那次刷新抹掉（实测踩过）。
 
 模型服务：`ProviderService` 负责校验、增删、绑定、导入导出；`KeychainSecretStore` 只存密钥；`ProviderProbe` 拼 OpenAI 兼容 / Anthropic / Gemini 三种请求并做错误码映射。L3（概念线索）与 L4（相关笔记）本体还没做，等 P4 接上 `effective(_:)`。
 
@@ -509,6 +514,28 @@ open -a .build/Build/Products/Debug/Silvics.app \
 - **代码块行距**：`applyCodeLineSpacing` 把块内中间行的 `paragraphSpacing` 归零，行距只由 `lineSpacing` 决定。
 - **验收判据变了**：光标进出任意一行，两次截图 md5 必须相同（`docs/日记编辑器边界用例.md` S68）。
   原 S37 / S40 / S49 / S50 的「光标段落露源码」已作废。
+
+### 编辑器缺陷收尾（issue #60 最后一批：R4 / R5 / R6 + 低优先级三条）
+
+- **表格表头分界（R4 / D09）**：分隔行仍折殁成 1 pt、透明（S66 契约不变），空气分给相邻两行
+  各一半（`Theme.tableHeaderGap = 6`）；横向网格线由 `TableLayout.horizontalRuleYs` 算，
+  折殁分隔行只贡献**一条**线（画在它的中间），否则两条相距 1 pt 的线读成一条粗线。
+  实测：表头→第一条数据行 2.00 → 8.00 pt；横线 `[0, 17, 18, 34, 50]` → `[0, 17.5, 34, 50]`。
+- **相邻两张表（R5 / D10 / D11）**：`TableLayout.blocks` 的 `flush()` 把一段连续 pipe 行
+  按「表头 + 分隔行」切成多块。修前：列数相同时第二张表丢表头（1 块），列数不同时整段被丢（0 块）。
+- **Setext 标题与 `####`（R6 / D13 / D14）**：`swift-markdown` 的标题区间改成只取**正文**
+  （子节点并集），Setext 下划线行单独折殁（`spans.setextUnderlines`，与围栏行同一套，
+  光标进那一行露原文）；标题级别上限只写一处 `MarkdownStyler.maxHeadingLevel = 3`，
+  `swift-markdown` 的标题列表与逐行扫描共用 —— S03 的「四个及以上 `#` 当段落」两边同口径。
+  实测：下划线 23.1 pt / 可见 → 0.1 pt + 1 pt 行高 / 透明；`####` 18.2 pt + 段前 12 pt → 16.5 pt + 0。
+- **列表项里的代码块左缘（D08）**：`Theme.codeParagraph(listLevel:)` 用 `ListLayout.offset(level:)`
+  代替 10 pt 缩进，并把围栏那几格结构缩进压到 ≈0（字符不删）。实测 59.69 → 33.02 pt，与列表正文同缘。
+- **行内代码底色（D18）**：不再写 `.backgroundColor`（属性只能按字形游程上色，软换行断开、无内边距），
+  改由 `drawInlineCodeBackgrounds` 逐视觉行自绘，左右 2 pt 内边距，行间中线相接。
+- **重绘时的代码块排版（D19）**：`drawCodeBlockBackgrounds` 只给视口内（`viewportRange`）的块
+  `ensureLayout`，四十个块一屏时每次重绘排版 40 → 11 个。
+- 测试：`Issue60TableHeaderTests`（3）、`Issue60SetextHeadingTests`（8）、
+  `TableRenderingTests` 新增 3 条相邻表、`Issue60LowPriorityTests`（4）。全量 978 项 0 失败。
 
 ### 编辑器体验（issue #50，分支 `feat/ux-issue50`）
 

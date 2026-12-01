@@ -283,7 +283,63 @@ final class EditorUXTests: XCTestCase {
         XCTAssertTrue(textView.wikiLinkCursorRects().isEmpty)
     }
 
-    // MARK: - 3. 标题前缀压宽
+    func testExternalMarkdownLinkRefreshesStationaryCursorAndOpensDestination() throws {
+        let text = "见 [外部链接](https://example.com/笔记)"
+        let (textView, window) = makeTextView(text)
+        let link = try XCTUnwrap(MarkdownStyler.analyze(text).externalLinks.first)
+        textView.externalLinks = [link]
+        // Use the same TextKit segment path as a wiki link to place the pointer inside the label.
+        textView.wikiHitRects = [(link.range, "")]
+        let rect = try XCTUnwrap(textView.wikiLinkCursorRects().first)
+        textView.wikiHitRects = []
+        let point = NSPoint(x: rect.midX, y: rect.midY)
+        textView.debugPointerOverride = point
+
+        for (flags, cursor): (NSEvent.ModifierFlags, NSCursor) in [([], .iBeam), (.command, .pointingHand), ([], .iBeam)] {
+            textView.debugModifierOverride = flags
+            textView.refreshCursorForModifiers()
+            XCTAssertTrue(NSCursor.current === cursor)
+        }
+
+        var opened: [URL] = []
+        textView.onOpenExternalLink = { opened.append($0) }
+        let selection = textView.selectedRange()
+        let event = try XCTUnwrap(NSEvent.mouseEvent(
+            with: .leftMouseDown, location: textView.convert(point, to: nil), modifierFlags: .command,
+            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+            eventNumber: 1, clickCount: 1, pressure: 1
+        ))
+        textView.mouseDown(with: event)
+        XCTAssertEqual(opened, [link.url])
+        XCTAssertEqual(textView.selectedRange(), selection)
+        XCTAssertEqual(textView.string, text)
+    }
+
+    // MARK: - 标题与大纲
+
+    func testOutlineJumpScrollsWithoutEditingOrMovingSelection() throws {
+        let text = "# 开头\n\n" + String(repeating: "待阅读的正文段落。\n\n", count: 60) + "## 末尾"
+        let (textView, window) = makeTextView(text)
+        let scrollView = try XCTUnwrap(window.contentView as? NSScrollView)
+        textView.frame.size.height = 4000
+        let coordinator = NoteEditorView(
+            initialText: text, text: text, resolvedKeys: [], mentions: [], appearance: AppearanceSettings(),
+            onChange: { _ in XCTFail("大纲导航改写了正文") }, completionProvider: { _, _ in [] },
+            onCreateNote: { _ in nil }, onOpenLink: { _ in }
+        ).makeCoordinator()
+        coordinator.wire(textView: textView)
+        coordinator.attach(textView: textView, scrollView: scrollView)
+        let selection = NSRange(location: 3, length: 0)
+        textView.setSelectedRange(selection)
+        let heading = try XCTUnwrap(MarkdownStyler.analyze(text).outline.last)
+
+        coordinator.scrollToOutlineHeading(EditorOutlineJump(source: "过期正文", location: heading.range.location))
+        XCTAssertEqual(scrollView.contentView.bounds.minY, 0)
+        coordinator.scrollToOutlineHeading(EditorOutlineJump(source: text, location: heading.range.location))
+        XCTAssertGreaterThan(scrollView.contentView.bounds.minY, 0)
+        XCTAssertEqual(textView.selectedRange(), selection)
+        XCTAssertEqual(textView.string, text)
+    }
 
     func testHeadingMarkerLevelParsing() {
         XCTAssertEqual(HeadingLayout.level(ofMarker: "# "), 1)

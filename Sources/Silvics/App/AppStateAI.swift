@@ -26,7 +26,9 @@ extension AppState {
         aiProvider == nil ? (providerService.unavailableReason(.chat) ?? "没有可用的对话模型") : nil
     }
 
-    var aiCanSend: Bool { !aiIsSending && aiProvider != nil }
+    private var aiQuestionText: String { aiInput.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    var aiCanSend: Bool { !aiIsSending && !aiQuestionText.isEmpty && aiProvider != nil }
 
     /// 右栏当前页签。
     var aiPanel: AISettings.PanelTab { aiSettings.panel }
@@ -194,13 +196,8 @@ extension AppState {
 
     /// 发送当前输入框里的提问。
     func sendAIQuestion() {
-        let text = aiInput.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return }
-        guard aiProvider != nil else {
-            aiError = aiUnavailableReason
-            return
-        }
-        guard !aiIsSending else { return }
+        guard aiCanSend else { return }
+        let text = aiQuestionText
         // 先把本轮材料取出来，再清输入框与证据卡片。
         let evidences = aiEvidences
         let quote = aiQuote

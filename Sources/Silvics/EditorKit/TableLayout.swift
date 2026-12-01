@@ -57,19 +57,50 @@ enum TableLayout {
         var run: [TableBlock.Row] = []
         var fence: (character: Character, count: Int)?
 
+        /// 把一段连续的 pipe 行切成若干块。
+        ///
+        /// 不假设「一段 = 一张表」：两张表可以紧贴着写（中间不空行），第二个分隔行就是
+        /// 下一张表的开头，前一行归它当表头（issue #60 R5 / D10 / D11）。
+        /// 不切的话，列数相同时第二张表会丢掉表头（分隔行当数据行画）；
+        /// 列数不同时整段因列数不一致而一个都不剩，两张表全都变成原始 pipe 文本。
         func flush() {
             defer { run.removeAll() }
-            guard run.count >= 2 else { return }
-            let columns = run[0].cells.count
-            guard columns >= 1, run[1].isDelimiter else { return }
-            guard run.allSatisfy({ $0.cells.count == columns }) else { return }
-            let start = run[0].contentRange.location
-            let last = run[run.count - 1].contentRange
-            out.append(TableBlock(
-                rows: run,
-                columnCount: columns,
-                range: NSRange(location: start, length: last.location + last.length - start)
-            ))
+            var start = 0
+            while start + 1 < run.count {
+                // 表的开头：表头行 + 分隔行，且两者列数一致。
+                guard run[start + 1].isDelimiter,
+                      run[start + 1].cells.count == run[start].cells.count else {
+                    start += 1
+                    continue
+                }
+                let columns = run[start].cells.count
+                var end = start + 2
+                while end < run.count {
+                    if run[end].cells.count != columns { break }
+                    // 下一张表的开头：这一行归它当表头。
+                    if end + 1 < run.count, run[end + 1].isDelimiter,
+                       run[end + 1].cells.count == run[end].cells.count {
+                        break
+                    }
+                    end += 1
+                }
+                // 后面还跟着列数不一致的行时，只有表头 + 分隔行、没有数据行的不算表：
+                // 那是列数不一致的普通 pipe 文本（旧行为，见 `testInconsistentColumnCountIsNotTable`）。
+                guard end > start + 2 || end == run.count else {
+                    start += 1
+                    continue
+                }
+                var rows = Array(run[start..<end])
+                rows[0].isHeader = true
+                let first = rows[0].contentRange
+                let last = rows[rows.count - 1].contentRange
+                out.append(TableBlock(
+                    rows: rows,
+                    columnCount: columns,
+                    range: NSRange(location: first.location, length: last.location + last.length - first.location)
+                ))
+                start = end
+            }
         }
 
         var cursor = 0
@@ -99,8 +130,7 @@ enum TableLayout {
 
             if fenceLine || fence != nil {
                 flush()
-            } else if var row = parseRow(line, contentRange: content) {
-                row.isHeader = run.isEmpty
+            } else if let row = parseRow(line, contentRange: content) {
                 run.append(row)
             } else {
                 flush()
@@ -290,6 +320,44 @@ enum TableLayout {
         return index
     }
 
+    // MARK: - 网格
+
+    /// 渲染态里折殁的分隔行：分隔行不在光标段落里、也不是源码模式。
+    ///
+    /// 折殁 = 整行透明 + 1 pt 行高（S66）。表头与第一条数据行之间的空气由此处的
+    /// `Theme.tableHeaderGap` 分给相邻两行，而不是给分隔行的行高（issue #60 R4）。
+    static func isCollapsedDelimiter(
+        _ row: TableBlock.Row,
+        caretParagraph: NSRange?,
+        expanded: Bool
+    ) -> Bool {
+        row.isDelimiter && !expanded && !overlaps(row.contentRange, caretParagraph)
+    }
+
+    /// 横向网格线该落在哪些 y（容器坐标由调用方加上 `textContainerOrigin`）。
+    ///
+    /// 块顶一条 + 每条**逻辑行**底线一条。折殁的分隔行代表「表头 / 数据」这条分界：
+    /// 只画它**中间**那一条，表头自己的底线与它自己的底线都不画 —— 两条相距 1 pt 的
+    /// 横线会被读成一条粗线（issue #60 R4 / D09）。
+    static func horizontalRuleYs(
+        rowCount: Int,
+        tops: [CGFloat],
+        bottoms: [CGFloat],
+        collapsedDelimiter: (Int) -> Bool
+    ) -> [CGFloat] {
+        guard rowCount > 0, tops.count == rowCount, bottoms.count == rowCount else { return [] }
+        var ys: [CGFloat] = [tops[0]]
+        for index in 0..<rowCount {
+            if collapsedDelimiter(index) {
+                ys.append((tops[index] + bottoms[index]) / 2)
+                continue
+            }
+            if index + 1 < rowCount, collapsedDelimiter(index + 1) { continue }
+            ys.append(bottoms[index])
+        }
+        return ys
+    }
+
     // MARK: - 渲染属性
 
     /// 表格一块要写的全部属性（按顺序应用，后者覆盖前者）。
@@ -313,20 +381,32 @@ enum TableLayout {
         let targets = columnTargets(cellsOfRows, unit: unit)
 
         var out: [(range: NSRange, attributes: [NSAttributedString.Key: Any])] = []
+        let collapsed = block.rows.map {
+            isCollapsedDelimiter($0, caretParagraph: caretParagraph, expanded: expanded)
+        }
+        // 表格行之间的空隙只有 `lineSpacing`（1 pt）。折殁的分隔行只剩 1 pt 高时，
+        // 表头到第一条数据行原本也只有 2 pt，跟表内行距分不开（issue #60 R4）。
+        // 空气分给相邻两行（各一半），网格线画在分隔行中间时上下才一样宽。
+        let headerGapHalf = Theme.tableHeaderGap / 2
         for (index, row) in block.rows.enumerated() {
             let isHeader = row.isHeader
             let font = isHeader ? Theme.tableHeaderFont : Theme.tableFont
             let inCaret = expanded || overlaps(row.contentRange, caretParagraph)
             let paragraph = ns.paragraphRange(for: NSRange(location: row.contentRange.location, length: 0))
+            let collapsedRow = collapsed[index]
+            let gapBefore = !collapsedRow && index > 0 && collapsed[index - 1] ? headerGapHalf : 0
+            let gapAfter = !collapsedRow && index + 1 < block.rows.count && collapsed[index + 1]
+                ? headerGapHalf : 0
 
             // 分隔行（`| --- | --- |`）：渲染态**不可见且压扁**，光标进去才恢复原文。
             //
             // 只压行高、不压字宽：这一行的 pipe 位置还是各列的横向基准，
             // 一压宽整张表的竖线就散开（`testRenderedTablePipesAlignWithinOnePoint`）。
-            let collapsedRow = row.isDelimiter && !inCaret
             let paragraphStyle = Theme.tableParagraph(
                 first: index == 0,
-                last: index == block.rows.count - 1
+                last: index == block.rows.count - 1,
+                spacingBefore: gapBefore,
+                spacingAfter: gapAfter
             ).mutableCopy() as! NSMutableParagraphStyle
             if collapsedRow {
                 paragraphStyle.minimumLineHeight = 1
@@ -366,7 +446,7 @@ enum TableLayout {
         return out
     }
 
-    private static func overlaps(_ range: NSRange, _ other: NSRange?) -> Bool {
+    static func overlaps(_ range: NSRange, _ other: NSRange?) -> Bool {
         guard let other, other.length > 0, range.length > 0 else { return false }
         return range.location < other.location + other.length
             && other.location < range.location + range.length

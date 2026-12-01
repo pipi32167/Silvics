@@ -36,6 +36,29 @@ final class AppearanceSettingsTests: XCTestCase {
         XCTAssertEqual(decoded.fontFamily, .serif)
     }
 
+    func testOutlineSideDefaultsToRightAndPersistsLeft() throws {
+        let legacy = try JSONDecoder().decode(AppearanceSettings.self, from: Data(#"{"bodySize":18}"#.utf8))
+        XCTAssertEqual(legacy.outlineSide, .right)
+        XCTAssertEqual(legacy.bodySize, 18)
+
+        let domain = "silvics.tests.outline-side"
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: domain))
+        defer { defaults.removePersistentDomain(forName: domain) }
+        var settings = AppearanceSettings()
+        settings.outlineSide = .left
+        settings.save(to: defaults)
+        XCTAssertEqual(AppearanceSettings.load(from: defaults).outlineSide, .left)
+    }
+
+    func testNamedFontChoicesRoundTrip() throws {
+        for family in [AppearanceSettings.FontFamily.wenKai, .kongshanKai] {
+            var settings = AppearanceSettings()
+            settings.fontFamily = family
+            let data = try JSONEncoder().encode(settings)
+            XCTAssertEqual(try JSONDecoder().decode(AppearanceSettings.self, from: data).fontFamily, family)
+        }
+    }
+
     func testClampedProperty() {
         var settings = AppearanceSettings()
         settings.bodySize = 100
@@ -354,6 +377,23 @@ final class ThemeSettingsTests: XCTestCase {
         Theme.apply(settings)
 
         XCTAssertTrue(Theme.bodyFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+    }
+
+    func testNamedFontUsesInstalledFamilyOrSerifAtBodyAndHeadingSizes() {
+        for family in [AppearanceSettings.FontFamily.wenKai, .kongshanKai] {
+            let installed = Theme.installedFont(for: family, size: 16.5, weight: .regular)
+            var settings = AppearanceSettings()
+            Theme.apply(settings)
+            let serifBody = Theme.bodyFont
+            let serifHeading = Theme.headingFont(level: 1)
+            settings.fontFamily = family
+            Theme.apply(settings)
+
+            XCTAssertEqual(Theme.bodyFont.familyName, installed?.familyName ?? serifBody.familyName)
+            XCTAssertEqual(Theme.headingFont(level: 1).familyName, installed?.familyName ?? serifHeading.familyName)
+            XCTAssertEqual(Theme.bodyFont.pointSize, 16.5)
+            XCTAssertTrue(Theme.codeFont.fontDescriptor.symbolicTraits.contains(.monoSpace))
+        }
     }
 
     func testBaseAttributesCarryCurrentFont() {

@@ -40,6 +40,16 @@ final class AppState: ObservableObject {
     @Published private(set) var journalScanMentions: Bool = JournalMentionSettings.scanMentions
     /// 外观设置。改动即时生效并落 UserDefaults。
     @Published private(set) var appearance: AppearanceSettings = .init()
+    /// 本机已装的自装字体。判定来自脚本 `--check` 的输出，Swift 不另存一份字体名清单。
+    @Published private(set) var installedFonts: [AppearanceSettings.FontFamily: InstalledFontNames] = [:]
+    /// 字体装完后的重排计数（issue #60 字体安装）。字体不在设置里，只能靠它触发重排。
+    @Published private(set) var fontRevision = 0
+    /// 字体检查的跑批器。设置页也用同一个对象，装完由这里统一切换可用性。
+    let fontInstaller = FontInstaller()
+    /// 上次检查的时间。窗口反复激活时不必每次都起进程。
+    private var lastFontCheck: Date?
+    /// 两次自动检查之间的最短间隔（秒）。
+    static let fontCheckInterval: TimeInterval = 3
     /// 模型服务设置。密钥在 Keychain，这里只有非敏感部分。
     @Published private(set) var providerSettings = ProviderSettings()
     /// 剪藏设置。改动即时生效并落 UserDefaults。
@@ -177,6 +187,11 @@ final class AppState: ObservableObject {
         if journalScanMentions { try? repo.reindexJournalMentions() }
         loadAll(selectFirst: true)
         startSyncTimers()
+        fontInstaller.onAvailabilityChange = { [weak self] in
+            self?.adoptInstalledFonts()
+        }
+        // 启动就查一次：不缓存「未安装」的结论，装完字体重启也能立刻用上。
+        Task { await refreshFontAvailability(force: true) }
     }
 
     /// 启动自愈：先把库里已有内容补写一份到当前 vault（当前目录空了才写），再从 vault 重建缺失的东西。
@@ -205,6 +220,9 @@ final class AppState: ObservableObject {
         self.providerSettings = providerService.settings
         loadAll(selectFirst: false)
         refreshClips()
+        fontInstaller.onAvailabilityChange = { [weak self] in
+            self?.adoptInstalledFonts()
+        }
     }
     #endif
 
@@ -1049,6 +1067,45 @@ final class AppState: ObservableObject {
 
     func resetAppearance() {
         updateAppearance(AppearanceSettings())
+    }
+
+    // MARK: - 字体可用性（issue #60 字体安装）
+
+    /// 检查本机字体，刷新可用性。
+    ///
+    /// 四个时机各跑一次：启动（`init`）、打开设置页、窗口变活跃、装完之后。
+    /// 结论不缓存；`force = false` 时只挡掉 3 秒内的重复触发，避免窗口反复激活时起一串进程。
+    /// 进程在后台队列跑，主线程不等它。
+    func refreshFontAvailability(force: Bool = false) async {
+        if !force, let last = lastFontCheck, Date().timeIntervalSince(last) < Self.fontCheckInterval {
+            return
+        }
+        lastFontCheck = Date()
+        await fontInstaller.check()
+        adoptInstalledFonts()
+    }
+
+    /// 某个自装字体族现在能不能用。系统 / 衬线 / 等宽三族永远算可用。
+    func isFontInstalled(_ family: AppearanceSettings.FontFamily) -> Bool {
+        !family.requiresInstalledFont || installedFonts[family] != nil
+    }
+
+    func installedFontNames(for family: AppearanceSettings.FontFamily) -> InstalledFontNames? {
+        installedFonts[family]
+    }
+
+    /// 把脚本报回来的字体名交给 `Theme`，并让编辑区重排。
+    ///
+    /// 字体文件不在 `AppearanceSettings` 里，装完设置值一点没变；只重发 `appearance` 的话
+    /// 编辑器会认为外观未变而跳过重排（`lastAppearance != appearance` 不成立），
+    /// 所以另给一个计数（`fontRevision`）让编辑区重新拿字体。
+    private func adoptInstalledFonts() {
+        let resolved = fontInstaller.report?.installedFontNames ?? [:]
+        Theme.setInstalledFonts(resolved)
+        Theme.invalidateFontCache()
+        guard resolved != installedFonts else { return }
+        installedFonts = resolved
+        fontRevision &+= 1
     }
 
     // MARK: - 模型服务

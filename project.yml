@@ -39,6 +39,9 @@ targets:
     platform: macOS
     sources:
       - path: Sources/Silvics
+      # 字体安装脚本随 App 打包：设置页的「下载并安装」直接跑 Bundle 里的这一份。
+      - path: scripts/install-fonts.sh
+        buildPhase: resources
     dependencies:
       - package: GRDB
         product: GRDB

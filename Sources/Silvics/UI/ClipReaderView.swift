@@ -10,6 +10,7 @@ import SwiftUI
 struct ClipReaderView: View {
     @EnvironmentObject private var app: AppState
     let note: Note
+    var isOutlineVisible = false
 
     private var meta: [String: String] { note.metaFields }
     private var site: String { meta[ClipFields.site] ?? "" }
@@ -21,7 +22,8 @@ struct ClipReaderView: View {
         VStack(spacing: 0) {
             metaBar
             Divider()
-            editor
+            OutlinedEditorView(editor: editor, isOutlineVisible: isOutlineVisible)
+                .id("\(note.id)-\(app.isEditingClipBody)")
         }
         .onDisappear { app.endClipBodyEdit() }
     }
@@ -78,8 +80,7 @@ struct ClipReaderView: View {
 
     // MARK: - 正文
 
-    @ViewBuilder
-    private var editor: some View {
+    private var editor: NoteEditorView {
         NoteEditorView(
             initialText: note.body,
             text: app.isEditingClipBody ? app.clipDraftBody : note.body,
@@ -89,6 +90,7 @@ struct ClipReaderView: View {
             resolvedKeys: app.resolvedKeys,
             mentions: [],
             appearance: app.appearance,
+            fontRevision: app.fontRevision,
             editable: app.isEditingClipBody,
             rendersWikiLinks: false,
             vaultURL: app.vaultURL,
@@ -100,6 +102,5 @@ struct ClipReaderView: View {
             onCompletionVisibilityChange: { _ in },
             onTextSelection: { text in app.captureAutoQuote(text) }
         )
-        .id("\(note.id)-\(app.isEditingClipBody)")
     }
 }

@@ -31,6 +31,8 @@ struct AppearanceSettings: Codable, Equatable {
         case system
         case serif
         case mono
+        case wenKai
+        case kongshanKai
 
         var id: Self { self }
 
@@ -39,8 +41,24 @@ struct AppearanceSettings: Codable, Equatable {
             case .system: return "系统无衬线"
             case .serif: return "系统衬线"
             case .mono: return "等宽"
+            case .wenKai: return "霞鹜文楷"
+            case .kongshanKai: return "汉仪空山楷"
             }
         }
+
+        var requiresInstalledFont: Bool { self == .wenKai || self == .kongshanKai }
+
+        /// 本应用只自动下载霞鹜文楷（开源 OFL）。
+        /// 汉仪空山楷是专有字体，不提供下载，只能导入用户自己的文件。
+        var canAutoInstall: Bool { self == .wenKai }
+    }
+
+    enum OutlineSide: String, Codable, CaseIterable, Identifiable {
+        case left
+        case right
+
+        var id: Self { self }
+        var title: String { self == .left ? "左侧" : "右侧" }
     }
 
     /// 正文默认宋体 16.5 / 行距 7：对应原型的 16.5 / 行高 1.75。
@@ -48,6 +66,11 @@ struct AppearanceSettings: Codable, Equatable {
     var bodySize: Double = 16.5
     var codeSize: Double = 13.5
     var lineSpacing: Double = 7
+    /// 正文段后距。设置页不暴露：它跟行距一起决定段落之间的空气。
+    ///
+    /// 只有「面板派生的排版」（AI 气泡，见 `ChatBubbleLayout`）会把它调小：
+    /// 气泡里的正文是模型输出，段与段之间用空行隔开，正文那套 9 pt 在 200 px 宽的面板里显得很空。
+    var paragraphSpacing: Double = 9
     var fontFamily: FontFamily = .serif
     /// 主题色。默认苔绿。
     var themeColor: ThemeColor = .moss
@@ -60,10 +83,12 @@ struct AppearanceSettings: Codable, Equatable {
     /// 关掉就是旧行为：文本列跟随窗口宽度铺满。存的是布尔，不带像素值 ——
     /// 上限跟着 `bodySize` 走，用户调字号时列宽自己就会跟着变。
     var lineWidthEnabled: Bool = true
+    var outlineSide: OutlineSide = .right
 
     static let bodySizeRange: ClosedRange<Double> = 13...19
     static let codeSizeRange: ClosedRange<Double> = 11...16
     static let lineSpacingRange: ClosedRange<Double> = 3...9
+    static let paragraphSpacingRange: ClosedRange<Double> = 2...12
     static let panelSizeRange: ClosedRange<Double> = 11...18
 
     static let defaultsKey = "silvics.appearance.settings"
@@ -97,12 +122,15 @@ struct AppearanceSettings: Codable, Equatable {
         bodySize = try container.decodeIfPresent(Double.self, forKey: .bodySize) ?? fallback.bodySize
         codeSize = try container.decodeIfPresent(Double.self, forKey: .codeSize) ?? fallback.codeSize
         lineSpacing = try container.decodeIfPresent(Double.self, forKey: .lineSpacing) ?? fallback.lineSpacing
+        paragraphSpacing = try container.decodeIfPresent(Double.self, forKey: .paragraphSpacing)
+            ?? fallback.paragraphSpacing
         fontFamily = try container.decodeIfPresent(FontFamily.self, forKey: .fontFamily) ?? fallback.fontFamily
         panelSize = try container.decodeIfPresent(Double.self, forKey: .panelSize) ?? fallback.panelSize
         themeColor = try container.decodeIfPresent(ThemeColor.self, forKey: .themeColor) ?? fallback.themeColor
         // 老版本存下的 JSON 没有这个键：缺键要当「开启」，不能当「关闭」，也不能整体解码失败。
         lineWidthEnabled = try container.decodeIfPresent(Bool.self, forKey: .lineWidthEnabled)
             ?? fallback.lineWidthEnabled
+        outlineSide = try container.decodeIfPresent(OutlineSide.self, forKey: .outlineSide) ?? fallback.outlineSide
         clamp()
     }
 
@@ -110,6 +138,10 @@ struct AppearanceSettings: Codable, Equatable {
         bodySize = min(max(bodySize, Self.bodySizeRange.lowerBound), Self.bodySizeRange.upperBound)
         codeSize = min(max(codeSize, Self.codeSizeRange.lowerBound), Self.codeSizeRange.upperBound)
         lineSpacing = min(max(lineSpacing, Self.lineSpacingRange.lowerBound), Self.lineSpacingRange.upperBound)
+        paragraphSpacing = min(
+            max(paragraphSpacing, Self.paragraphSpacingRange.lowerBound),
+            Self.paragraphSpacingRange.upperBound
+        )
         panelSize = min(max(panelSize, Self.panelSizeRange.lowerBound), Self.panelSizeRange.upperBound)
     }
 

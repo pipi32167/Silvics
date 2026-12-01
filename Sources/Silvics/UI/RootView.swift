@@ -242,6 +242,7 @@ private struct ContentPane: View {
 
 private struct EditorPane: View {
     @EnvironmentObject private var app: AppState
+    @AppStorage("silvics.editor.outlineVisible") private var isOutlineVisible = false
 
     var body: some View {
         VStack(spacing: 0) {
@@ -249,26 +250,11 @@ private struct EditorPane: View {
             Divider()
             if let note = app.current {
                 if note.type == NoteTypes.clipID {
-                    ClipReaderView(note: note)
+                    ClipReaderView(note: note, isOutlineVisible: isOutlineVisible)
                         .id(note.id)
                 } else {
-                    NoteEditorView(
-                        initialText: note.body,
-                        text: note.body,
-                        textRevision: app.bodyRevision,
-                        liveText: { app.current?.body ?? note.body },
-                        resolvedKeys: app.resolvedKeys,
-                        mentions: app.mentionDecorations(),
-                        appearance: app.appearance,
-                        vaultURL: app.vaultURL,
-                        onChange: { text in app.bodyDidChange(text) },
-                        completionProvider: { query, limit in app.completionItems(query: query, limit: limit) },
-                        onCreateNote: { title in app.createIfNeeded(title: title) },
-                        onOpenLink: { title in app.openTitle(title) },
-                        onCompletionVisibilityChange: { visible in app.setCompletionVisible(visible) },
-                        onTextSelection: { text in app.captureAutoQuote(text) }
-                    )
-                    .id(note.id)
+                    OutlinedEditorView(editor: noteEditor(note), isOutlineVisible: isOutlineVisible)
+                        .id(note.id)
                 }
             } else {
                 emptyState
@@ -276,6 +262,26 @@ private struct EditorPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Tokens.paper)
+    }
+
+    private func noteEditor(_ note: Note) -> NoteEditorView {
+        NoteEditorView(
+            initialText: note.body,
+            text: note.body,
+            textRevision: app.bodyRevision,
+            liveText: { app.current?.body ?? note.body },
+            resolvedKeys: app.resolvedKeys,
+            mentions: app.mentionDecorations(),
+            appearance: app.appearance,
+            fontRevision: app.fontRevision,
+            vaultURL: app.vaultURL,
+            onChange: { text in app.bodyDidChange(text) },
+            completionProvider: { query, limit in app.completionItems(query: query, limit: limit) },
+            onCreateNote: { title in app.createIfNeeded(title: title) },
+            onOpenLink: { title in app.openTitle(title) },
+            onCompletionVisibilityChange: { visible in app.setCompletionVisible(visible) },
+            onTextSelection: { text in app.captureAutoQuote(text) }
+        )
     }
 
     private var header: some View {
@@ -323,6 +329,14 @@ private struct EditorPane: View {
                 Text("\(note.body.count) 字")
                     .font(.system(size: 11).monospacedDigit())
                     .foregroundStyle(.tertiary)
+                    .fixedSize()
+
+                Toggle("大纲", systemImage: "list.bullet.indent", isOn: $isOutlineVisible)
+                    .toggleStyle(.button)
+                    .controlSize(.small)
+                    .fixedSize()
+                    .help(isOutlineVisible ? "隐藏大纲" : "显示大纲")
+                    .accessibilityIdentifier("editor-outline-toggle")
             } else {
                 Text("没有选中笔记")
                     .font(.system(size: 12))

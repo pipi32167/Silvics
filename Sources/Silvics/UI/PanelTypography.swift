@@ -25,11 +25,19 @@ enum PanelFont {
         font(max(base - 3, 9), weight)
     }
 
-    static func font(_ size: CGFloat, _ weight: Font.Weight = .regular) -> Font {
-        switch Theme.appearance.fontFamily {
+    static func font(
+        _ size: CGFloat,
+        _ weight: Font.Weight = .regular,
+        family: AppearanceSettings.FontFamily = Theme.appearance.fontFamily
+    ) -> Font {
+        switch family {
         case .system: return .system(size: size, weight: weight)
         case .serif: return .system(size: size, weight: weight, design: .serif)
         case .mono: return .system(size: size, weight: weight, design: .monospaced)
+        case .wenKai, .kongshanKai:
+            let font = Theme.installedFont(for: family, size: size, weight: weight == .regular ? .regular : .semibold)
+            if let font { return Font(font) }
+            return .system(size: size, weight: weight, design: .serif)
         }
     }
 }

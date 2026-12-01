@@ -1,9 +1,26 @@
 import Foundation
 import Markdown
 
+struct OutlineHeading: Identifiable {
+    let level: Int
+    let title: String
+    let range: NSRange
+
+    var id: Int { range.location }
+}
+
+struct ExternalMarkdownLink: Equatable {
+    let range: NSRange
+    let url: URL
+}
+
 /// 编辑区需要的全部样式区间。单位一律是 UTF-16 的 `NSRange`。
 struct EditorSpans {
+    /// 标题的**正文**区间（不含 ATX 的 `## `，也不含 Setext 的下划线行）。
     var headings: [(level: Int, range: NSRange)] = []
+    /// Setext 标题的下划线行（`甲\n---` 的第二行）。渲染态折殱，与围栏行同一套。
+    var setextUnderlines: [NSRange] = []
+    var outline: [OutlineHeading] = []
     var strongs: [NSRange] = []
     var emphases: [NSRange] = []
     var inlineCodes: [NSRange] = []
@@ -11,6 +28,7 @@ struct EditorSpans {
     var blockQuotes: [NSRange] = []
     var listItems: [NSRange] = []
     var markdownLinks: [NSRange] = []
+    var externalLinks: [ExternalMarkdownLink] = []
     /// 图片 `![alt](url)` 的整段区间（含 `![` 与 `](url)`）。
     ///
     /// 图片与链接分开收：链接的头部是 `[`，图片是 `![`，压宽时要呑掉两个字符；
@@ -85,6 +103,28 @@ struct CodeBlockRegion: Equatable {
     var language: String
 }
 
+/// 一条围栏行在渲染态的角色。
+///
+/// 围栏行折殁成 1 pt 行高（S65），但块外侧的段间距要由它撑着：折殁只是把这一行压矮，
+/// 不该把代码块的段前距 / 段后距一起吐掉（issue #60 R1）。
+struct CodeFenceLine: Equatable {
+    /// 整行区间（含容器前缀，不含换行）。
+    var range: NSRange
+    /// 块首：上方要留出块的段前距。
+    var startsBlock: Bool
+    /// 块尾：下方要留出块的段后距。
+    var endsBlock: Bool
+    /// 块里没有内容行（```` ``` ```` 紧跟 ```` ``` ````）：两条围栏之间要顶起一行代码的高度。
+    var emptyBlock: Bool
+
+    init(range: NSRange, startsBlock: Bool = false, endsBlock: Bool = false, emptyBlock: Bool = false) {
+        self.range = range
+        self.startsBlock = startsBlock
+        self.endsBlock = endsBlock
+        self.emptyBlock = emptyBlock
+    }
+}
+
 /// 把 `swift-markdown` 的 AST 区间翻译成 `NSRange`。
 ///
 /// 关键坑（见设计文档 7.4）：`SourceLocation.column` 的单位是 **UTF-8 字节**，
@@ -133,8 +173,20 @@ enum MarkdownStyler {
         collector.visit(document)
 
         var spans = EditorSpans()
-        spans.headings = collector.headings.compactMap { level, source in
-            nsRange(source).map { (level, $0) }
+        for heading in collector.headings {
+            // S03：四个及以上 `#` 当段落。`swift-markdown` 会报 4–6 级，与逐行扫描的
+            // `maxLevel` 口径对齐 —— 两边都只认 1–`maxHeadingLevel` 级。
+            guard heading.level <= maxHeadingLevel else { continue }
+            guard let range = nsRange(heading.range) else { continue }
+            let content = headingContentRange(heading, inlineRange: inlineRange) ?? range
+            spans.headings.append((heading.level, content))
+            if let underline = setextUnderlineRange(heading: range, content: content, in: text as NSString) {
+                spans.setextUnderlines.append(underline)
+            }
+            let title = heading.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
+            if !title.isEmpty {
+                spans.outline.append(OutlineHeading(level: heading.level, title: title, range: content))
+            }
         }
         spans.strongs = collector.strongs.compactMap(inlineRange)
         spans.emphases = collector.emphases.compactMap(inlineRange)
@@ -142,11 +194,95 @@ enum MarkdownStyler {
         spans.codeBlocks = collector.codeBlocks.compactMap(nsRange)
         spans.blockQuotes = collector.blockQuotes.compactMap(nsRange)
         spans.listItems = collector.listItems.compactMap(nsRange)
-        spans.markdownLinks = collector.links.compactMap(inlineRange)
+        for link in collector.links {
+            guard let range = inlineRange(link.range) else { continue }
+            spans.markdownLinks.append(range)
+            // HTTP(S) 链接交给默认浏览器。以标签范围命中，保留地址与标记的普通编辑行为。
+            guard let destination = link.destination, let url = URL(string: destination),
+                  let scheme = url.scheme?.lowercased(), scheme == "http" || scheme == "https",
+                  let host = url.host, !host.isEmpty,
+                  let first = inlineRange(link.child(at: 0)?.range),
+                  let last = inlineRange(link.child(at: link.childCount - 1)?.range) else { continue }
+            let label = NSUnionRange(first, last)
+            guard label.length > 0, NSIntersectionRange(range, label) == label else { continue }
+            spans.externalLinks.append(ExternalMarkdownLink(range: label, url: url))
+        }
         spans.images = collector.images.compactMap(inlineRange)
         spans.headingMarkers = headingMarkerRanges(in: text)
         return spans
     }
+
+    /// 标题的正文区间：全部子节点的并集。
+    ///
+    /// ATX 的 `## ` 前缀与 Setext 的下划线行都不是标题正文，不能跟着吃标题字号：
+    /// 前者由 `headingMarkerRanges` 压宽，后者单独折殱（issue #60 R6）。
+    private static func headingContentRange(
+        _ heading: Heading,
+        inlineRange: (SourceRange?) -> NSRange?
+    ) -> NSRange? {
+        var union: NSRange?
+        for child in heading.children {
+            guard let range = inlineRange(child.range) else { continue }
+            union = union.map { NSUnionRange($0, range) } ?? range
+        }
+        return union
+    }
+
+    /// Setext 标题的下划线行：`甲\n---` 的第二行。
+    ///
+    /// `swift-markdown` 的 Heading 区间从文字行行首盖到下划线行行尾（含换行），
+    /// 标题样式落在下划线上就是一个 23 pt 的 `---`、再加上 22 pt 空白（D13）。
+    /// 判据：正文区间之后、标题区间的最后一行，去掉容器前缀（`> ` / 缩进）后只剩 `-` 或 `=`。
+    /// ATX 标题的正文区间后面只剩空白，拿不出下划线，返回 nil。
+    static func setextUnderlineRange(heading: NSRange, content: NSRange, in text: NSString) -> NSRange? {
+        guard content.length > 0 else { return nil }
+        let start = content.location + content.length
+        let end = heading.location + heading.length
+        guard start < end, end <= text.length else { return nil }
+
+        // 去掉行尾换行，再取最后一行。
+        var tail = NSRange(location: start, length: end - start)
+        while tail.length > 0 {
+            let ch = text.character(at: tail.location + tail.length - 1)
+            if ch == 0x0A || ch == 0x0D { tail.length -= 1 } else { break }
+        }
+        var lineStart = tail.location
+        var index = tail.location + tail.length - 1
+        while index >= tail.location {
+            let ch = text.character(at: index)
+            if ch == 0x0A || ch == 0x0D {
+                lineStart = index + 1
+                break
+            }
+            index -= 1
+        }
+
+        // 行内找那一段 `-` / `=`：前面只允许容器前缀（缩进、`> `）。
+        var runStart = lineStart
+        while runStart < tail.location + tail.length {
+            let ch = text.character(at: runStart)
+            if ch == 0x20 || ch == 0x09 || ch == UInt16(UInt8(ascii: ">")) {
+                runStart += 1
+                continue
+            }
+            break
+        }
+        var runEnd = tail.location + tail.length
+        while runEnd > runStart {
+            let ch = text.character(at: runEnd - 1)
+            if ch == 0x20 || ch == 0x09 { runEnd -= 1 } else { break }
+        }
+        let dash = UInt16(UInt8(ascii: "-"))
+        let equals = UInt16(UInt8(ascii: "="))
+        guard runEnd > runStart else { return nil }
+        for position in runStart..<runEnd where text.character(at: position) != dash && text.character(at: position) != equals {
+            return nil
+        }
+        return NSRange(location: runStart, length: runEnd - runStart)
+    }
+
+    /// 只认 1–3 级标题（S03）：两条路径（`swift-markdown` 解析与逐行扫描）共用这一个上限。
+    static let maxHeadingLevel = 3
 
     /// 表格块识别（表头行 + 分隔行 + 数据行，列数一致才算）。
     ///
@@ -231,9 +367,9 @@ enum MarkdownStyler {
 
     /// 行首 `#` 加其后空格的前缀区间。
     ///
-    /// `maxLevel` 默认 3：日记只认 1–3 级标题（S03），`####` 当段落，标记也不淡化。
+    /// `maxLevel` 默认 `maxHeadingLevel`：日记只认 1–3 级标题（S03），`####` 当段落，标记也不淡化。
     /// 多空格（S04）整段算标记，避免隐藏后留下一个空档。
-    static func headingMarkerRanges(in text: String, maxLevel: Int = 3) -> [NSRange] {
+    static func headingMarkerRanges(in text: String, maxLevel: Int = maxHeadingLevel) -> [NSRange] {
         scan(text, maxLevel: maxLevel).headings
     }
 
@@ -520,9 +656,17 @@ enum MarkdownStyler {
     ///
     /// 给渲染层「围栏行只淡化、不加色块」用（H11）。缩进代码块没有围栏，不产生区间。
     static func codeFenceLineRanges(in text: String, spans: EditorSpans) -> [NSRange] {
+        codeFenceLines(in: text, spans: spans).map(\.range)
+    }
+
+    /// 围栏行 + 它在代码块里的位置（块首 / 块尾 / 空块）。
+    ///
+    /// 与 `codeFenceLineRanges` 同一份计算：渲染层要按位置决定这条围栏行还留多少段间距，
+    /// 只拿区间就把「块首还是块尾」丢了，段前距 / 段后距无处可放。
+    static func codeFenceLines(in text: String, spans: EditorSpans) -> [CodeFenceLine] {
         guard !text.isEmpty, !spans.codeBlocks.isEmpty else { return [] }
         let ns = text as NSString
-        var out: [NSRange] = []
+        var out: [CodeFenceLine] = []
         for span in spans.codeBlocks {
             guard span.length > 0, span.location >= 0,
                   span.location + span.length <= ns.length else { continue }
@@ -531,11 +675,54 @@ enum MarkdownStyler {
         return out
     }
 
-    /// 围栏行识别：行首（允许缩进）连缀 ≥3 个反引号或波浪号。
+    /// 行首容器前缀（缩进、`> ` 引用、`- ` / `1. ` 列表标记）之后的位置。
+    ///
+    /// 围栏可以写在容器里（`> ```swift`、`- ```swift`、`  1. ```swift`）。围栏识别只看行首的话，
+    /// `>` / `-` 就把围栏挡住了：整行原文外露、块语言丢失，H10 / H14 的高亮跟着全没（issue #60 R2）。
+    /// 前缀只跳「容器」那一层：列表标记后面必须跟空白，`---` 与 `-甲` 不是列表。
+    static func fenceContentStart(_ line: Substring) -> Substring.Index {
+        func isSpace(_ ch: Character) -> Bool { ch == " " || ch == "\t" }
+        func skipSpaces(_ index: Substring.Index) -> Substring.Index {
+            var index = index
+            while index < line.endIndex, isSpace(line[index]) { index = line.index(after: index) }
+            return index
+        }
+        /// `-` / `*` / `+` 或 `1.` / `1)` 加至少一个空白；返回正文起点。
+        func skipListMarker(_ index: Substring.Index) -> Substring.Index? {
+            guard index < line.endIndex else { return nil }
+            let rest = line[index...]
+            var cursor = index
+            if let first = rest.first, first == "-" || first == "*" || first == "+" {
+                cursor = line.index(after: cursor)
+            } else {
+                let digits = rest.prefix(while: { $0.isASCII && $0.isNumber })
+                guard !digits.isEmpty else { return nil }
+                cursor = line.index(cursor, offsetBy: digits.count)
+                guard cursor < line.endIndex, line[cursor] == "." || line[cursor] == ")" else { return nil }
+                cursor = line.index(after: cursor)
+            }
+            guard cursor < line.endIndex, isSpace(line[cursor]) else { return nil }
+            return skipSpaces(cursor)
+        }
+
+        var index = skipSpaces(line.startIndex)
+        while index < line.endIndex {
+            if line[index] == ">" {
+                while index < line.endIndex, line[index] == ">" { index = line.index(after: index) }
+                if index < line.endIndex, isSpace(line[index]) { index = line.index(after: index) }
+                index = skipSpaces(index)
+                continue
+            }
+            guard let next = skipListMarker(index) else { break }
+            index = next
+        }
+        return index
+    }
+
+    /// 围栏行识别：容器前缀之后（允许缩进）连缀 ≥3 个反引号或波浪号。
     /// 返回围栏字符、长度、以及围栏后面的语言标记。
-    private static func fenceLine(_ line: String) -> (character: Character, count: Int, language: String)? {
-        let indent = line.prefix(while: { $0 == " " || $0 == "\t" })
-        let rest = line.dropFirst(indent.count)
+    private static func fenceLine(_ line: Substring) -> (character: Character, count: Int, language: String)? {
+        let rest = line[fenceContentStart(line)...]
         guard let first = rest.first, first == "`" || first == "~" else { return nil }
         let count = rest.prefix(while: { $0 == first }).count
         guard count >= 3 else { return nil }
@@ -544,11 +731,14 @@ enum MarkdownStyler {
         return (first, count, language)
     }
 
-    /// 一个代码块：内容行区间 + 首尾围栏行区间。
+    /// 一个代码块：内容行区间 + 首尾围栏行（带块首 / 块尾 / 空块角色）。
+    ///
+    /// 首行用 `span.location` 而不是行首：`swift-markdown` 给容器里的代码块报的起点就在围栏字符上
+    /// （`> ```swift` 的 span 从 ` ` 后算起），而后面几行带完整前缀。两种都得能认出围栏（issue #60 R2）。
     private static func block(
         in ns: NSString,
         span: NSRange
-    ) -> (regions: [CodeBlockRegion], fences: [NSRange]) {
+    ) -> (regions: [CodeBlockRegion], fences: [CodeFenceLine]) {
         let end = span.location + span.length
         var lines: [NSRange] = []
         var index = span.location
@@ -570,19 +760,28 @@ enum MarkdownStyler {
             return ns.substring(with: r)
         }
 
+        /// 围栏行的整行区间（不含行尾换行）。
+        func trimmed(_ range: NSRange) -> NSRange {
+            var r = range
+            while r.length > 0 {
+                let last = ns.character(at: r.location + r.length - 1)
+                if last == 0x0A || last == 0x0D { r.length -= 1 } else { break }
+            }
+            return r
+        }
+
         /// 从 `start` 到 `lines[to]` 末尾（去掉尾部换行）的区间。
         func contentRange(from start: Int, to lastLine: NSRange) -> NSRange? {
-            var trailing = 0
-            while trailing < lastLine.length {
-                let last = ns.character(at: lastLine.location + lastLine.length - 1 - trailing)
-                if last == 0x0A || last == 0x0D { trailing += 1 } else { break }
-            }
-            let stop = lastLine.location + lastLine.length - trailing
+            let stop = trimmed(lastLine).location + trimmed(lastLine).length
             guard stop > start else { return nil }
             return NSRange(location: start, length: stop - start)
         }
 
-        guard let open = fenceLine(lineText(first)) else {
+        // 首行从 span 的起点算（可能在容器前缀之后），后面几行用整行。
+        let firstStart = max(span.location, trimmed(first).location)
+        guard let open = fenceLine(lineText(NSRange(
+            location: firstStart, length: trimmed(first).location + trimmed(first).length - firstStart
+        ))[...]) else {
             // 缩进代码块（四个空格）：没有围栏，整段按通用词法上色
             guard let range = contentRange(from: span.location, to: lines[lines.count - 1]) else {
                 return ([], [])
@@ -590,29 +789,35 @@ enum MarkdownStyler {
             return ([CodeBlockRegion(contentRange: range, language: "")], [])
         }
 
-        var last = lines.count
+        var closeIndex: Int?
         for k in 1..<lines.count {
-            if let close = fenceLine(lineText(lines[k])),
-               close.character == open.character, close.count >= open.count {
-                last = k
-                break
-            }
+            guard let close = fenceLine(lineText(lines[k])[...]),
+                  close.character == open.character, close.count >= open.count else { continue }
+            closeIndex = k
+            break
         }
-        guard last > 1 else { return ([], []) }
-        guard let range = contentRange(from: lines[1].location, to: lines[last - 1]) else {
-            return ([], [])
+
+        let openFence = trimmed(first)
+        var regions: [CodeBlockRegion] = []
+        if let closeIndex, closeIndex > 1,
+           let range = contentRange(from: lines[1].location, to: lines[closeIndex - 1]) {
+            regions = [CodeBlockRegion(contentRange: range, language: open.language)]
+        } else if closeIndex == nil, lines.count > 1,
+                  let range = contentRange(from: lines[1].location, to: lines[lines.count - 1]) {
+            regions = [CodeBlockRegion(contentRange: range, language: open.language)]
         }
-        // 首行一定是开围栏；`last < lines.count` 时才找到闭围栏。行尾换行不算进去。
-        let fenceLines = last < lines.count ? [first, lines[last]] : [first]
-        let fences = fenceLines.map { line -> NSRange in
-            var r = line
-            while r.length > 0 {
-                let ch = ns.character(at: r.location + r.length - 1)
-                if ch == 0x0A || ch == 0x0D { r.length -= 1 } else { break }
-            }
-            return r
+
+        let isEmptyBlock = regions.isEmpty
+        var fences = [CodeFenceLine(range: openFence, startsBlock: true, emptyBlock: isEmptyBlock)]
+        if let closeIndex {
+            fences.append(CodeFenceLine(
+                range: trimmed(lines[closeIndex]), endsBlock: true, emptyBlock: isEmptyBlock
+            ))
+        } else if isEmptyBlock {
+            // 只有一条围栏行（文件在块里结束）：它既是块首也是块尾。
+            fences[0].endsBlock = true
         }
-        return ([CodeBlockRegion(contentRange: range, language: open.language)], fences)
+        return (regions, fences)
     }
 
     /// 只取内容行区间。
@@ -638,10 +843,11 @@ enum MarkdownStyler {
     /// 逐行一次扫描，同时维护围栏状态。
     ///
     /// 围栏状态的作用：块内的 `## x` 不变标题、`- [ ]` 不算待办（S17 / S24 / S25）。
-    /// 围栏判定与 `WikiScanner` 一致：行首（允许缩进）连续 ≥3 个反引号或波浪号，
+    /// 围栏判定与 `WikiScanner` 一致：容器前缀（缩进 / `> ` / 列表标记）之后连续 ≥3 个反引号或波浪号，
     /// 关闭要求同字符且长度不小于开启（S27 的四个反引号因此按长度 4 处理，不嵌套）。
+    /// 引用前缀在围栏判定之前算：块内每一行的 `> ` 仍要压宽、竖线仍要连起来（S64，issue #60 R2）。
     /// 一次逐行扫描，五个派生视图都从这一份结果里取（issue #50）。
-    static func scan(_ text: String, maxLevel: Int = 3) -> LineScan {
+    static func scan(_ text: String, maxLevel: Int = maxHeadingLevel) -> LineScan {
         let lines = scanLineMarkers(in: text, maxLevel: maxLevel)
         return LineScan(
             listMarkers: lines.compactMap(\.list),
@@ -689,7 +895,7 @@ enum MarkdownStyler {
         return out
     }
 
-    private static func scanLineMarkers(in text: String, maxLevel: Int = 3) -> [LineMarkers] {
+    private static func scanLineMarkers(in text: String, maxLevel: Int = maxHeadingLevel) -> [LineMarkers] {
         var out: [LineMarkers] = []
         var fence: (ch: Character, count: Int)? = nil
 
@@ -697,11 +903,29 @@ enum MarkdownStyler {
             var markers = LineMarkers()
             markers.lineRange = NSRange(location: offset, length: line.utf16.count)
 
-            // 1. 围栏行
-            let indent = line.prefix(while: { $0 == " " || $0 == "\t" })
+            // 1. 引用前缀：块内每一行的 `> ` 都要压宽（S64），竖线也要连起来；
+            //    围栏写在引用里（`> ```swift`）时这些前缀照样存在，所以先算。
+            let indentChars = line.prefix { $0 == " " || $0 == "\t" }
+            let indentWidth = indentChars.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
+            let afterIndent = line.dropFirst(indentChars.count)
+            if afterIndent.first == ">" {
+                let quotes = afterIndent.prefix { $0 == ">" }.count
+                var length = indentChars.count + quotes
+                let rest = Array(afterIndent.dropFirst(quotes))
+                if rest.first == " " { length += 1 }
+                markers.quote = NSRange(location: offset, length: length)
+                markers.quoteLevel = ListLayout.level(forIndent: indentChars)
+                if !indentChars.isEmpty {
+                    markers.indent = NSRange(location: offset, length: indentChars.count)
+                }
+            }
+
+            // 2. 围栏行（允许容器前缀：`> ```swift`、`- ```swift`、`  1. ```` ``` ````）
+            let contentStart = fenceContentStart(line)
+            let content = line[contentStart...]
             var fenceLine = false
-            if let first = line.dropFirst(indent.count).first, first == "`" || first == "~" {
-                let run = line.dropFirst(indent.count).prefix(while: { $0 == first }).count
+            if let first = content.first, first == "`" || first == "~" {
+                let run = content.prefix(while: { $0 == first }).count
                 if run >= 3 {
                     if let open = fence {
                         if first == open.ch, run >= open.count {
@@ -713,12 +937,14 @@ enum MarkdownStyler {
                         fenceLine = true
                     }
                     if fenceLine {
-                        markers.fence = NSRange(location: offset + indent.count, length: run)
+                        let prefixLength = line[line.startIndex..<contentStart].utf16.count
+                        markers.fence = NSRange(location: offset + prefixLength, length: run)
                     }
                 }
             }
 
-            // 块内（含围栏行本身）：标题与待办都不成立
+            // 块内（含围栏行本身）：标题、列表、待办都不成立（S17 / S24 / S25 / S33）。
+            // 围栏行本身不画项目符号，也不参与前缀吸附：它整行折殁，插入点照常能落进来（S77）。
             if fenceLine || fence != nil {
                 out.append(markers)
                 return
@@ -747,12 +973,10 @@ enum MarkdownStyler {
                 }
             }
 
-            // 3. 行首前缀：待办 > 无序列表 > 有序列表 > 引用
+            // 3. 行首前缀：待办 > 无序列表 > 有序列表（引用已在第 1 步算过）
             let raw = String(line)
             let ns = raw as NSString
             let whole = NSRange(location: 0, length: ns.length)
-            let indentChars = line.prefix { $0 == " " || $0 == "\t" }
-            let indentWidth = indentChars.reduce(0) { $0 + ($1 == "\t" ? 4 : 1) }
 
             if let match = todoRegex.firstMatch(in: raw, range: whole) {
                 let bullet = match.range(at: 2)
@@ -798,20 +1022,6 @@ enum MarkdownStyler {
             // 列表行：行首缩进单独记一条，交给「永不占宽」那一组（issue #41）。
             if markers.list != nil, !indentChars.isEmpty {
                 markers.indent = NSRange(location: offset, length: indentChars.count)
-            }
-
-            // 4. 引用前缀：`>` 后允许一个空格
-            let afterIndent = raw.dropFirst(indentChars.count)
-            if afterIndent.first == ">" {
-                let quotes = afterIndent.prefix { $0 == ">" }.count
-                var length = indentChars.count + quotes
-                let rest = Array(afterIndent.dropFirst(quotes))
-                if rest.first == " " { length += 1 }
-                markers.quote = NSRange(location: offset, length: length)
-                markers.quoteLevel = ListLayout.level(forIndent: indentChars)
-                if !indentChars.isEmpty {
-                    markers.indent = NSRange(location: offset, length: indentChars.count)
-                }
             }
 
             out.append(markers)
@@ -915,18 +1125,18 @@ enum MarkdownStyler {
     // MARK: - 收集器
 
     private struct Collector: MarkupWalker {
-        var headings: [(Int, SourceRange?)] = []
+        var headings: [Heading] = []
         var strongs: [SourceRange?] = []
         var emphases: [SourceRange?] = []
         var inlineCodes: [SourceRange?] = []
         var codeBlocks: [SourceRange?] = []
         var blockQuotes: [SourceRange?] = []
         var listItems: [SourceRange?] = []
-        var links: [SourceRange?] = []
+        var links: [Link] = []
         var images: [SourceRange?] = []
 
         mutating func visitHeading(_ heading: Heading) {
-            headings.append((heading.level, heading.range))
+            headings.append(heading)
             descendInto(heading)
         }
         mutating func visitStrong(_ strong: Strong) {
@@ -952,7 +1162,7 @@ enum MarkdownStyler {
             descendInto(listItem)
         }
         mutating func visitLink(_ link: Link) {
-            links.append(link.range)
+            links.append(link)
             descendInto(link)
         }
         /// 图片也得收：不收的话 `![alt](路径)` 的 `![` 与 `](路径)` 不在 spans 里，

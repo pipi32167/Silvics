@@ -15,25 +15,78 @@ enum Theme {
         appearance = settings.clamped
     }
 
+    /// 按另一份外观排一段（面板派生的排版：AI 气泡，见 `ChatBubbleLayout`）。
+    ///
+    /// 不走 `apply`：`apply` 会把值夹进**正文外观**的允许区间（正文 13–19 pt、行距 3–9），
+    /// 面板字号 11 pt 会被抬到 13，与「气泡按面板字号排」直接冲突。
+    /// 只接管同步执行的这一段，退出时原样还回去：属性在这一段里就烧进 `NSTextStorage` 了。
+    static func withAppearance<T>(_ settings: AppearanceSettings, _ body: () -> T) -> T {
+        let saved = appearance
+        appearance = settings
+        defer { appearance = saved }
+        return body()
+    }
+
     // MARK: - 字体
 
     static var bodySize: CGFloat { CGFloat(appearance.bodySize) }
     static var bodyFont: NSFont { font(ofSize: bodySize, weight: .regular) }
     static var codeFont: NSFont { monoFont(size: CGFloat(appearance.codeSize)) }
 
-    /// 正文字体族。`mono` 用于代码，正文与标题只取 system / serif。
-    static func font(ofSize size: CGFloat, weight: NSFont.Weight) -> NSFont {
+    static func font(
+        ofSize size: CGFloat,
+        weight: NSFont.Weight,
+        family: AppearanceSettings.FontFamily = appearance.fontFamily
+    ) -> NSFont {
+        if let installed = installedFont(for: family, size: size, weight: weight) { return installed }
         let base = NSFont.systemFont(ofSize: size, weight: weight)
-        switch appearance.fontFamily {
+        switch family {
         case .system:
             return base
         case .mono:
             return NSFont.monospacedSystemFont(ofSize: size, weight: weight)
-        case .serif:
+        case .serif, .wenKai, .kongshanKai:
             guard let descriptor = base.fontDescriptor.withDesign(.serif),
                   let serif = NSFont(descriptor: descriptor, size: size) else { return base }
             return serif
         }
+    }
+
+    /// 脚本 `--check` 报回来的已装字体名。空字典 = 还没有检查结果（按未安装处理，回退衬线）。
+    ///
+    /// 字体识别只有一份实现（`scripts/install-fonts.sh` 解析 name 表）；这里不维护字体名清单，
+    /// 换字体版本、换字重、简繁族名变化都不用改 Swift。
+    private(set) static var installedFontNames: [AppearanceSettings.FontFamily: InstalledFontNames] = [:]
+
+    /// 由 App 层在每次 `--check` 之后灌入。
+    static func setInstalledFonts(_ fonts: [AppearanceSettings.FontFamily: InstalledFontNames]) {
+        installedFontNames = fonts
+    }
+
+    static func installedFontNames(for family: AppearanceSettings.FontFamily) -> InstalledFontNames? {
+        installedFontNames[family]
+    }
+
+    static func installedFont(for family: AppearanceSettings.FontFamily, size: CGFloat, weight: NSFont.Weight = .regular) -> NSFont? {
+        guard let names = installedFontNames[family] else { return nil }
+        var base: NSFont?
+        if let postscript = names.postscript, !postscript.isEmpty {
+            base = NSFont(name: postscript, size: size)
+        }
+        if base == nil, !names.family.isEmpty {
+            base = NSFontManager.shared.font(withFamily: names.family, traits: [], weight: 5, size: size)
+        }
+        guard let font = base else { return nil }
+        if weight > .regular {
+            return NSFontManager.shared.convert(font, toHaveTrait: .boldFontMask)
+        }
+        return font
+    }
+
+    /// 装完字体后调用：清掉按字体名缓存的排版数值，下一次排版重新量。
+    /// 字体本身由 `ProcessFontRegistrar` 注册进当前进程（见 `FontInstallation.swift`）。
+    static func invalidateFontCache() {
+        markerKernCache.removeAll(keepingCapacity: true)
     }
 
     static func monoFont(size: CGFloat) -> NSFont {
@@ -91,6 +144,11 @@ enum Theme {
             : NSColor(white: 0, alpha: 0.045)
     }
 
+    /// 行内代码底色的内边距（四边同值）。
+    ///
+    /// 底色自绘：软换行处两个矩形靠上下各 2 pt 接成一条，左右也不再紧贴字形（issue #60 D18）。
+    static let inlineCodePadding: CGFloat = 2
+
     static let quoteBar = NSColor(name: "quoteBar") { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(white: 1, alpha: 0.18)
@@ -132,15 +190,28 @@ enum Theme {
             : NSColor(white: 0, alpha: 0.22)
     }
 
+    /// 表头与第一条数据行之间要留的空气（不含折殁分隔行自己的 1 pt）。
+    ///
+    /// 分隔行折殁成 1 pt 之后，表头与数据行之间只剩 2 pt，与表内行距（1 pt）分不开，
+    /// 两条网格线也相距 1 pt（issue #60 R4 / D09）。空气分给相邻两行各一半，
+    /// 网格线画在分隔行中间，上下才一样宽。
+    static let tableHeaderGap: CGFloat = 6
+
     /// 表格行的段落样式。
     ///
     /// `lineBreakMode = .byClipping`：表格行一旦软换行，后面半行会掉到下一视觉行，
     /// pipe 就永远对不齐。宁可横向裁掉，也不让列错位。
-    static func tableParagraph(first: Bool, last: Bool) -> NSParagraphStyle {
+    /// `spacingBefore` / `spacingAfter` 是表头分界分给相邻行的空气（见 `tableHeaderGap`）。
+    static func tableParagraph(
+        first: Bool,
+        last: Bool,
+        spacingBefore: CGFloat = 0,
+        spacingAfter: CGFloat = 0
+    ) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 1
-        p.paragraphSpacingBefore = first ? 8 : 0
-        p.paragraphSpacing = last ? 8 : 0
+        p.paragraphSpacingBefore = (first ? 8 : 0) + spacingBefore
+        p.paragraphSpacing = (last ? 8 : 0) + spacingAfter
         p.lineBreakMode = .byClipping
         return p
     }
@@ -201,7 +272,7 @@ enum Theme {
     static func bodyParagraph() -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = CGFloat(appearance.lineSpacing)
-        p.paragraphSpacing = 9
+        p.paragraphSpacing = CGFloat(appearance.paragraphSpacing)
         p.lineBreakMode = .byWordWrapping
         return p
     }
@@ -214,13 +285,55 @@ enum Theme {
         return p
     }
 
-    static func codeParagraph() -> NSParagraphStyle {
+    // MARK: - 代码块的竖向间距
+
+    /// 代码块首行上方留的间距。
+    ///
+    /// 相邻段落自己的间距还会加上去，所以「看起来的间距」= 邻居的间距 + 这个值 − 底色膨胀：
+    /// 正文 → 块 = 9 + 5 − 4 = 10 pt、标题 → 块 = 6 + 5 − 4 = 7 pt、块 → 块 = 7 + 5 − 8 = 4 pt。
+    static let codeBlockSpacingBefore: CGFloat = 5
+
+    /// 代码块末行下方留的间距。
+    ///
+    /// 比上方多 2 pt，因为段落两侧的贡献不对称：上方有相邻段落的段后距 9，下方只有下一段
+    /// 行距带来的 7（正文 `lineSpacing`），差 2 在这里补回来 —— 块上下看起来一样宽：
+    /// 块 → 正文 = 7 + 7 − 4 = 10 pt、块 → 标题 = 7 + 16 + 2 − 4（标题自己的段前距说了算）。
+    static let codeBlockSpacingAfter: CGFloat = 7
+
+    /// 代码块底色在块上下各膨胀的上限。实际膨胀还会被「到相邻行的距离」夹住（`EditorTextView`）。
+    static let codeBlockBackgroundInset: CGFloat = 4
+
+    /// 相邻两块底色之间至少留出的空隙。
+    static let codeBlockMinimumClearance: CGFloat = 2
+
+    /// 折殁后的围栏行高（S65：整行压成一条线）。
+    static let collapsedFenceHeight: CGFloat = 1
+
+    /// 一行代码的高度（空代码块靠它撑起底色）。
+    static var codeLineHeight: CGFloat {
+        ceil(codeFont.ascender - codeFont.descender + codeFont.leading)
+    }
+
+    /// 空代码块（```` ``` ```` 紧跟 ```` ``` ````）两条围栏之间的间距。
+    ///
+    /// 两条围栏各 1 pt、上下各膨胀 4 pt，再加这个间距，整块底色才有一行代码那么高；
+    /// 不补的话空块在屏幕上只是一条 10 pt 的细杠（issue #60 D04）。
+    static var emptyCodeBlockInnerGap: CGFloat {
+        max(0, codeLineHeight - 2 * collapsedFenceHeight - 2 * codeBlockBackgroundInset)
+    }
+
+    /// 代码块的段落样式。
+    ///
+    /// 列表项里的代码块要跟列表正文同左缘（`listLevel` 非 nil 时用 `ListLayout.offset`，
+    /// 不再用 10 pt 缩进），否则比列表正文右移 26 pt（issue #60 D08）。
+    static func codeParagraph(listLevel: Int? = nil) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
         p.lineSpacing = 2
-        p.paragraphSpacingBefore = 6
-        p.paragraphSpacing = 10
-        p.firstLineHeadIndent = 10
-        p.headIndent = 10
+        p.paragraphSpacingBefore = codeBlockSpacingBefore
+        p.paragraphSpacing = codeBlockSpacingAfter
+        let indent = listLevel.map { ListLayout.offset(level: $0) } ?? 10
+        p.firstLineHeadIndent = indent
+        p.headIndent = indent
         return p
     }
 
@@ -392,25 +505,49 @@ enum Theme {
     /// 整行字号压到 0.1 + 负 kern → 宽 ≈ 0，再把行高压到 1 pt。
     /// 光标落在这一行时改回原文（否则那一行没法直接改）。
     /// 这类行**要**矮，与行首标记不是一回事（标记用正文字号，靠负 kern 压宽）。
-    static func collapsedLineAttributes(for line: String) -> [NSAttributedString.Key: Any] {
+    static func collapsedLineAttributes(
+        for line: String,
+        spacingBefore: CGFloat = 0,
+        spacingAfter: CGFloat = 0
+    ) -> [NSAttributedString.Key: Any] {
         [
             .font: hiddenMarkerFont,
             .kern: compressedMarkerKern(for: line, font: hiddenMarkerFont),
             .foregroundColor: syntaxMarkHidden,
-            .paragraphStyle: collapsedParagraph(),
+            .paragraphStyle: collapsedParagraph(spacingBefore: spacingBefore, spacingAfter: spacingAfter),
         ]
     }
 
-    /// 折叠行的段落样式：行高与段间距都压到最小。
-    static func collapsedParagraph() -> NSParagraphStyle {
+    /// 折叠行的段落样式：行高压到最小，段间距默认归零。
+    ///
+    /// `spacingBefore` / `spacingAfter` 给围栏行留出代码块外侧的间距（issue #60 R1）：
+    /// 折殁只是把这一行压矮，不该把块的段前距 / 段后距一起吞掉。
+    static func collapsedParagraph(
+        spacingBefore: CGFloat = 0,
+        spacingAfter: CGFloat = 0
+    ) -> NSParagraphStyle {
         let p = NSMutableParagraphStyle()
-        p.minimumLineHeight = 1
-        p.maximumLineHeight = 1
+        p.minimumLineHeight = collapsedFenceHeight
+        p.maximumLineHeight = collapsedFenceHeight
+        p.lineSpacing = 0
+        p.paragraphSpacing = spacingAfter
+        p.paragraphSpacingBefore = spacingBefore
+        p.firstLineHeadIndent = 0
+        p.headIndent = 0
+        return p
+    }
+
+    /// 紧凑排版（AI 气泡）里的空行：不给整行高度，只当一个段间距。
+    ///
+    /// 气泡的正文是模型输出，段与段之间用空行隔开；按正文行高算，一条空行就是 20–30 pt，
+    /// 屏幕上一片空白（issue #60）。这里把空行压成 1 pt，相邻段落的段间距仍然保留。
+    static func compactBlankLineParagraph() -> NSParagraphStyle {
+        let p = NSMutableParagraphStyle()
+        p.minimumLineHeight = collapsedFenceHeight
+        p.maximumLineHeight = collapsedFenceHeight
         p.lineSpacing = 0
         p.paragraphSpacing = 0
         p.paragraphSpacingBefore = 0
-        p.firstLineHeadIndent = 0
-        p.headIndent = 0
         return p
     }
 

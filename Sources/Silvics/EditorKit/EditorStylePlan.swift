@@ -15,7 +15,7 @@ enum EditorStylePlan {
         var spans: EditorSpans
         var scan: LineScan
         var tables: [TableBlock]
-        var fenceLines: [NSRange]
+        var fenceLines: [CodeFenceLine]
         /// 这次是命中缓存（true）还是重新算的（false）。取证与性能报告用。
         var fromCache: Bool = false
     }
@@ -55,7 +55,7 @@ enum EditorStylePlan {
             spans: spans,
             scan: scan,
             tables: MarkdownStyler.tableBlocks(in: text),
-            fenceLines: MarkdownStyler.codeFenceLineRanges(in: text, spans: spans)
+            fenceLines: MarkdownStyler.codeFenceLines(in: text, spans: spans)
         )
     }
 }

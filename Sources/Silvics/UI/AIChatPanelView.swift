@@ -10,12 +10,16 @@ private struct MarkdownMessageText: View {
     let text: String
 
     var body: some View {
-        NoteEditorView(
-            initialText: text,
-            text: text,
+        // 首尾空行只在渲染这一侧去掉：消息正文与会话文件不动（issue #60）。
+        let display = ChatBubbleLayout.displayText(text)
+        return NoteEditorView(
+            initialText: display,
+            text: display,
             resolvedKeys: app.resolvedKeys,
             mentions: [],
-            appearance: app.appearance,
+            // 气泡按面板字号排，不跟正文 16.5 pt：见 `ChatBubbleLayout`（issue #60）。
+            appearance: ChatBubbleLayout.appearance(from: app.appearance),
+            fontRevision: app.fontRevision,
             editable: false,
             rendersWikiLinks: true,
             // 会话气泡不画内联图片：宽度只有一栏面板那么窄，而正文是模型输出，不解码图片。
@@ -43,6 +47,7 @@ struct AIChatPanelView: View {
 
     @State private var evidenceURL = ""
     @State private var isShowingEvidenceField = false
+    @FocusState private var isComposerFocused: Bool
 
     var body: some View {
         VStack(spacing: 0) {
@@ -53,6 +58,16 @@ struct AIChatPanelView: View {
             Divider()
             composer.fixedSize(horizontal: false, vertical: true)
         }
+    }
+
+    /// 在当前输入框处理快捷键，让普通 Return 与输入法组字继续走系统文本输入。
+    static func handleSendShortcut(_ event: NSEvent, composerFocused: Bool, send: () -> Void) -> NSEvent? {
+        guard composerFocused, event.keyCode == 36 || event.keyCode == 76,
+              event.modifierFlags.intersection([.command, .option, .shift, .control]) == .command,
+              let input = event.window?.firstResponder as? NSTextInputClient,
+              !input.hasMarkedText() else { return event }
+        if !event.isARepeat { send() }
+        return nil
     }
 
     // MARK: - 标题
@@ -176,7 +191,7 @@ struct AIChatPanelView: View {
                 evidenceRow(evidence)
             }
         }
-        .padding(9)
+        .padding(ChatBubbleLayout.padding)
         .background(
             RoundedRectangle(cornerRadius: 8, style: .continuous)
                 .fill(message.isUser ? Tokens.rail : Tokens.selectedFill)
@@ -273,6 +288,8 @@ struct AIChatPanelView: View {
             promptMenu
 
             TextEditor(text: $app.aiInput)
+                .focused($isComposerFocused)
+                .background(AIComposerKeyMonitor(isFocused: isComposerFocused, send: app.sendAIQuestion))
                 .font(PanelFont.text())
                 .scrollContentBackground(.hidden)
                 .frame(height: 64)
@@ -310,8 +327,8 @@ struct AIChatPanelView: View {
                 } else {
                     Button("发送") { app.sendAIQuestion() }
                         .font(PanelFont.label())
-                        .keyboardShortcut(.return, modifiers: [])
-                        .disabled(!app.aiCanSend || app.aiInput.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .help("发送 ⌘↩")
+                        .disabled(!app.aiCanSend)
                         .accessibilityIdentifier("ai-send")
                 }
             }
@@ -461,5 +478,39 @@ struct AIChatPanelView: View {
         evidenceURL = ""
         isShowingEvidenceField = false
         Task { await app.addAIEvidence(url: raw) }
+    }
+}
+
+private struct AIComposerKeyMonitor: NSViewRepresentable {
+    let isFocused: Bool
+    let send: () -> Void
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.handle = { event in
+            AIChatPanelView.handleSendShortcut(event, composerFocused: isFocused, send: send)
+        }
+    }
+
+    final class MonitorView: NSView {
+        private var monitor: Any?
+        var handle: ((NSEvent) -> NSEvent?)?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            // 先于 NSTextView 处理快捷键，并只处理这个编辑框所属窗口的事件。
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window, event.window === window, let handle else { return event }
+                return handle(event)
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
     }
 }

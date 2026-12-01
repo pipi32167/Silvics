@@ -1,5 +1,40 @@
+import AppKit
 import XCTest
 @testable import Silvics
+
+final class AIComposerShortcutTests: XCTestCase {
+    @MainActor
+    func testCommandReturnRequiresComposerFocusAndPassesThroughWhileComposing() throws {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 300, height: 200),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        let composer = NSTextView(frame: NSRect(x: 0, y: 0, width: 300, height: 200))
+        window.contentView = composer
+        XCTAssertTrue(window.makeFirstResponder(composer))
+
+        var sends = 0
+        func press(_ modifiers: NSEvent.ModifierFlags, focused: Bool = true, repeatKey: Bool = false) throws -> NSEvent? {
+            let event = try XCTUnwrap(NSEvent.keyEvent(
+                with: .keyDown, location: .zero, modifierFlags: modifiers, timestamp: 0,
+                windowNumber: window.windowNumber, context: nil, characters: "\r",
+                charactersIgnoringModifiers: "\r", isARepeat: repeatKey, keyCode: 36
+            ))
+            return AIChatPanelView.handleSendShortcut(event, composerFocused: focused) { sends += 1 }
+        }
+
+        XCTAssertNotNil(try press([]))
+        XCTAssertNotNil(try press(.command, focused: false))
+        composer.setMarkedText("ni", selectedRange: NSRange(location: 2, length: 0),
+                               replacementRange: NSRange(location: NSNotFound, length: 0))
+        XCTAssertTrue(composer.hasMarkedText())
+        XCTAssertNotNil(try press(.command))
+        XCTAssertEqual(sends, 0)
+
+        composer.unmarkText()
+        XCTAssertNil(try press(.command))
+        XCTAssertNil(try press(.command, repeatKey: true))
+        XCTAssertEqual(sends, 1)
+    }
+}
 
 // MARK: - 设置
 

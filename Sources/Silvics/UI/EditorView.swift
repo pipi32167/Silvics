@@ -53,10 +53,7 @@ final class TodoCheckbox: NSButton {
     }
 }
 
-/// 编辑用的 NSTextView。
-///
-/// 只加两件事：⌘ 点击打开引用、Esc 关闭补全。
-/// 其余行为全部交给 AppKit，这是选原生技术栈的收益。
+/// 编辑用的 NSTextView，处理 Markdown 链接、编辑快捷键与渲染装饰。
 final class EditorTextView: NSTextView {
 
     /// 点击的引用目标标题。由 Coordinator 提供解析。
@@ -69,6 +66,13 @@ final class EditorTextView: NSTextView {
             }
         }
     }
+    var externalLinks: [ExternalMarkdownLink] = [] {
+        didSet {
+            if oldValue != externalLinks { window?.invalidateCursorRects(for: self) }
+        }
+    }
+    var onOpenExternalLink: (URL) -> Void = { NSWorkspace.shared.open($0) }
+
     /// 当前笔记的未链接提及区间。`⌘⇧K` 按光标命中判定。
     var mentionRanges: [NSRange] = []
     /// Esc 时先通知补全面板。
@@ -141,6 +145,16 @@ final class EditorTextView: NSTextView {
     var codeBlockRanges: [NSRange] = [] {
         didSet {
             if oldValue != codeBlockRanges { needsDisplay = true }
+        }
+    }
+
+    /// 渲染态要自己画底色的行内代码区间（含两侧反引号）。
+    ///
+    /// 颜色不写 `.backgroundColor`：属性只能按字形游程上色，软换行处会断开、也没有内边距。
+    /// 底色由 `drawInlineCodeBackgrounds` 按视觉行自绘（issue #60 D18）。
+    var inlineCodeRanges: [NSRange] = [] {
+        didSet {
+            if oldValue != inlineCodeRanges { needsDisplay = true }
         }
     }
 
@@ -467,7 +481,7 @@ final class EditorTextView: NSTextView {
         }
         guard window != nil else { return }
         modifierMonitor = NSEvent.addLocalMonitorForEvents(matching: .flagsChanged) { [weak self] event in
-            self?.refreshCursorForModifiers()
+            self?.refreshCursorForModifiers(event.modifierFlags)
             return event
         }
     }
@@ -702,9 +716,76 @@ final class EditorTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         drawCodeBlockBackgrounds()
+        drawInlineCodeBackgrounds()
         drawTableGrid()
         drawInlineImages()
         drawListDecorations()
+    }
+
+    /// 行内代码的底色。
+    ///
+    /// 为什么不写 `.backgroundColor`：与代码块同理（见 `drawCodeBlockBackgrounds`），
+    /// 属性只能按字形游程上色 —— 软换行时行尾 / 行首各画一条，中间断开，
+    /// 而且紧贴字形没有内边距，中文看起来像被括进框里（issue #60 D18）。
+    /// 这里按 `inlineCodeRanges` 自绘：一段文字每个视觉行一个矩形，左右上下各加 `inlineCodePadding`，
+    /// 软换行处两个矩形会相接，看起来仍是一整块。
+    private func drawInlineCodeBackgrounds() {
+        guard !showsSource, !inlineCodeRanges.isEmpty else { return }
+        let boxes = inlineCodeBackgroundBoxes()
+        guard !boxes.isEmpty else { return }
+        Theme.codeBackground.setFill()
+        for box in boxes {
+            NSBezierPath(roundedRect: box, xRadius: 3, yRadius: 3).fill()
+        }
+    }
+
+    /// 行内代码的底色矩形（文本容器坐标，已含 `textContainerOrigin`）。
+    ///
+    /// 一个区间按**视觉行**拆成多条：`enumerateTextSegments` 一次给一行。
+    /// 上下各膨胀 `inlineCodePadding`，相邻两行才能接上（容器里的行距是 3 pt）。
+    func inlineCodeBackgroundBoxes() -> [NSRect] {
+        guard !inlineCodeRanges.isEmpty,
+              let manager = textLayoutManager,
+              let storage = textStorage, storage.length > 0 else { return [] }
+        let origin = textContainerOrigin
+        let visible = visibleRect.insetBy(dx: 0, dy: -40)
+        let document = manager.documentRange
+        let padding = Theme.inlineCodePadding
+        var boxes: [NSRect] = []
+        for range in inlineCodeRanges {
+            guard range.length > 0, range.location + range.length <= storage.length,
+                  let start = manager.location(document.location, offsetBy: range.location),
+                  let end = manager.location(start, offsetBy: range.length),
+                  let textRange = NSTextRange(location: start, end: end) else { continue }
+            manager.ensureLayout(for: textRange)
+            // 一个区间按**视觉行**拆：`enumerateTextSegments` 一次给一行。
+            var lines: [(top: CGFloat, bottom: CGFloat, left: CGFloat, right: CGFloat)] = []
+            manager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+                lines.append((frame.minY, frame.maxY, frame.minX, frame.maxX))
+                return true
+            }
+            lines.sort { $0.top < $1.top }
+            for (index, line) in lines.enumerated() {
+                // 纵向：单行上下各 `padding`；软换行时相邻两条在行间中线相接，
+                // 既不断开，也不会把底色盖到邻行上（行距会随外观变，不能写死膨胀量）。
+                var top = line.top - padding
+                var bottom = line.bottom + padding
+                if index > 0 {
+                    top = (lines[index - 1].bottom + line.top) / 2
+                }
+                if index + 1 < lines.count {
+                    bottom = (line.bottom + lines[index + 1].top) / 2
+                }
+                let box = NSRect(
+                    x: origin.x + line.left - padding,
+                    y: origin.y + top,
+                    width: (line.right - line.left) + 2 * padding,
+                    height: bottom - top
+                )
+                if box.intersects(visible) { boxes.append(box) }
+            }
+        }
+        return boxes
     }
 
     /// 独占一段的本地图片：等比缩放画进该段的矩形，圆角裁一下。
@@ -751,23 +832,42 @@ final class EditorTextView: NSTextView {
     }
 
     private func drawCodeBlockBackgrounds() {
+        debugCodeBlockLayoutCount = 0
+        let boxes = codeBlockBackgroundBoxes(within: laidOutCharacterRange)
+        guard !boxes.isEmpty else { return }
+        Theme.codeBackground.setFill()
+        for box in boxes {
+            NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6).fill()
+        }
+    }
+
+    /// 每个代码块的底色矩形（文本容器坐标，已含 `textContainerOrigin`）。
+    ///
+    /// 上下各想要 `Theme.codeBlockBackgroundInset` 的呼吸，但**不能吃掉相邻行的位置**：
+    /// 块本身的段间距归 `applyFenceLines` 管，这里只把膨胀夹到实际可用的间隙里，
+    /// 相邻两块才会留出 `codeBlockMinimumClearance` 的空隙、不再叠在一起（issue #60 D01–D03）。
+    func codeBlockBackgroundBoxes(within laidOut: NSRange? = nil) -> [NSRect] {
         guard !codeBlockRanges.isEmpty,
               let manager = textLayoutManager,
               let container = textContainer,
-              let storage = textStorage, storage.length > 0 else { return }
+              let storage = textStorage, storage.length > 0 else { return [] }
 
         let origin = textContainerOrigin
         let left = origin.x
         let width = container.size.width
-        guard width > 0 else { return }
+        guard width > 0 else { return [] }
 
         let document = manager.documentRange
-        var paths: [NSBezierPath] = []
+        var boxes: [NSRect] = []
         for range in codeBlockRanges {
+            // 只给已排版的（视口内的）块排版：整篇每块都 `ensureLayout` 一遍，
+            // 每次重绘都是白花的时间，而且看不到的块完全不必算（issue #60 D19）。
             guard range.length > 0,
+                  laidOut.map({ NSIntersectionRange($0, range).length > 0 }) ?? true,
                   let start = manager.location(document.location, offsetBy: range.location),
                   let end = manager.location(start, offsetBy: range.length),
                   let textRange = NSTextRange(location: start, end: end) else { continue }
+            debugCodeBlockLayoutCount += 1
             manager.ensureLayout(for: textRange)
 
             var top = CGFloat.greatestFiniteMagnitude
@@ -779,24 +879,78 @@ final class EditorTextView: NSTextView {
             }
             guard bottom > top else { continue }
 
-            // 上下各留 4pt 呼吸，左右铺满整列。上下边距不加到相邻块之间，直接贴块边界算。
-            let box = NSRect(
-                x: left,
-                y: top + origin.y - 4,
-                width: width,
-                height: (bottom - top) + 8
+            let above = backgroundInset(
+                Theme.codeBlockBackgroundInset,
+                available: gapAbove(blockTop: top, start: range.location)
             )
-            paths.append(NSBezierPath(roundedRect: box, xRadius: 6, yRadius: 6))
+            let below = backgroundInset(
+                Theme.codeBlockBackgroundInset,
+                available: gapBelow(blockBottom: bottom, end: range.location + range.length)
+            )
+            boxes.append(NSRect(
+                x: left,
+                y: top + origin.y - above,
+                width: width,
+                height: (bottom - top) + above + below
+            ))
         }
-        guard !paths.isEmpty else { return }
-        Theme.codeBackground.setFill()
-        for path in paths { path.fill() }
+        return boxes
     }
+
+    /// 底色膨胀量：想要 `desired`，但只允许占相邻间隙的一半（另一半归对面那一块）。
+    ///
+    /// 留出 `Theme.codeBlockMinimumClearance`：两块各自去抢同一个间隙时，中间不会粘在一起。
+    private func backgroundInset(_ desired: CGFloat, available: CGFloat?) -> CGFloat {
+        guard let available else { return desired }
+        return min(desired, max(0, (available - Theme.codeBlockMinimumClearance) / 2))
+    }
+
+    /// 这段文字上方最近的另一行的下缘到 `blockTop` 的距离（含中间的段间距）。没有上一行时 nil。
+    private func gapAbove(blockTop: CGFloat, start: Int) -> CGFloat? {
+        guard start > 0 else { return nil }
+        let ns = string as NSString
+        guard ns.length > 0 else { return nil }
+        let previous = ns.paragraphRange(for: NSRange(location: min(start - 1, ns.length - 1), length: 0))
+        guard let extent = verticalExtent(of: previous), extent.bottom <= blockTop + 0.5 else { return nil }
+        return blockTop - extent.bottom
+    }
+
+    /// 这段文字下方最近的另一行的上缘到 `blockBottom` 的距离。没有下一行时 nil。
+    private func gapBelow(blockBottom: CGFloat, end: Int) -> CGFloat? {
+        let ns = string as NSString
+        var next = end
+        while next < ns.length {
+            let ch = ns.character(at: next)
+            if ch == 0x0A || ch == 0x0D { next += 1 } else { break }
+        }
+        guard next < ns.length else { return nil }
+        let paragraph = ns.paragraphRange(for: NSRange(location: next, length: 0))
+        guard let extent = verticalExtent(of: paragraph), extent.top >= blockBottom - 0.5 else { return nil }
+        return extent.top - blockBottom
+    }
+
+    /// 已排版的文字范围（TextKit 2 的视口）。`nil` = 拿不到，那就只好全算。
+    ///
+    /// 重绘只需要给看得见（以及视口边缘）的块算几何：视口外的块现在没有
+    /// text layout fragment，`ensureLayout` 会把整篇重新排一遍（issue #60 D19）。
+    private var laidOutCharacterRange: NSRange? {
+        guard let manager = textLayoutManager,
+              let viewport = manager.textViewportLayoutController.viewportRange else { return nil }
+        let document = manager.documentRange
+        let start = manager.offset(from: document.location, to: viewport.location)
+        let end = manager.offset(from: document.location, to: viewport.endLocation)
+        guard end >= start else { return nil }
+        return NSRange(location: start, length: end - start)
+    }
+
+    /// 一次重绘里真正跑了 `ensureLayout` 的代码块数。取证用（D19 的前后对比）。
+    private(set) var debugCodeBlockLayoutCount = 0
 
     /// 表格网格线。
     ///
     /// 只画线，不改正文：pipe 字符仍在（横向对齐靠它算 kern），渲染态被染成透明，
     /// 线条由这里补上。竖线位置取第一行（表头）的 pipe 位置，各行的 pipe 已被 kern 对齐到同一列。
+    /// 横线位置由 `TableLayout.horizontalRuleYs` 算：折殁的分隔行只贡献一条线（issue #60 R4）。
     private func drawTableGrid() {
         guard !showsSource, !tableBlocks.isEmpty,
               let manager = textLayoutManager,
@@ -809,22 +963,28 @@ final class EditorTextView: NSTextView {
             var rowTops: [CGFloat] = []
             var rowBottoms: [CGFloat] = []
             for row in block.rows {
-                guard let extent = verticalExtent(of: row.contentRange) else { continue }
+                guard let extent = verticalExtent(of: row.contentRange) else { break }
                 rowTops.append(origin.y + extent.top)
                 rowBottoms.append(origin.y + extent.bottom)
             }
-            guard let top = rowTops.min(), let bottom = rowBottoms.max() else { continue }
+            guard rowTops.count == block.rows.count else { continue }
 
             // 竖线：取第一行的 pipe。
             guard let firstRow = block.rows.first, !firstRow.pipes.isEmpty else { continue }
             let xs = firstRow.pipes.compactMap { xPosition(ofCharacterAt: $0.location) }
             guard let left = xs.first, let right = xs.last, right > left else { continue }
             for x in xs {
-                segments.append((x, top, x, bottom))
+                segments.append((x, rowTops.min() ?? rowTops[0], x, rowBottoms.max() ?? rowBottoms[0]))
             }
-            // 行线：块顶 + 每行底（含表头底，正好当表头分隔线）。
-            segments.append((left, top, right, top))
-            for y in rowBottoms {
+            // 横线：块顶 + 每条逻辑行的底线。
+            let ys = TableLayout.horizontalRuleYs(
+                rowCount: block.rows.count, tops: rowTops, bottoms: rowBottoms
+            ) { index in
+                TableLayout.isCollapsedDelimiter(
+                    block.rows[index], caretParagraph: caretParagraph, expanded: showsSource
+                )
+            }
+            for y in ys {
                 segments.append((left, y, right, y))
             }
         }
@@ -862,16 +1022,21 @@ final class EditorTextView: NSTextView {
     override func mouseDown(with event: NSEvent) {
         // 可编辑视图要按住 ⌘ 才跳转：普通点击得先给拖选与插入点让路。
         // 只读视图（AI 会话气泡）没有插入点要保，引用按普通点击就是链接。
-        if (event.modifierFlags.contains(.command) || !isEditable),
-           let target = wikiTarget(at: event) {
+        let point = convert(event.locationInWindow, from: nil)
+        let commandHeld = event.modifierFlags.contains(.command)
+        if (commandHeld || !isEditable), let target = wikiTarget(at: point) {
             onOpenWikiLink?(target)
+            return
+        }
+        if commandHeld, let url = externalURL(at: point) {
+            onOpenExternalLink(url)
             return
         }
         // 点图片：把插入点放到该段开头。
         //
         // 那一段的字符全被压到 ≈ 0 宽（标记与 alt），照着点根本点不到它们，
         // 不给这一步的话点图片只会落到上面或下面那一行。
-        if isEditable, let paragraph = imageParagraph(at: convert(event.locationInWindow, from: nil)) {
+        if isEditable, let paragraph = imageParagraph(at: point) {
             window?.makeFirstResponder(self)
             setSelectedRange(NSRange(location: paragraph.paragraphRange.location, length: 0))
             return
@@ -899,9 +1064,12 @@ final class EditorTextView: NSTextView {
     /// 按住 ⌘ 时，落在引用上的指针变成手型，提示「可跳转」。
     override func resetCursorRects() {
         super.resetCursorRects()
-        guard currentCursorState().registersHandRects else { return }
-        for rect in wikiLinkCursorRects() {
-            addCursorRect(rect, cursor: .pointingHand)
+        let commandHeld = (debugModifierOverride ?? NSEvent.modifierFlags).contains(.command)
+        if commandHeld || !isEditable {
+            for rect in wikiLinkCursorRects() { addCursorRect(rect, cursor: .pointingHand) }
+        }
+        if commandHeld {
+            for rect in linkCursorRects(for: externalLinks.map(\.range)) { addCursorRect(rect, cursor: .pointingHand) }
         }
     }
 
@@ -911,15 +1079,15 @@ final class EditorTextView: NSTextView {
         #if DEBUG
         debugFlagsChangedCount += 1
         #endif
-        refreshCursorForModifiers()
+        refreshCursorForModifiers(event.modifierFlags)
     }
 
     /// ⌘ 只是按下 / 松开、鼠标不动时，AppKit 不会重算光标矩形，这里手动推一次。
     ///
     /// 每次都按当前状态算，不看历史，因此视图重建、刚进窗口、焦点在别处都不会漏。
-    func refreshCursorForModifiers() {
+    func refreshCursorForModifiers(_ modifierFlags: NSEvent.ModifierFlags? = nil) {
         guard let window else { return }
-        let state = currentCursorState()
+        let state = currentCursorState(modifierFlags: modifierFlags)
         if ProcessInfo.processInfo.environment["SILVICS_CURSOR_TRACE"] != nil {
             DebugLog.write("[cursor-refresh] cmd=\(state.commandHeld) over=\(state.overLink)"
                 + " 指针=\(state.cursor === NSCursor.pointingHand ? "hand" : (state.cursor === NSCursor.iBeam ? "ibeam" : "nil"))"
@@ -933,15 +1101,16 @@ final class EditorTextView: NSTextView {
     ///
     /// 两个输入都能被测试与取证钩子替换（`debugModifierOverride` / `debugPointerOverride`），
     /// 这样不必真的按住键盘也能验证判定。
-    func currentCursorState() -> WikiCursorState {
-        let flags = debugModifierOverride ?? NSEvent.modifierFlags
+    func currentCursorState(modifierFlags: NSEvent.ModifierFlags? = nil) -> WikiCursorState {
+        let flags = debugModifierOverride ?? modifierFlags ?? NSEvent.modifierFlags
         let point = debugPointerOverride ?? pointerLocation()
-        let overLink = bounds.contains(point) && wikiTarget(at: point) != nil
-        // 只读视图里的引用不用按 ⌘（见 `mouseDown`），指针也得相应直接给手型。
+        let overWiki = visibleRect.contains(point) && wikiTarget(at: point) != nil
+        let overExternal = !overWiki && externalURL(at: point) != nil
+        // 只读视图中的 Wiki 引用支持普通点击。网页链接始终由 ⌘ 点击打开。
         return WikiCursorState(
             commandHeld: flags.contains(.command),
-            overLink: overLink,
-            opensOnPlainClick: !isEditable
+            overLink: overWiki || overExternal,
+            opensOnPlainClick: !isEditable && !overExternal
         )
     }
 
@@ -954,12 +1123,16 @@ final class EditorTextView: NSTextView {
     ///
     /// `resetCursorRects` 用它注册手型指针；测试直接量这些矩形。
     func wikiLinkCursorRects() -> [NSRect] {
+        linkCursorRects(for: wikiHitRects.map(\.0))
+    }
+
+    private func linkCursorRects(for ranges: [NSRange]) -> [NSRect] {
         guard let manager = textLayoutManager,
               let storage = textStorage, storage.length > 0 else { return [] }
         let document = manager.documentRange
         let origin = textContainerOrigin
         var out: [NSRect] = []
-        for (range, _) in wikiHitRects {
+        for range in ranges {
             guard range.length > 0,
                   range.location >= 0,
                   range.location + range.length <= storage.length,
@@ -997,7 +1170,7 @@ final class EditorTextView: NSTextView {
     func debugCursorReport() -> String {
         guard let window else { return "no-window" }
         let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
-        let overLink = bounds.contains(point) && wikiTarget(at: point) != nil
+        let overLink = currentCursorState().overLink
         let cursor: String
         if NSCursor.current === NSCursor.pointingHand {
             cursor = "hand"
@@ -1284,8 +1457,14 @@ final class EditorTextView: NSTextView {
         return mentionRanges.first { index >= $0.location && index < $0.location + $0.length }
     }
 
-    private func wikiTarget(at event: NSEvent) -> String? {
-        wikiTarget(at: convert(event.locationInWindow, from: nil))
+    private func externalURL(at point: NSPoint) -> URL? {
+        guard !externalLinks.isEmpty, visibleRect.contains(point), !hasMarkedText(), !isComposingText else { return nil }
+        let index = characterIndexForInsertion(at: point)
+        return externalLinks.first { link in
+            // 插入点会落在字的左边或右边。用排版矩形区分末字与链接两侧的空白。
+            index >= link.range.location && index <= NSMaxRange(link.range)
+                && linkCursorRects(for: [link.range]).contains { $0.contains(point) }
+        }?.url
     }
 
     /// 视图坐标命中的引用目标。
@@ -1336,6 +1515,9 @@ struct NoteEditorView: NSViewRepresentable {
     let mentions: [MentionDecoration]
     /// 外观设置。变化时重排样式（字号、行距、字体族）。
     let appearance: AppearanceSettings
+    /// 字体装完后的重排计数（issue #60 字体安装）。字体文件不在外观设置里，
+    /// 只比 `appearance` 会漏掉「装完字体」这一次重排。
+    var fontRevision: Int = 0
     /// 只读：整篇按渲染态显示，不接 onChange、不弹补全、待办框不给点。
     var editable: Bool = true
     /// 是否把 `[[ ]]` 画成链接并可点。剪藏是单向引用，正文里的 `[[ ]]` 只是文本。
@@ -1362,6 +1544,7 @@ struct NoteEditorView: NSViewRepresentable {
     ///
     /// 只在「非空选区」时回报：点一下取消选择不调。不接这个回调的视图（AI 气泡）不报。
     var onTextSelection: ((String) -> Void)?
+    var outlineJump: EditorOutlineJump?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -1475,7 +1658,8 @@ struct NoteEditorView: NSViewRepresentable {
         if context.coordinator.syncExternalText(context.coordinator.parent.currentText, revision: textRevision) {
         } else if context.coordinator.lastResolvedKeys != resolvedKeys
                     || context.coordinator.lastMentions != mentions
-                    || context.coordinator.lastAppearance != appearance {
+                    || context.coordinator.lastAppearance != appearance
+                    || context.coordinator.lastFontRevision != fontRevision {
             context.coordinator.restyle(force: true)
         }
 
@@ -1483,6 +1667,7 @@ struct NoteEditorView: NSViewRepresentable {
         textView.managesColumnWidth = !compact && !autoHeight
         textView.limitsLineWidth = clampsLineWidth
         textView.updateColumnLayout()
+        context.coordinator.scrollToOutlineHeading(outlineJump)
     }
 
     /// 气泡高度：按给定宽度把正文排完，返回实际高度（issue #50）。
@@ -1513,6 +1698,16 @@ struct NoteEditorView: NSViewRepresentable {
         private var undoStack = EditorUndoStack()
 
         private var isApplyingStyles = false
+        private var lastOutlineJumpID: UUID?
+
+        func scrollToOutlineHeading(_ jump: EditorOutlineJump?) {
+            guard let jump, jump.id != lastOutlineJumpID, let textView else { return }
+            lastOutlineJumpID = jump.id
+            guard !textView.hasMarkedText(), !textView.isComposingText,
+                  jump.source.utf16.elementsEqual(textView.string.utf16),
+                  jump.location >= 0, jump.location < textView.string.utf16.count else { return }
+            textView.scrollRangeToVisible(NSRange(location: jump.location, length: 1))
+        }
         /// 整篇重排跑过的次数。用例用它证明「光标在普通段落之间移动不重排整篇」（S68）。
         private(set) var restyleCount = 0
         /// 正在执行撤销/重做：此时正文变化不再记成新操作。
@@ -1547,8 +1742,10 @@ struct NoteEditorView: NSViewRepresentable {
         private var currentQuery: String = ""
         /// 上一次算出来的行内语法标记（带归属区间）。光标在段内进出时要它。
         private var lastInlineMarks: [InlineSyntaxMark] = []
-        /// 上一次算出来的围栏行（整行）。渲染态整行折殁，光标进去才恢复。
-        private var lastFenceLines: [NSRange] = []
+        /// 上一次算出来的围栏行（整行 + 它在块里的角色）。渲染态整行折殁，光标进去才恢复。
+        private var lastFenceLines: [CodeFenceLine] = []
+        /// 上一次算出来的 Setext 下划线行（`甲\n---` 的第二行）。与围栏行同一套折殁规则。
+        private var lastSetextUnderlines: [NSRange] = []
         /// 上一次算出来的「带标记行的行首缩进」。光标移动不走它，但它必须一直压着（issue #41）。
         private var lastLineIndents: [NSRange] = []
         /// 上一次算出来的列表行（含缩进与标记区间），光标移动时重算压宽。
@@ -1563,9 +1760,10 @@ struct NoteEditorView: NSViewRepresentable {
         private var lastCaretParagraph: NSRange?
         /// 行内标记按「光标是否落在这一处」切，同一段内挪光标也要重刷，所以要记选区。
         private var lastCaretKey: String = "none"
-        /// 上一次光标落在哪条围栏行上（不相交为 nil）。换了一条就要整篇重排一次（S65 / S83）。
-        /// 记区间而不是布尔：从一条围栏行直接移到另一条时布尔值不变，会漏掉新进的那条的几何还原。
-        private var lastFenceCaretRange: NSRange?
+        /// 上一次光标落在哪条折殁行（围栏行 / Setext 下划线）上（不相交为 nil）。
+        /// 换了一条就要整篇重排一次（S65 / S83）。记区间而不是布尔：从一条折殁行直接移到
+        /// 另一条时布尔值不变，会漏掉新进的那条的几何还原。
+        private var lastCollapsedCaretRange: NSRange?
 
         /// 吸附自己也在改选区，回调会重入一次，用它挡住。
         private var isSnappingSelection = false
@@ -1579,6 +1777,7 @@ struct NoteEditorView: NSViewRepresentable {
         fileprivate var lastResolvedKeys: Set<String> = []
         fileprivate var lastMentions: [MentionDecoration] = []
         fileprivate var lastAppearance = AppearanceSettings()
+        fileprivate var lastFontRevision = 0
 
         /// 已经接受过的外部正文版本号。只增不减。
         private(set) var appliedRevision: Int = 0
@@ -1592,6 +1791,7 @@ struct NoteEditorView: NSViewRepresentable {
             self.lastResolvedKeys = parent.resolvedKeys
             self.lastMentions = parent.mentions
             self.lastAppearance = parent.appearance
+            self.lastFontRevision = parent.fontRevision
             self.appliedRevision = parent.textRevision
         }
 
@@ -1987,6 +2187,7 @@ struct NoteEditorView: NSViewRepresentable {
             lastResolvedKeys = parent.resolvedKeys
             lastMentions = parent.mentions
             lastAppearance = parent.appearance
+            lastFontRevision = parent.fontRevision
 
             // 解析 + 逐行扫描 + 表格识别收在一次，并按正文缓存（issue #50）：
             // 长文切换、只读 ↔ 编辑来回切时不再重算整篇。
@@ -2008,36 +2209,57 @@ struct NoteEditorView: NSViewRepresentable {
             // 独占一段的本地图片：几何（预留行高与绘制矩形）由 `InlineImageLayout` 算。
             let imageParagraphs = inlineImageParagraphs(in: text, spans: spans, textView: textView)
 
+            // 面板派生的排版（AI 气泡）用面板字号 / 段距排自己那一块：属性在这一段里就烧进存储，
+            // 退出时外观原样还回去。主编辑区传进来的就是全局那份，这一步等于没做。
             let selection = textView.selectedRanges
-            storage.beginEditing()
+            Theme.withAppearance(parent.appearance) {
+                storage.beginEditing()
 
-            storage.setAttributes(Theme.baseAttributes(), range: fullRange)
+                storage.setAttributes(Theme.baseAttributes(), range: fullRange)
 
-            applyHeadings(spans, storage, fullRange)
-            // 标题前缀与列表标记同一套：隐藏态压到 0 宽（issue #8）。
-            applyHeadingMarkers(spans.headingMarkers, expanded: expanded, storage: storage)
-            // 表格先写等宽 + kern，`applyInline` 的加粗 / 斜体再叠在它上面。
-            applyTables(tableBlocks, in: text, caretParagraph: caretParagraph, expanded: expanded, storage: storage)
-            applyInline(spans, storage, fullRange)
-            applyBlocks(spans, in: text, fenceLines: plan.fenceLines, storage, fullRange)
-            applyFenceLines(plan.fenceLines, caretParagraph: caretParagraph, expanded: expanded, storage: storage)
-            applyLists(
-                listMarkers, quotes: quoteMarks, caretParagraph: caretParagraph, expanded: expanded, storage: storage
-            )
-            applyWikiLinks(wikis, in: text, storage, fullRange)
-            applyMentions(storage)
-            applyInlineMarks(inlineMarks, caret: caret, expanded: expanded, storage: storage)
-            // 放在最后：`applyLists` 在光标段落会把整段前缀恢复原宽，缩进要再压回去。
-            applyLineIndents(lineIndents, storage: storage)
-            // 图片段落改行高与 alt 宽度，必须排在所有设段落样式、字号的步骤之后。
-            applyInlineImages(
-                imageParagraphs, caretParagraph: caretParagraph, expanded: expanded, storage: storage
-            )
+                applyHeadings(spans, storage, fullRange)
+                // 标题前缀与列表标记同一套：隐藏态压到 0 宽（issue #8）。
+                applyHeadingMarkers(spans.headingMarkers, expanded: expanded, storage: storage)
+                // 表格先写等宽 + kern，`applyInline` 的加粗 / 斜体再叠在它上面。
+                applyTables(
+                    tableBlocks, in: text, caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                )
+                applyInline(spans, storage, fullRange)
+                applyBlocks(
+                    spans, in: text, fenceLines: plan.fenceLines.map(\.range),
+                    listMarkers: listMarkers, storage, fullRange
+                )
+                applyLists(
+                    listMarkers, quotes: quoteMarks, codeBlocks: spans.codeBlocks, headings: spans.headings.map(\.range),
+                    caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                )
+                applyWikiLinks(wikis, in: text, storage, fullRange)
+                applyMentions(storage)
+                applyInlineMarks(inlineMarks, caret: caret, expanded: expanded, storage: storage)
+                // 放在这里：`applyLists` 在光标段落会把整段前缀恢复原宽，缩进要再压回去。
+                applyLineIndents(lineIndents, storage: storage)
+                // 围栏行折殁排在列表 / 引用 / 缩进之后：那几步写的段落样式会把 1 pt 行高与
+                // 块外侧段间距一起盖回去，围栏行就重新露出来（issue #60 R1 / R2 / R3）。
+                applyFenceLines(
+                    plan.fenceLines, caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                )
+                // Setext 下划线行：与围栏行同一套「渲染态折殁、光标进来露原文」（issue #60 R6）。
+                applySetextUnderlines(
+                    spans.setextUnderlines, caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                )
+                // 图片段落改行高与 alt 宽度，必须排在所有设段落样式、字号的步骤之后。
+                applyInlineImages(
+                    imageParagraphs, caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                )
+                // 紧凑排版（AI 气泡）：空行只当一个段间距，不给整行高度。
+                if parent.compact { applyCompactBlankLines(storage, codeBlocks: spans.codeBlocks) }
 
-            storage.endEditing()
+                storage.endEditing()
+            }
 
             lastInlineMarks = inlineMarks
             lastFenceLines = plan.fenceLines
+            lastSetextUnderlines = spans.setextUnderlines
             lastListMarkers = listMarkers
             lastLineIndents = lineIndents
             lastQuoteMarks = quoteMarks
@@ -2045,9 +2267,10 @@ struct NoteEditorView: NSViewRepresentable {
             lastHeadingMarkers = spans.headingMarkers
             lastCaretParagraph = caretParagraph
             lastCaretKey = caret.map { "\($0.location)-\($0.length)" } ?? "none"
-            lastFenceCaretRange = fenceCaretRange(for: caretParagraph)
+            lastCollapsedCaretRange = collapsedCaretRange(for: caretParagraph)
             // 块底色由视图自绘，区间变了要重画。
             textView.codeBlockRanges = spans.codeBlocks
+            textView.inlineCodeRanges = spans.inlineCodes
             textView.setListMarkers(listMarkers, parsedFrom: text)
             // 折叠前缀：插入点吸附与整段删除的区间来源（issue #61）。
             textView.setCollapsedPrefixes(CollapsedPrefix.ranges(in: scan), parsedFrom: text)
@@ -2067,6 +2290,7 @@ struct NoteEditorView: NSViewRepresentable {
             textView.wikiHitRects = parent.rendersWikiLinks ? wikis.map { link in
                 (link.nsRange(in: text), link.target)
             } : []
+            textView.externalLinks = spans.externalLinks
             textView.mentionRanges = parent.mentions.map(\.range)
         }
 
@@ -2162,6 +2386,37 @@ struct NoteEditorView: NSViewRepresentable {
         /// 这里只切字色：折殁态的 0.1 pt 字号、1 pt 行高不是本函数设的，光标的进出由
         /// `refreshSyntaxMarksForCaret` 走一次整篇重排还原（S83），别指望只改颜色就能露出插入点。
         private func applyFenceLines(
+            _ lines: [CodeFenceLine],
+            caretParagraph: NSRange?,
+            expanded: Bool,
+            storage: NSTextStorage
+        ) {
+            guard !lines.isEmpty else { return }
+            let ns = storage.string as NSString
+            for fence in lines {
+                guard let r = clamp(fence.range, storage.length) else { continue }
+                if expanded || (caretParagraph.map { overlaps(fence.range, $0) } ?? false) {
+                    storage.addAttribute(.foregroundColor, value: Theme.secondaryText, range: r)
+                } else {
+                    let line = ns.substring(with: r)
+                    storage.addAttributes(
+                        Theme.collapsedLineAttributes(
+                            for: line,
+                            spacingBefore: fenceSpacingBefore(fence),
+                            spacingAfter: fence.startsBlock && !fence.emptyBlock ? 0 : fenceSpacingAfter(fence)
+                        ),
+                        range: r
+                    )
+                }
+            }
+        }
+
+        /// Setext 标题的下划线行：渲染态整行折殁（透明 + 1 pt 行高），光标进来才露原文。
+        ///
+        /// 为何用折殁行而不是像 ATX 前缀那样只压宽：`---` 独占一行，只压宽的话
+        /// 这一行仍占一个正文行高，标题与下文之间就多出一条空白（issue #60 R6 / D13）。
+        /// 光标进来就恢复成 `secondaryLabelColor` 的普通一行（与围栏行、表格分隔行同一套）。
+        private func applySetextUnderlines(
             _ lines: [NSRange],
             caretParagraph: NSRange?,
             expanded: Bool,
@@ -2174,10 +2429,24 @@ struct NoteEditorView: NSViewRepresentable {
                 if expanded || (caretParagraph.map { overlaps(range, $0) } ?? false) {
                     storage.addAttribute(.foregroundColor, value: Theme.secondaryText, range: r)
                 } else {
-                    let line = ns.substring(with: r)
-                    storage.addAttributes(Theme.collapsedLineAttributes(for: line), range: r)
+                    storage.addAttributes(
+                        Theme.collapsedLineAttributes(for: ns.substring(with: r)), range: r
+                    )
                 }
             }
+        }
+
+        /// 折殁的围栏行上方留多少：块首留代码块的段前距；空块的两条围栏之间顶起一行代码的高度。
+        ///
+        /// 这两条间距本来由 `Theme.codeParagraph` 给整块，被折殁行自己的段落样式盖掉了（issue #60 D03）。
+        private func fenceSpacingBefore(_ fence: CodeFenceLine) -> CGFloat {
+            if fence.emptyBlock, !fence.startsBlock { return Theme.emptyCodeBlockInnerGap }
+            return fence.startsBlock ? Theme.codeBlockSpacingBefore : 0
+        }
+
+        /// 折殁的围栏行下方留多少：块尾留代码块的段后距（块 ↔ 段落的间距全靠它，issue #60 D02）。
+        private func fenceSpacingAfter(_ fence: CodeFenceLine) -> CGFloat {
+            fence.endsBlock ? Theme.codeBlockSpacingAfter : 0
         }
 
         private func overlaps(_ range: NSRange, _ other: NSRange) -> Bool {
@@ -2205,6 +2474,7 @@ struct NoteEditorView: NSViewRepresentable {
             guard !lastInlineMarks.isEmpty || !lastListMarkers.isEmpty || !lastQuoteMarks.isEmpty
                     || !lastTableBlocks.isEmpty || !lastHeadingMarkers.isEmpty
                     || !lastLineIndents.isEmpty || !lastFenceLines.isEmpty
+                    || !lastSetextUnderlines.isEmpty
                     || !lastImageParagraphs.isEmpty else {
                 return
             }
@@ -2221,11 +2491,11 @@ struct NoteEditorView: NSViewRepresentable {
                 return
             }
 
-            // 光标进出围栏行、或在两条围栏行之间直接移动：折殁态（0.1 pt 字号、1 pt 行高）与
-            // 露出态（代码字号、正文行高）差一整行，`applyFenceLines` 只改属性不动几何 ——
-            // 只补字色会留下 1 pt 高的插入点框，光标看不见、打字直接改围栏。所以跟图片段落一样
-            // 走一次整篇重排（进、出、换一条都要）。比的是「哪一条」而不是「在不在」。
-            if fenceCaretRange(for: caretParagraph) != lastFenceCaretRange {
+            // 光标进出折殁行（围栏行 / Setext 下划线）、或在两条折殁行之间直接移动：
+            // 折殁态（0.1 pt 字号、1 pt 行高）与露出态（正文字号、正文行高）差一整行，
+            // 只补字色会留下 1 pt 高的插入点框，光标看不见、打字直接改标记。
+            // 所以跟图片段落一样走一次整篇重排（进、出、换一条都要）。比的是「哪一条」而不是「在不在」。
+            if collapsedCaretRange(for: caretParagraph) != lastCollapsedCaretRange {
                 restyle(force: true)
                 return
             }
@@ -2235,6 +2505,9 @@ struct NoteEditorView: NSViewRepresentable {
             applyInlineMarks(lastInlineMarks, caret: caret, expanded: expanded, storage: storage)
             // 围栏行 / 表格分隔行：渲染态折殁，光标进去才恢复（其余块级标记已不再随光标变化）。
             applyFenceLines(lastFenceLines, caretParagraph: caretParagraph, expanded: expanded, storage: storage)
+            applySetextUnderlines(
+                lastSetextUnderlines, caretParagraph: caretParagraph, expanded: expanded, storage: storage
+            )
             applyTables(
                 lastTableBlocks, in: storage.string, caretParagraph: caretParagraph,
                 expanded: expanded, storage: storage
@@ -2245,10 +2518,11 @@ struct NoteEditorView: NSViewRepresentable {
             textView.caretParagraph = caretParagraph
         }
 
-        /// 光标段落相交的那条围栏行（```` ```swift ```` / 收尾的 ```` ``` ````）；不在围栏行上则 nil。
-        private func fenceCaretRange(for caretParagraph: NSRange?) -> NSRange? {
+        /// 光标段落相交的那条折殁行（围栏行 / Setext 下划线）；不在折殁行上则 nil。
+        private func collapsedCaretRange(for caretParagraph: NSRange?) -> NSRange? {
             guard let caretParagraph else { return nil }
-            return lastFenceLines.first { overlaps($0, caretParagraph) }
+            return (lastFenceLines.map(\.range) + lastSetextUnderlines)
+                .first { overlaps($0, caretParagraph) }
         }
 
         /// 光标段落是不是某个图片段落。
@@ -2267,6 +2541,8 @@ struct NoteEditorView: NSViewRepresentable {
         private func applyLists(
             _ markers: [ListMarker],
             quotes: [QuoteMark],
+            codeBlocks: [NSRange],
+            headings: [NSRange],
             caretParagraph: NSRange?,
             expanded: Bool,
             storage: NSTextStorage
@@ -2293,18 +2569,75 @@ struct NoteEditorView: NSViewRepresentable {
                 for range in mark.allPrefixes {
                     setMarkerWidth(range, compressed: !expanded, storage: storage)
                 }
-                // 引用行的段落缩进按它自己的层级：`  > 甲` 比 `> 甲` 深一级。
+                // 段落缩进逐行给，而且**只给正文行**（issue #60 R3）：
+                // 代码块与标题的段落样式先写好（行距 2 / 左缩进 10 / 段前距 16），
+                // 这里整块再写一遍 `quoteParagraph` 会把它们压平 —— 代码行丢掉左缩进、
+                // 行距被撑到 4，引用里的标题丢掉段前距。引用只负责它自己的缩进。
                 guard ns.length > 0 else { continue }
-                let paragraph = ns.paragraphRange(for: NSRange(
-                    location: min(max(0, mark.range.location), ns.length - 1),
-                    length: 0
-                ))
-                guard let whole = clamp(paragraph, storage.length) else { continue }
-                storage.addAttribute(
-                    .paragraphStyle,
-                    value: Theme.quoteParagraph(level: mark.level),
-                    range: whole
-                )
+                for paragraph in paragraphs(in: mark.blockRange, ns: ns) {
+                    guard let whole = clamp(paragraph, storage.length),
+                          !isProtectedParagraph(paragraph, codeBlocks: codeBlocks, headings: headings) else { continue }
+                    storage.addAttribute(
+                        .paragraphStyle,
+                        value: Theme.quoteParagraph(level: mark.level),
+                        range: whole
+                    )
+                }
+            }
+        }
+
+        /// 一个区间覆盖到的所有段落（含行尾换行）。
+        private func paragraphs(in range: NSRange, ns: NSString) -> [NSRange] {
+            guard ns.length > 0, range.length > 0 else { return [] }
+            var out: [NSRange] = []
+            var index = min(max(0, range.location), ns.length - 1)
+            let end = min(range.location + range.length, ns.length)
+            while index < end {
+                let paragraph = ns.paragraphRange(for: NSRange(location: index, length: 0))
+                guard paragraph.length > 0 else { break }
+                out.append(paragraph)
+                index = paragraph.location + paragraph.length
+            }
+            return out
+        }
+
+        /// 这一段是不是代码块 / 标题：它们自己的段落样式中标，引用与列表的缩进不许盖上去。
+        private func isProtectedParagraph(
+            _ paragraph: NSRange,
+            codeBlocks: [NSRange],
+            headings: [NSRange]
+        ) -> Bool {
+            func contains(_ range: NSRange) -> Bool {
+                paragraph.location >= range.location
+                    && paragraph.location + paragraph.length <= range.location + range.length
+                    || (paragraph.location < range.location + range.length
+                        && range.location < paragraph.location + paragraph.length)
+            }
+            return codeBlocks.contains(where: contains) || headings.contains(where: contains)
+        }
+
+        /// 紧凑排版（AI 气泡）的空行：只当一个段间距，不给整行高度（issue #60）。
+        ///
+        /// 模型输出的段与段之间就是空行；按正文行高算，一条空行是 20–30 pt，一屏看下去全是空白。
+        /// 只改 paragraph style，不动正文（会话文件一个字节不碰）。
+        private func applyCompactBlankLines(_ storage: NSTextStorage, codeBlocks: [NSRange]) {
+            let ns = storage.string as NSString
+            guard ns.length > 0 else { return }
+            var index = 0
+            while index < ns.length {
+                let paragraph = ns.paragraphRange(for: NSRange(location: index, length: 0))
+                guard paragraph.length > 0 else { break }
+                let text = ns.substring(with: paragraph).trimmingCharacters(in: .whitespacesAndNewlines)
+                // 代码块里的空行是内容：缩成 1 pt 等于把这块代码的留白删掉。
+                let inCode = codeBlocks.contains {
+                    paragraph.location < $0.location + $0.length && $0.location < paragraph.location + paragraph.length
+                }
+                if text.isEmpty && !inCode {
+                    storage.addAttribute(
+                        .paragraphStyle, value: Theme.compactBlankLineParagraph(), range: paragraph
+                    )
+                }
+                index = paragraph.location + paragraph.length
             }
         }
 
@@ -2471,12 +2804,20 @@ struct NoteEditorView: NSViewRepresentable {
         }
 
         private func applyHeadings(_ spans: EditorSpans, _ storage: NSTextStorage, _ full: NSRange) {
+            let ns = storage.string as NSString
             for (level, range) in spans.headings {
                 guard let r = clamp(range, storage.length) else { continue }
-                storage.addAttributes([
-                    .font: Theme.headingFont(level: level),
-                    .paragraphStyle: Theme.headingParagraph(level: level),
-                ], range: r)
+                storage.addAttribute(.font, value: Theme.headingFont(level: level), range: r)
+                // 段落样式要盖在**整段**上：容器里的标题（`> ## 甲`）的 span 从 `##` 起算，
+                // 段首那个 `> ` 还带着正文样式，而段落排版取段首字符那一份 —— 写在中段不起作用，
+                // 段前距 / 段后距整段丢失（issue #60 R3）。
+                let paragraph = ns.length > 0
+                    ? ns.paragraphRange(for: NSRange(location: min(r.location, ns.length - 1), length: 0))
+                    : r
+                guard let whole = clamp(paragraph, storage.length) else { continue }
+                storage.addAttribute(
+                    .paragraphStyle, value: Theme.headingParagraph(level: level), range: whole
+                )
             }
             // 前缀宽度与颜色由 `applyHeadingMarkers` 与 `applySyntaxMarks` 按光标段落处理。
         }
@@ -2527,12 +2868,12 @@ struct NoteEditorView: NSViewRepresentable {
                     storage.addAttribute(.font, value: italic, range: subRange)
                 }
             }
-            // 行内代码
+            // 行内代码：只给字号与字色，底色由 `drawInlineCodeBackgrounds` 自绘
+            //（`.backgroundColor` 在软换行处会断开，也没有内边距，issue #60 D18）。
             for range in spans.inlineCodes {
                 guard let r = clamp(range, storage.length) else { continue }
                 storage.addAttributes([
                     .font: Theme.codeFont,
-                    .backgroundColor: Theme.codeBackground,
                     .foregroundColor: Theme.secondaryText,
                 ], range: r)
             }
@@ -2554,39 +2895,67 @@ struct NoteEditorView: NSViewRepresentable {
             _ spans: EditorSpans,
             in text: String,
             fenceLines: [NSRange],
+            listMarkers: [ListMarker],
             _ storage: NSTextStorage,
             _ full: NSRange
         ) {
+            let ns = storage.string as NSString
             for range in spans.codeBlocks {
                 guard let r = clamp(range, storage.length) else { continue }
+                // 列表项里的代码块与列表正文同左缘（issue #60 D08）：
+                // 不特殊处理的话，段落缩进 10 pt 再加上围栏那几格结构缩进，
+                // 代码行比列表正文右移 26 pt（实测围栏缩进 2 格时）。
+                let listLevel = enclosingListLevel(of: r, markers: listMarkers, ns: ns)
                 // 只给字体与段落样式；底色交给 `EditorTextView.drawBackground(in:)`
                 // （`.backgroundColor` 在 TextKit 2 下只按字形游程上色，会写成一条条短灰块）。
                 storage.addAttributes([
                     .font: Theme.codeFont,
-                    .paragraphStyle: Theme.codeParagraph(),
+                    .paragraphStyle: Theme.codeParagraph(listLevel: listLevel),
                 ], range: r)
                 // 块内换行不是新段落：行与行之间不该吃 `paragraphSpacing`。
                 // 不压的话 10pt 段后距会把每行推开，13pt 的代码排成 36pt 行距（审计 07）。
-                applyCodeLineSpacing(in: r, storage: storage)
+                applyCodeLineSpacing(in: r, listLevel: listLevel, storage: storage)
+                if listLevel != nil {
+                    compressCodeStructIndent(in: r, ns: ns, storage: storage)
+                }
             }
             // 围栏行只淡化：整行次级色，不加底色、不改字重。
             for range in fenceLines {
                 guard let r = clamp(range, storage.length) else { continue }
                 storage.addAttribute(.foregroundColor, value: Theme.secondaryText, range: r)
             }
-            applyCodeTokens(spans, in: text, storage)
+            // 引用只改**文字颜色**，段落样式交给 `applyLists` 逐行给（issue #60 R3）：
+            // 整块写一遍 `quoteParagraph` 会把代码块的行距 / 左缩进与标题的段前距一起压平。
             for range in spans.blockQuotes {
                 guard let r = clamp(range, storage.length) else { continue }
-                storage.addAttributes([
-                    .foregroundColor: Theme.secondaryText,
-                    .paragraphStyle: Theme.quoteParagraph(),
-                ], range: r)
+                for piece in excluding(spans.codeBlocks, from: r) {
+                    storage.addAttribute(.foregroundColor, value: Theme.secondaryText, range: piece)
+                }
             }
+            // 上色放最后：引用 / 围栏的次级色写在前面，块里的 token 颜色才不会被盖掉（issue #60 R2）。
+            applyCodeTokens(spans, in: text, storage)
+        }
+
+        /// 从 `range` 里挖掉若干区间（引用染色要避开代码块）。返回的区间都已落在 `range` 内。
+        private func excluding(_ holes: [NSRange], from range: NSRange) -> [NSRange] {
+            let end = range.location + range.length
+            var out: [NSRange] = []
+            var cursor = range.location
+            for hole in holes.sorted(by: { $0.location < $1.location }) {
+                let holeEnd = hole.location + hole.length
+                guard holeEnd > cursor, hole.location < end else { continue }
+                if hole.location > cursor {
+                    out.append(NSRange(location: cursor, length: hole.location - cursor))
+                }
+                cursor = max(cursor, holeEnd)
+            }
+            if cursor < end { out.append(NSRange(location: cursor, length: end - cursor)) }
+            return out
         }
 
         /// 代码块内逐行压掉段间距：首行留 `paragraphSpacingBefore`，末行留 `paragraphSpacing`，
         /// 中间行两头都归零。行距只由 `lineSpacing` 决定。
-        private func applyCodeLineSpacing(in block: NSRange, storage: NSTextStorage) {
+        private func applyCodeLineSpacing(in block: NSRange, listLevel: Int?, storage: NSTextStorage) {
             let ns = storage.string as NSString
             guard block.length > 0, block.location + block.length <= ns.length else { return }
             var lines: [NSRange] = []
@@ -2601,10 +2970,53 @@ struct NoteEditorView: NSViewRepresentable {
             guard lines.count > 2 else { return }
             for (offset, line) in lines.enumerated() {
                 guard let r = clamp(line, storage.length) else { continue }
-                let style = Theme.codeParagraph().mutableCopy() as! NSMutableParagraphStyle
+                let style = Theme.codeParagraph(listLevel: listLevel).mutableCopy() as! NSMutableParagraphStyle
                 if offset > 0 { style.paragraphSpacingBefore = 0 }
                 if offset < lines.count - 1 { style.paragraphSpacing = 0 }
                 storage.addAttribute(.paragraphStyle, value: style, range: r)
+            }
+        }
+
+        /// 代码块所在的列表项层级：上面的最近一个非空行是列表行时为该级，否则 nil。
+        ///
+        /// 中间隔空行仍算（CommonMark 里列表项可以再起一块），但隔了正文段落就不算。
+        private func enclosingListLevel(of block: NSRange, markers: [ListMarker], ns: NSString) -> Int? {
+            guard block.location > 0, ns.length > 0 else { return nil }
+            // 从代码块所在行的**行首**往上找：块区间可能从围栏字符开始（容器里的 code span 不带前缀）。
+            let blockLine = ns.lineRange(for: NSRange(
+                location: min(max(0, block.location), ns.length - 1), length: 0
+            ))
+            var cursor = blockLine.location
+            while cursor > 0 {
+                let previous = ns.lineRange(for: NSRange(location: cursor - 1, length: 0))
+                guard previous.length > 0 else { return nil }
+                if ns.substring(with: previous).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    cursor = previous.location
+                    continue
+                }
+                return markers.first { $0.markerRange.location == previous.location }?.level
+            }
+            return nil
+        }
+
+        /// 列表项里代码块的结构缩进：围栏缩进几格，块内每行同样宽度的前导空格就压到 ≈0。
+        ///
+        /// 字符不删（正文是唯一真相），代码自己的相对缩进保留：只压 `min(围栏缩进, 行首空格)`。
+        private func compressCodeStructIndent(in block: NSRange, ns: NSString, storage: NSTextStorage) {
+            guard block.length > 0 else { return }
+            let first = ns.lineRange(for: NSRange(location: block.location, length: 0))
+            let indent = ns.substring(with: first).prefix { $0 == " " }.count
+            guard indent > 0 else { return }
+            var index = block.location
+            let end = block.location + block.length
+            while index < end {
+                let line = ns.lineRange(for: NSRange(location: index, length: 0))
+                guard line.length > 0 else { break }
+                let count = min(indent, ns.substring(with: line).prefix { $0 == " " }.count)
+                if count > 0 {
+                    compressPrefix(String(repeating: " ", count: count), at: line.location, storage: storage)
+                }
+                index = line.location + line.length
             }
         }
 

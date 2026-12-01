@@ -173,6 +173,63 @@ final class TableRenderingTests: XCTestCase {
         XCTAssertEqual(found.first?.columnCount, 1)
     }
 
+    // MARK: - 相邻两张表（R5 / D10 / D11）
+
+    /// 两张表紧挨着写（中间不空行）：第二个分隔行开始新的一块，第二张表也要有表头。
+    func testAdjacentTablesWithSameColumnsSplitIntoTwoBlocks() {
+        let text = """
+        | 甲 | 乙 |
+        | --- | --- |
+        | 1 | 2 |
+        | 丙 | 丁 |
+        | --- | --- |
+        | 3 | 4 |
+        """
+        let found = blocks(text)
+        XCTAssertEqual(found.count, 2, "两个分隔行 = 两张表，实测 \(found.count) 块")
+        guard found.count == 2 else { return }
+        XCTAssertEqual(found[0].rows.count, 3, "第一张表：表头 + 分隔行 + 一行数据")
+        XCTAssertEqual(found[1].rows.count, 3, "第二张表：表头 + 分隔行 + 一行数据")
+        XCTAssertTrue(found[1].rows[0].isHeader, "第二张表的第一行是表头（修前被当成数据行）")
+        let ns = text as NSString
+        XCTAssertEqual(ns.substring(with: found[1].rows[0].cells[0]), " 丙 ")
+        XCTAssertTrue(found[1].rows[1].isDelimiter)
+        XCTAssertEqual(ns.substring(with: found[1].range), "| 丙 | 丁 |\n| --- | --- |\n| 3 | 4 |")
+    }
+
+    /// 两张相邻的表列数不同：各块自己列数一致，两块都要留下（修前整段被当成一块、一个都不剩）。
+    func testAdjacentTablesWithDifferentColumnsBothRender() {
+        let text = """
+        | 甲 | 乙 | 丙 |
+        | --- | --- | --- |
+        | 1 | 2 | 3 |
+        | 丁 | 戊 |
+        | --- | --- |
+        | 4 | 5 |
+        """
+        let found = blocks(text)
+        XCTAssertEqual(found.count, 2, "两张表各自列数一致，都要认出来；实测 \(found.count) 块")
+        guard found.count == 2 else { return }
+        XCTAssertEqual(found[0].columnCount, 3)
+        XCTAssertEqual(found[1].columnCount, 2)
+    }
+
+    /// 第二张表本身就不成立（行与分隔行列数不一致）：丢掉它，但第一张表要留下。
+    func testMalformedSecondTableKeepsFirstBlock() {
+        let text = """
+        | 甲 | 乙 |
+        | --- | --- |
+        | 1 | 2 |
+        | 丙 | 丁 | 戊 |
+        | --- | --- |
+        """
+        let found = blocks(text)
+        XCTAssertEqual(found.count, 1, "第一张表不受第二张表连累；实测 \(found.count) 块")
+        guard let block = found.first else { return }
+        XCTAssertEqual(block.rows.count, 3)
+        XCTAssertEqual(block.columnCount, 2)
+    }
+
     func testLineWithoutLeadingPipeIsNotTable() {
         let text = """
         项目 | 状态 | 备注

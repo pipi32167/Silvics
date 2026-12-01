@@ -175,6 +175,10 @@ struct SilvicsApp: App {
                 }
                 .keyboardShortcut("b", modifiers: [.command, .shift])
 
+                Button("字体安装…") {
+                    SettingsWindowController.show(app: app, tab: .appearance)
+                }
+
                 Button("立即同步") {
                     app.syncNow()
                 }
@@ -207,6 +211,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         MainActor.assumeIsolated {
             app?.flushPendingSave()
             app?.syncOnResignActiveIfDue()
+        }
+    }
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        // 字体装完或卸载后不重启也要能反映出来：窗口每次变活跃重查一次（3 秒内不重复）。
+        MainActor.assumeIsolated {
+            guard let app else { return }
+            Task { await app.refreshFontAvailability() }
         }
     }
 }

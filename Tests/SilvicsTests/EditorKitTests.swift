@@ -114,7 +114,30 @@ final class StylerTests: XCTestCase {
         XCTAssertEqual(spans.headings.count, 1)
         XCTAssertEqual(spans.headings[0].level, 1)
         let ns = text as NSString
-        XCTAssertTrue(ns.substring(with: spans.headings[0].range).hasPrefix("# 稀疏重复"))
+        // 标题区间是**正文**区间：`# ` 前缀和 Setext 下划线各自单独处理（issue #60 R6）。
+        XCTAssertEqual(ns.substring(with: spans.headings[0].range), "稀疏重复优于集中突击")
+    }
+
+    /// S03：四个及以上 `#` 当段落。`swift-markdown` 会报 4–6 级，大纲与标题排版都不能收。
+    func testS17OutlineUsesMarkdownHeadingsAndUTF16Locations() {
+        let text = "😀 前言\r\n\r\n# **重复** ##\r\n\r\n```\r\n## 围栏内\r\n```\r\n\r\n重复\r\n----\r\n\r\n###### [链接](https://example.com)\r\n\r\n#\r\n#标签"
+        let outline = MarkdownStyler.analyze(text).outline
+        let source = text as NSString
+        XCTAssertEqual(outline.map(\.title), ["重复", "重复"])
+        XCTAssertEqual(outline.map(\.level), [1, 2])
+        XCTAssertEqual(outline.map(\.range.location), [
+            source.range(of: "**重复**").location,
+            source.range(of: "重复\r\n----").location,
+        ])
+        XCTAssertTrue(MarkdownStyler.analyze("无标题\n#标签").outline.isEmpty)
+    }
+
+    func testS63ExternalMarkdownLinksPairValidWebDestinationsWithVisibleLabels() {
+        let text = "😀 [中 **文**](https://example.com/a_(b))、[参考][ref]、<https://example.net>\n\n[ref]: http://example.org\n\n![图](https://example.com/a.png) [本地](./x) [锚点](#x) [其他](file:///tmp/x) ` [代码](https://example.com) `"
+        let links = MarkdownStyler.analyze(text).externalLinks
+        let source = text as NSString
+        XCTAssertEqual(links.map { source.substring(with: $0.range) }, ["中 **文**", "参考", "https://example.net"])
+        XCTAssertEqual(links.map(\.url.absoluteString), ["https://example.com/a_(b)", "http://example.org", "https://example.net"])
     }
 
     func testByteToUTF16Map() {
