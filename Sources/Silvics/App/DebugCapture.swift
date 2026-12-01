@@ -457,7 +457,8 @@ enum DebugCapture {
     ///
     /// 走真链路：打开剪藏 → `beginClipBodyEdit` → 在真编辑器上 `insertText` →
     /// `endClipBodyEdit` → 读库复核。日志一行够判：`before=` / `after=` / `db=` / `saved=`。
-    /// 收尾存一张只读态图，证明退出编辑后正文回到了渲染态。
+    /// 三张图：`out.png`（编辑前，由 `schedule()` 抓）、`out-clip-edit-typing.png`
+    /// （编辑中）、`out-clip-edit.png`（完成编辑后的只读态）。
     @MainActor
     static func runClipBodyEditSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
         @MainActor func log(_ line: String) { DebugLog.write("[clip-edit] \(line)") }
@@ -484,6 +485,9 @@ enum DebugCapture {
             try? await Task.sleep(nanoseconds: 500_000_000)
             log("编辑中 可编辑=\(editor.isEditable) 视图尾=\(tail(editor.string, 14))"
                 + " 草稿尾=\(tail(app.clipDraftBody, 14))")
+            // 编辑中这一张：正文末尾已有标记，右上按钮是「完成编辑」。
+            NSApp.activate(ignoringOtherApps: true)
+            capture("clip-edit-typing")
 
             app.endClipBodyEdit()
             try? await Task.sleep(nanoseconds: 800_000_000)
