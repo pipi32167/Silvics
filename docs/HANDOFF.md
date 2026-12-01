@@ -528,7 +528,7 @@ open -a .build/Build/Products/Debug/Silvics.app \
   `SILVICS_SELECT_CLIP=<关键字>`。
 - 验收：`docs/acceptance/ux-issue50-v0.9.0/report.md`。
 
-### 日记补记（issue #59，分支 `feat/issue-59-backdate`）
+### 日记补记（issue #59，v0.10.1，已合并进 main，分支已删）
 
 - **三个入口**：菜单「视图 → 补记日记…」`⇧⌘D`、日记列表底部新建行右端的日历按钮（`list-backdate`）、
   日记为空 / 今天没日记时的空态文案。都只做一件事：打开补记面板。
@@ -544,7 +544,7 @@ open -a .build/Build/Products/Debug/Silvics.app \
 - 取证钩子：`SILVICS_SHOW=backdate`（开面板）+ `SILVICS_BACKDATE=<YYYY-MM-DD>`（面板选中的那天）、
   `SILVICS_SHOW=backdate-result`（不开面板，直接补记这一天）。`backdate-result` 那张不清状态栏，
   因为证据就是「已建 … 带入 N 条」那句。
-- 验收报告：`/tmp/reports/silvics-issue-59-backdate/report.md`（发版后拷进 `docs/acceptance/日记补记-v0.10.1/`）。
+- 验收报告：`docs/acceptance/日记补记-v0.10.1/report.md`（9 张证据图在同目录 `artifacts/`）。
 
 ### 正文列宽上限（issue #57，v0.10.2）
 
