@@ -1,0 +1,405 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug -destination platform=macOS -derivedDataPath .build CODE_SIGNING_ALLOWED=NO "-only-testing:SilvicsTests/FontInstallationTests" test
+
+Build settings from command line:
+    CODE_SIGNING_ALLOWED = NO
+
+Resolve Package Graph
+
+
+Resolved source packages:
+  swift-markdown: https://github.com/swiftlang/swift-markdown @ 0.9.0
+  GRDB: https://github.com/groue/GRDB.swift @ 7.12.1
+  cmark-gfm: https://github.com/swiftlang/swift-cmark.git @ 0.9.0
+
+--- xcodebuild: WARNING: Using the first of multiple matching destinations:
+{ platform:macOS, arch:arm64, id:00008112-000151C0368A201E, name:My Mac }
+{ platform:macOS, arch:x86_64, id:00008112-000151C0368A201E, name:My Mac }
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+ComputeTargetDependencyGraph
+note: Building targets in dependency order
+note: Target dependency graph (13 targets)
+    Target 'SilvicsTests' in project 'Silvics'
+        ➜ Explicit dependency on target 'Silvics' in project 'Silvics'
+    Target 'Silvics' in project 'Silvics'
+        ➜ Explicit dependency on target 'GRDB-product' in project 'GRDB'
+        ➜ Explicit dependency on target 'Markdown-product' in project 'swift-markdown'
+    Target 'Markdown-product' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'Markdown' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'CAtomic' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+    Target 'Markdown' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'CAtomic' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+    Target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm-extensions' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm' in project 'cmark-gfm' (no dependencies)
+    Target 'CAtomic' in project 'swift-markdown' (no dependencies)
+    Target 'GRDB-product' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB_GRDB' in project 'GRDB'
+    Target 'GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB_GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDBSQLite' in project 'GRDB'
+    Target 'GRDBSQLite' in project 'GRDB' (no dependencies)
+    Target 'GRDB_GRDB' in project 'GRDB' (no dependencies)
+
+GatherProvisioningInputs
+
+CreateBuildDescription
+
+ClangStatCache /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Silvics.xcodeproj
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -o /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache
+
+SwiftDriver SilvicsTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi
+    builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name SilvicsTests -Onone @/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftFileList -DDEBUG -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-cmark/src/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-cmark/extensions/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include/module.modulemap -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-macos14.0 -g -module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 5 -I /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -j8 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/ModuleCache.noindex -sdk-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests_const_extract_protocols.json -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-generated-files.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-own-target-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics-47d1cf2e8e30bf59f455cfdee60e08ca-VFS/all-product-headers.yaml -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-project-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-cmark/src/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-cmark/extensions/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources-normal/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-Swift.h -working-directory /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi -experimental-emit-module-separately -disable-cmo
+
+SwiftCompile normal arm64 Compiling\ FontInstallationTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift (in target 'SilvicsTests' from project 'Silvics')
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:642:18: error: cannot find type 'FontWatchEvent' in scope
+640 | 
+641 |     /// 跑之前先「报」给调用方的进度事件（模拟 --hanyi 往 stderr 写的那几行）。
+642 |     var events: [FontWatchEvent] = []
+    |                  `- error: cannot find type 'FontWatchEvent' in scope
+643 | 
+644 |     private let queue = DispatchQueue(label: "silvics.tests.stub-font-runner")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:663:29: error: cannot find type 'FontWatchEvent' in scope
+661 |     func run(
+662 |         _ command: FontInstallCommand,
+663 |         onEvent: @Sendable (FontWatchEvent) -> Void
+    |                             `- error: cannot find type 'FontWatchEvent' in scope
+664 |     ) async -> FontCommandResult {
+665 |         for event in events {
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:696:29: error: cannot find type 'FontWatchEvent' in scope
+694 |     func run(
+695 |         _ command: FontInstallCommand,
+696 |         onEvent: @Sendable (FontWatchEvent) -> Void
+    |                             `- error: cannot find type 'FontWatchEvent' in scope
+697 |     ) async -> FontCommandResult {
+698 |         await withCheckedContinuation { continuation in
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:398:15: error: type 'Array<FontInstallAction>.ArrayLiteralElement' (aka 'FontInstallAction') has no member 'watchHanyiDownload'
+396 |         XCTAssertEqual(
+397 |             FontInstallActions.actions(for: .kongshanKai, installed: false),
+398 |             [.watchHanyiDownload, .installFromFile, .openFontBook, .openHanyiPage],
+    |               `- error: type 'Array<FontInstallAction>.ArrayLiteralElement' (aka 'FontInstallAction') has no member 'watchHanyiDownload'
+399 |             "汉仪空山楷是专有字体：不给下载入口，给一步「获取并安装」+ 官方页面"
+400 |         )
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:407:22: error: type 'FontInstallCommand.Action' has no member 'watchHanyi'
+405 |     func testHanyiWatchCommandBuildsArguments() {
+406 |         let command = FontInstallCommand.make(
+407 |             action: .watchHanyi,
+    |                      `- error: type 'FontInstallCommand.Action' has no member 'watchHanyi'
+408 |             script: script,
+409 |             destination: destination,
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:422:29: error: extra argument 'watchDirectory' in call
+420 |             script: script,
+421 |             destination: destination,
+422 |             watchDirectory: URL(fileURLWithPath: "/tmp/下载"),
+    |                             `- error: extra argument 'watchDirectory' in call
+423 |             baseEnvironment: [:]
+424 |         )
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:419:22: error: type 'FontInstallCommand.Action' has no member 'watchHanyi'
+417 |     func testHanyiWatchCommandPassesWatchDirectoryWhenGiven() {
+418 |         let command = FontInstallCommand.make(
+419 |             action: .watchHanyi,
+    |                      `- error: type 'FontInstallCommand.Action' has no member 'watchHanyi'
+420 |             script: script,
+421 |             destination: destination,
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:433:23: error: cannot find 'FontWatchEvent' in scope
+431 | 
+432 |     func testHanyiWatchStatesMapToPaneText() throws {
+433 |         let waiting = FontWatchEvent(state: "waiting", path: nil, family: nil,
+    |                       `- error: cannot find 'FontWatchEvent' in scope
+434 |                                      message: "正在等待你下载汉仪空山楷到 /tmp/x（最长 300 秒）…")
+435 |         XCTAssertEqual(FontInstaller.progressText(for: waiting), waiting.message,
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:435:38: error: type 'FontInstaller' has no member 'progressText'
+433 |         let waiting = FontWatchEvent(state: "waiting", path: nil, family: nil,
+434 |                                      message: "正在等待你下载汉仪空山楷到 /tmp/x（最长 300 秒）…")
+435 |         XCTAssertEqual(FontInstaller.progressText(for: waiting), waiting.message,
+    |                                      `- error: type 'FontInstaller' has no member 'progressText'
+436 |                        "waiting 直接显示脚本报的目录与时长")
+437 | 
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:438:21: error: cannot find 'FontWatchEvent' in scope
+436 |                        "waiting 直接显示脚本报的目录与时长")
+437 | 
+438 |         let found = FontWatchEvent(state: "found", path: "/tmp/x/HYKongShanKai.zip",
+    |                     `- error: cannot find 'FontWatchEvent' in scope
+439 |                                    family: nil, message: "发现新文件：HYKongShanKai.zip（1 字节）")
+440 |         XCTAssertEqual(FontInstaller.progressText(for: found), "发现新文件：HYKongShanKai.zip，正在校验…")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:440:38: error: type 'FontInstaller' has no member 'progressText'
+438 |         let found = FontWatchEvent(state: "found", path: "/tmp/x/HYKongShanKai.zip",
+439 |                                    family: nil, message: "发现新文件：HYKongShanKai.zip（1 字节）")
+440 |         XCTAssertEqual(FontInstaller.progressText(for: found), "发现新文件：HYKongShanKai.zip，正在校验…")
+    |                                      `- error: type 'FontInstaller' has no member 'progressText'
+441 | 
+442 |         let rejected = FontWatchEvent(state: "rejected", path: "/tmp/x/some-sans.ttf",
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:442:24: error: cannot find 'FontWatchEvent' in scope
+440 |         XCTAssertEqual(FontInstaller.progressText(for: found), "发现新文件：HYKongShanKai.zip，正在校验…")
+441 | 
+442 |         let rejected = FontWatchEvent(state: "rejected", path: "/tmp/x/some-sans.ttf",
+    |                        `- error: cannot find 'FontWatchEvent' in scope
+443 |                                       family: "Other Sans", message: "没装")
+444 |         XCTAssertEqual(FontInstaller.progressText(for: rejected),
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:444:38: error: type 'FontInstaller' has no member 'progressText'
+442 |         let rejected = FontWatchEvent(state: "rejected", path: "/tmp/x/some-sans.ttf",
+443 |                                       family: "Other Sans", message: "没装")
+444 |         XCTAssertEqual(FontInstaller.progressText(for: rejected),
+    |                                      `- error: type 'FontInstaller' has no member 'progressText'
+445 |                        "已跳过 some-sans.ttf：不是汉仪空山楷（读到 Other Sans）。继续等待…")
+446 | 
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:447:37: error: cannot find 'FontWatchEvent' in scope
+445 |                        "已跳过 some-sans.ttf：不是汉仪空山楷（读到 Other Sans）。继续等待…")
+446 | 
+447 |         let rejectedWithoutFamily = FontWatchEvent(state: "rejected", path: "/tmp/x/x.ttf",
+    |                                     `- error: cannot find 'FontWatchEvent' in scope
+448 |                                                    family: nil, message: "没装")
+449 |         XCTAssertEqual(FontInstaller.progressText(for: rejectedWithoutFamily),
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:449:38: error: type 'FontInstaller' has no member 'progressText'
+447 |         let rejectedWithoutFamily = FontWatchEvent(state: "rejected", path: "/tmp/x/x.ttf",
+448 |                                                    family: nil, message: "没装")
+449 |         XCTAssertEqual(FontInstaller.progressText(for: rejectedWithoutFamily),
+    |                                      `- error: type 'FontInstaller' has no member 'progressText'
+450 |                        "已跳过 x.ttf：不是汉仪空山楷。继续等待…")
+451 | 
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:454:49: error: cannot find 'FontWatchEvent' in scope
+452 |         for state in ["installed", "timeout", "cancelled"] {
+453 |             XCTAssertNil(
+454 |                 FontInstaller.progressText(for: FontWatchEvent(state: state, path: nil, family: nil, message: nil)),
+    |                                                 `- error: cannot find 'FontWatchEvent' in scope
+455 |                 "\(state) 是收尾状态，由脚本最后那份报告统一渲染"
+456 |             )
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:454:31: error: type 'FontInstaller' has no member 'progressText'
+452 |         for state in ["installed", "timeout", "cancelled"] {
+453 |             XCTAssertNil(
+454 |                 FontInstaller.progressText(for: FontWatchEvent(state: state, path: nil, family: nil, message: nil)),
+    |                               `- error: type 'FontInstaller' has no member 'progressText'
+455 |                 "\(state) 是收尾状态，由脚本最后那份报告统一渲染"
+456 |             )
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:473:13: error: cannot find 'FontWatchEvent' in scope
+471 |         let runner = StubFontRunner(results: [.ok(kongshanJSON)])
+472 |         runner.events = [
+473 |             FontWatchEvent(state: "waiting", path: nil, family: nil, message: "正在等待…"),
+    |             `- error: cannot find 'FontWatchEvent' in scope
+474 |             FontWatchEvent(state: "found", path: "/tmp/x/HYKongShanKai_J.ttf", family: nil, message: nil),
+475 |         ]
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:474:13: error: cannot find 'FontWatchEvent' in scope
+472 |         runner.events = [
+473 |             FontWatchEvent(state: "waiting", path: nil, family: nil, message: "正在等待…"),
+474 |             FontWatchEvent(state: "found", path: "/tmp/x/HYKongShanKai_J.ttf", family: nil, message: nil),
+    |             `- error: cannot find 'FontWatchEvent' in scope
+475 |         ]
+476 |         var registered: [URL] = []
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:484:41: error: value of type 'FontInstaller' has no member 'watchHanyiDownload'
+482 |         )
+483 | 
+484 |         let installed = await installer.watchHanyiDownload()
+    |                                         `- error: value of type 'FontInstaller' has no member 'watchHanyiDownload'
+485 | 
+486 |         XCTAssertTrue(installed)
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:488:34: error: value of type 'FontInstaller' has no member 'watchEvents'
+486 |         XCTAssertTrue(installed)
+487 |         XCTAssertEqual(runner.commands.last?.arguments[1], "--hanyi")
+488 |         XCTAssertEqual(installer.watchEvents.map(\.state), ["waiting", "found"],
+    |                                  `- error: value of type 'FontInstaller' has no member 'watchEvents'
+489 |                        "脚本每报一个状态就要能被界面看到")
+490 |         XCTAssertEqual(registered.map(\.path), ["/tmp/silvics-fonts/HYKongShanKai_J.ttf"])
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:488:50: error: cannot infer key path type from context; consider explicitly specifying a root type
+486 |         XCTAssertTrue(installed)
+487 |         XCTAssertEqual(runner.commands.last?.arguments[1], "--hanyi")
+488 |         XCTAssertEqual(installer.watchEvents.map(\.state), ["waiting", "found"],
+    |                                                  `- error: cannot infer key path type from context; consider explicitly specifying a root type
+489 |                        "脚本每报一个状态就要能被界面看到")
+490 |         XCTAssertEqual(registered.map(\.path), ["/tmp/silvics-fonts/HYKongShanKai_J.ttf"])
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:488:60: error: dictionary of type 'T' cannot be used with array literal
+486 |         XCTAssertTrue(installed)
+487 |         XCTAssertEqual(runner.commands.last?.arguments[1], "--hanyi")
+488 |         XCTAssertEqual(installer.watchEvents.map(\.state), ["waiting", "found"],
+    |                                                            |- error: dictionary of type 'T' cannot be used with array literal
+    |                                                            `- note: did you mean to use a dictionary literal instead?
+489 |                        "脚本每报一个状态就要能被界面看到")
+490 |         XCTAssertEqual(registered.map(\.path), ["/tmp/silvics-fonts/HYKongShanKai_J.ttf"])
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:516:41: error: value of type 'FontInstaller' has no member 'watchHanyiDownload'
+514 |         )
+515 | 
+516 |         let installed = await installer.watchHanyiDownload()
+    |                                         `- error: value of type 'FontInstaller' has no member 'watchHanyiDownload'
+517 | 
+518 |         XCTAssertFalse(installed)
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:523:34: error: value of type 'FontInstaller' has no member 'isWatchingHanyi'
+521 |         }
+522 |         XCTAssertTrue(message.contains("www.hanyi.com.cn/productdetail?id=9024"), message)
+523 |         XCTAssertFalse(installer.isWatchingHanyi)
+    |                                  `- error: value of type 'FontInstaller' has no member 'isWatchingHanyi'
+524 |     }
+525 | 
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:542:43: error: value of type 'FontInstaller' has no member 'watchHanyiDownload'
+540 |         )
+541 | 
+542 |         let task = Task { await installer.watchHanyiDownload() }
+    |                                           `- error: value of type 'FontInstaller' has no member 'watchHanyiDownload'
+543 |         try await Task.sleep(nanoseconds: 200_000_000)
+544 |         XCTAssertTrue(installer.isWatchingHanyi, "等待期间界面要能显示进度")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:544:33: error: cannot convert value of type '_' to expected argument type 'Bool'
+542 |         let task = Task { await installer.watchHanyiDownload() }
+543 |         try await Task.sleep(nanoseconds: 200_000_000)
+544 |         XCTAssertTrue(installer.isWatchingHanyi, "等待期间界面要能显示进度")
+    |                                 `- error: cannot convert value of type '_' to expected argument type 'Bool'
+545 | 
+546 |         installer.cancelHanyiWatch()
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:544:33: error: value of type 'FontInstaller' has no member 'isWatchingHanyi'
+542 |         let task = Task { await installer.watchHanyiDownload() }
+543 |         try await Task.sleep(nanoseconds: 200_000_000)
+544 |         XCTAssertTrue(installer.isWatchingHanyi, "等待期间界面要能显示进度")
+    |                                 `- error: value of type 'FontInstaller' has no member 'isWatchingHanyi'
+545 | 
+546 |         installer.cancelHanyiWatch()
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:546:19: error: value of type 'FontInstaller' has no member 'cancelHanyiWatch'
+544 |         XCTAssertTrue(installer.isWatchingHanyi, "等待期间界面要能显示进度")
+545 | 
+546 |         installer.cancelHanyiWatch()
+    |                   `- error: value of type 'FontInstaller' has no member 'cancelHanyiWatch'
+547 |         let installed = await task.value
+548 | 
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:552:34: error: value of type 'FontInstaller' has no member 'isWatchingHanyi'
+550 |         XCTAssertEqual(runner.cancelCount, 1, "取消要真的把进程停掉，不留盯目录的进程")
+551 |         XCTAssertEqual(installer.phase, .idle, "取消不是失败：不该留红字")
+552 |         XCTAssertFalse(installer.isWatchingHanyi)
+    |                                  `- error: value of type 'FontInstaller' has no member 'isWatchingHanyi'
+553 |     }
+554 | 
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:547:25: warning: no 'async' operations occur within 'await' expression [#UnnecessaryEffectMarker]
+545 | 
+546 |         installer.cancelHanyiWatch()
+547 |         let installed = await task.value
+    |                         `- warning: no 'async' operations occur within 'await' expression [#UnnecessaryEffectMarker]
+548 | 
+549 |         XCTAssertFalse(installed)
+
+[#UnnecessaryEffectMarker]: <https://docs.swift.org/compiler/documentation/diagnostics/unnecessary-effect-marker>
+Failed frontend command:
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi
+    builtin-SwiftPerFileCompile FontInstallationTests.swift
+
+/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swift-frontend -frontend -c /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/AITests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/AppearanceTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ClipAITests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ClipAttachmentTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ClipFoundationTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ClipPDFTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ClipStoreTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ClipSyncTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/CodeLexerTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ConflictTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/EditorClipTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/EditorComposeRenderTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/EditorIMETests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/EditorIndentTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/EditorKitTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/EditorTyporaModeTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/EditorUXTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/EditorUndoTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontFixtureBuilder.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallScriptTests.swift -primary-file /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/GitSyncTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/InlineImageRenderTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue50Tests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue58AIConversationLinkTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue58ImageStyleTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue58InlineMarkRevealTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue58LinkInsertTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue58ListMarkerColumnTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue58ListRowHeightTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue58SelectionQuoteTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue58WikiTypingTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue60LowPriorityTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue60SetextHeadingTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue60SpacingTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue60TableHeaderTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue61ElementMatrixTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue61PrefixEditTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/Issue62ClipEditTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/JournalBackdateTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/JournalMergeTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/JournalSurfaceTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/JournalSyntaxMarkerTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/JournalTemplateManagementTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/JournalTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/LineDiffTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/LineMergeTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ListRenderingTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/MentionDatabaseTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/MentionTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/NavigationTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/NoteTypeTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/NoteWriterTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/OffscreenCaptureTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ProviderLocalTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/ProviderTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/SyncSettingsTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/TableRenderingTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/TagAndListTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/TempVault.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/VaultTests.swift -emit-dependencies-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/FontInstallationTests.d -emit-const-values-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/FontInstallationTests.swiftconstvalues -emit-reference-dependencies-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/FontInstallationTests.swiftdeps -serialize-diagnostics-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/FontInstallationTests.dia -target arm64-apple-macos14.0 -disable-cross-import-overlay-search -load-resolved-plugin /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins/libFoundationMacros.dylib\#/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/swift-plugin-server\#FoundationMacros -load-resolved-plugin /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins/libObservationMacros.dylib\#/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/swift-plugin-server\#ObservationMacros -load-resolved-plugin /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins/libPreviewsMacros.dylib\#/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/swift-plugin-server\#PreviewsMacros -load-resolved-plugin /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins/libSwiftMacros.dylib\#/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/swift-plugin-server\#SwiftMacros -load-resolved-plugin /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib/swift/host/plugins/libSwiftUIMacros.dylib\#/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/bin/swift-plugin-server\#SwiftUIMacros -disable-implicit-swift-modules -Xcc -fno-implicit-modules -Xcc -fno-implicit-module-maps -explicit-swift-module-map-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-dependencies-1.json -Xllvm -aarch64-use-tbi -enable-objc-interop -stack-check -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -I /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -module-cache-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -no-color-diagnostics -Xcc -fno-color-diagnostics -enable-testing -g -debug-info-format\=dwarf -dwarf-version\=4 -swift-version 5 -Onone -D DEBUG -serialize-debugging-options -enable-experimental-feature DebugDescriptionMacro -enable-bare-slash-regex -empty-abi-descriptor -validate-clang-modules-once -clang-build-session-file /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/ModuleCache.noindex/Session.modulevalidation -Xcc -working-directory -Xcc /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi -enable-anonymous-context-mangled-names -file-compilation-dir /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-cmark/src/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-cmark/extensions/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include/module.modulemap -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -Xcc -ivfsstatcache -Xcc /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-generated-files.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-own-target-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics-47d1cf2e8e30bf59f455cfdee60e08ca-VFS/all-product-headers.yaml -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-project-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-cmark/src/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-cmark/extensions/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources-normal/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources -Xcc -DDEBUG\=1 -no-auto-bridging-header-chaining -module-name SilvicsTests -const-gather-protocols-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests_const_extract_protocols.json -disable-clang-spi -clang-target arm64-apple-macos27.2 -target-sdk-version 27.2 -target-sdk-name macosx27.2 -in-process-plugin-server-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/libSwiftInProcPluginServer.dylib -o /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/FontInstallationTests.o -debug-module-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftmodule -index-unit-output-path /Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/FontInstallationTests.o -index-store-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/Index.noindex/DataStore -index-system-modules
+SwiftEmitModule normal arm64 Emitting\ module\ for\ SilvicsTests (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi
+    
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:642:18: error: cannot find type 'FontWatchEvent' in scope
+640 | 
+641 |     /// 跑之前先「报」给调用方的进度事件（模拟 --hanyi 往 stderr 写的那几行）。
+642 |     var events: [FontWatchEvent] = []
+    |                  `- error: cannot find type 'FontWatchEvent' in scope
+643 | 
+644 |     private let queue = DispatchQueue(label: "silvics.tests.stub-font-runner")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift:663:29: error: cannot find type 'FontWatchEvent' in scope
+661 |     func run(
+662 |         _ command: FontInstallCommand,
+663 |         onEvent: @Sendable (FontWatchEvent) -> Void
+    |                             `- error: cannot find type 'FontWatchEvent' in scope
+664 |     ) async -> FontCommandResult {
+665 |         for event in events {
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SDKExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+
+Test session results, code coverage, and logs:
+	/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/Logs/Test/Test-Silvics-2026.12.01_19-28-16-+0800.xcresult
+
+Testing failed:
+	Cannot find type 'FontWatchEvent' in scope
+	Cannot find type 'FontWatchEvent' in scope
+	Cannot find type 'FontWatchEvent' in scope
+	Type 'Array<FontInstallAction>.ArrayLiteralElement' (aka 'FontInstallAction') has no member 'watchHanyiDownload'
+	Type 'FontInstallCommand.Action' has no member 'watchHanyi'
+	Extra argument 'watchDirectory' in call
+	Type 'FontInstallCommand.Action' has no member 'watchHanyi'
+	Cannot find 'FontWatchEvent' in scope
+	Type 'FontInstaller' has no member 'progressText'
+	Cannot find 'FontWatchEvent' in scope
+	Type 'FontInstaller' has no member 'progressText'
+	Cannot find 'FontWatchEvent' in scope
+	Type 'FontInstaller' has no member 'progressText'
+	Cannot find 'FontWatchEvent' in scope
+	Type 'FontInstaller' has no member 'progressText'
+	Cannot find 'FontWatchEvent' in scope
+	Type 'FontInstaller' has no member 'progressText'
+	Cannot find 'FontWatchEvent' in scope
+	Cannot find 'FontWatchEvent' in scope
+	Value of type 'FontInstaller' has no member 'watchHanyiDownload'
+	Value of type 'FontInstaller' has no member 'watchEvents'
+	Cannot infer key path type from context; consider explicitly specifying a root type
+	Dictionary of type 'T' cannot be used with array literal
+	Value of type 'FontInstaller' has no member 'watchHanyiDownload'
+	Value of type 'FontInstaller' has no member 'isWatchingHanyi'
+	Value of type 'FontInstaller' has no member 'watchHanyiDownload'
+	Cannot convert value of type '_' to expected argument type 'Bool'
+	Value of type 'FontInstaller' has no member 'isWatchingHanyi'
+	Value of type 'FontInstaller' has no member 'cancelHanyiWatch'
+	Value of type 'FontInstaller' has no member 'isWatchingHanyi'
+	Testing cancelled because the build failed.
+
+** TEST FAILED **
+
+
+The following build commands failed:
+	SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift (in target 'SilvicsTests' from project 'Silvics')
+	SwiftCompile normal arm64 Compiling\ FontInstallationTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Tests/SilvicsTests/FontInstallationTests.swift (in target 'SilvicsTests' from project 'Silvics')
+	Testing project Silvics with scheme Silvics
+(3 failures)

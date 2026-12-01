@@ -1,0 +1,164 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug -destination platform=macOS -derivedDataPath .build CODE_SIGNING_ALLOWED=NO "-only-testing:SilvicsTests/FontInstallScriptTests" test
+
+Build settings from command line:
+    CODE_SIGNING_ALLOWED = NO
+
+Resolve Package Graph
+
+
+Resolved source packages:
+  GRDB: https://github.com/groue/GRDB.swift @ 7.12.1
+  cmark-gfm: https://github.com/swiftlang/swift-cmark.git @ 0.9.0
+  swift-markdown: https://github.com/swiftlang/swift-markdown @ 0.9.0
+
+--- xcodebuild: WARNING: Using the first of multiple matching destinations:
+{ platform:macOS, arch:arm64, id:00008112-000151C0368A201E, name:My Mac }
+{ platform:macOS, arch:x86_64, id:00008112-000151C0368A201E, name:My Mac }
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+ComputeTargetDependencyGraph
+note: Building targets in dependency order
+note: Target dependency graph (13 targets)
+    Target 'SilvicsTests' in project 'Silvics'
+        ➜ Explicit dependency on target 'Silvics' in project 'Silvics'
+    Target 'Silvics' in project 'Silvics'
+        ➜ Explicit dependency on target 'GRDB-product' in project 'GRDB'
+        ➜ Explicit dependency on target 'Markdown-product' in project 'swift-markdown'
+    Target 'Markdown-product' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'Markdown' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'CAtomic' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+    Target 'Markdown' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'CAtomic' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+    Target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm-extensions' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm' in project 'cmark-gfm' (no dependencies)
+    Target 'CAtomic' in project 'swift-markdown' (no dependencies)
+    Target 'GRDB-product' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB_GRDB' in project 'GRDB'
+    Target 'GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB_GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDBSQLite' in project 'GRDB'
+    Target 'GRDBSQLite' in project 'GRDB' (no dependencies)
+    Target 'GRDB_GRDB' in project 'GRDB' (no dependencies)
+
+GatherProvisioningInputs
+
+CreateBuildDescription
+
+ClangStatCache /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/Silvics.xcodeproj
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -o /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache
+
+CpResource /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Resources/install-fonts.sh /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/scripts/install-fonts.sh (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/scripts/install-fonts.sh /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Resources
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/SDKExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+2026-12-01 19:26:37.372356+0800 Silvics[70574:40695950] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 19:26:37.372630+0800 Silvics[70574:40695950] [Application] Error registering app with AppIntents framework: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 19:26:37.533488+0800 Silvics[70574:40695916] ApplePersistenceIgnoreState: Existing state will not be touched. New state will be written to /var/folders/hk/fczf4j257n7c141222v5fhg00000gn/T/com.silvics.app.savedState
+2026-12-01 19:26:38.291568+0800 Silvics[70574:40696664] [Common] Unable to obtain a task name port right for pid 421: (os/kern) failure (0x5)
+2026-12-01 19:26:38.389936+0800 Silvics[70574:40695973] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 19:26:38.390022+0800 Silvics[70574:40695973] [Connection] Unable to re-register with Process Instance Registry, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+Test Suite 'Selected tests' started at 2026-12-01 19:26:38.445.
+Test Suite 'SilvicsTests.xctest' started at 2026-12-01 19:26:38.446.
+Test Suite 'FontInstallScriptTests' started at 2026-12-01 19:26:38.446.
+Test Case '-[SilvicsTests.FontInstallScriptTests testAcceptsTTCCollection]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testAcceptsTTCCollection]' passed (0.173 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testCheckExitsOneWhenOnlyOneFamilyIsInstalled]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testCheckExitsOneWhenOnlyOneFamilyIsInstalled]' passed (0.090 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testCheckReportsMissingFamiliesAndExitsOne]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testCheckReportsMissingFamiliesAndExitsOne]' passed (0.050 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testCheckResolvesFamilyWeightAndPostScriptWhenInstalled]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testCheckResolvesFamilyWeightAndPostScriptWhenInstalled]' passed (0.145 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testDefaultDestinationIsHomeLibraryFonts]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testDefaultDestinationIsHomeLibraryFonts]' passed (0.126 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromFileInstallsAndSecondRunIsIdempotent]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromFileInstallsAndSecondRunIsIdempotent]' passed (0.232 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromFileRefusesExistingDifferentFile]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromFileRefusesExistingDifferentFile]' passed (0.188 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromFileRefusesNonFontFile]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromFileRefusesNonFontFile]' passed (0.049 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipIgnoresAppleDoubleEntries]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipIgnoresAppleDoubleEntries]' passed (0.119 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipInstallsTheSingleFontInside]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipInstallsTheSingleFontInside]' passed (0.113 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipRefusesUnsafeEntryNames]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipRefusesUnsafeEntryNames]' passed (0.138 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipWithoutFontIsRejected]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipWithoutFontIsRejected]' passed (0.062 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipWithTwoFontsListsBothNames]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testFromZipWithTwoFontsListsBothNames]' passed (0.064 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testHumanReadableCheckNamesBothFamilies]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testHumanReadableCheckNamesBothFamilies]' passed (0.016 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testMultipleWeightsAreListedAndRegularIsPreferred]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testMultipleWeightsAreListedAndRegularIsPreferred]' passed (0.110 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testOnlyLightWeightStillCountsAsInstalled]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testOnlyLightWeightStillCountsAsInstalled]' passed (0.079 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testRefusesSystemLibraryDestination]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testRefusesSystemLibraryDestination]' passed (0.005 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testTraditionalChineseFamilyNameIsRecognised]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testTraditionalChineseFamilyNameIsRecognised]' passed (0.080 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testUnknownArgumentIsUsageError]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testUnknownArgumentIsUsageError]' passed (0.005 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchDirectoryMustExist]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchDirectoryMustExist]' passed (0.016 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchIgnoresPreexistingAndPartialFiles]' started.
+2026-12-01 19:26:40.522391+0800 Silvics[70574:40695974] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 19:26:40.522472+0800 Silvics[70574:40695974] [Connection] Unable to re-register with Process Instance Registry, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 19:26:44.788949+0800 Silvics[70574:40695974] [Connection] Will NOT re-try to establish the connection
+2026-12-01 19:26:44.789032+0800 Silvics[70574:40695974] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 19:26:44.789067+0800 Silvics[70574:40695974] [Connection] Unable to re-register with Process Instance Registry, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchIgnoresPreexistingAndPartialFiles]' passed (5.262 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchRejectsWrongFamilyThenInstallsTheMatchingFile]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchRejectsWrongFamilyThenInstallsTheMatchingFile]' passed (7.530 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchSkipsWhenFamilyIsAlreadyInstalled]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchSkipsWhenFamilyIsAlreadyInstalled]' passed (0.107 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchTimesOutAndNamesThePage]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testWatchTimesOutAndNamesThePage]' passed (3.197 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testWenkaiInstallFromLocalFixtureSkipsNetwork]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testWenkaiInstallFromLocalFixtureSkipsNetwork]' passed (0.308 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testWenkaiRejectsDownloadWithoutExpectedFontName]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testWenkaiRejectsDownloadWithoutExpectedFontName]' passed (0.117 seconds).
+Test Case '-[SilvicsTests.FontInstallScriptTests testWenkaiRejectsTooSmallDownload]' started.
+Test Case '-[SilvicsTests.FontInstallScriptTests testWenkaiRejectsTooSmallDownload]' passed (0.053 seconds).
+Test Suite 'FontInstallScriptTests' passed at 2026-12-01 19:26:56.889.
+	 Executed 27 tests, with 0 failures (0 unexpected) in 18.435 (18.443) seconds
+Test Suite 'SilvicsTests.xctest' passed at 2026-12-01 19:26:56.889.
+	 Executed 27 tests, with 0 failures (0 unexpected) in 18.435 (18.443) seconds
+Test Suite 'Selected tests' passed at 2026-12-01 19:26:56.889.
+	 Executed 27 tests, with 0 failures (0 unexpected) in 18.435 (18.444) seconds
+2026-12-01 19:26:57.180 xcodebuild[70507:40695558] [MT] IDETestOperationsObserverDebug: 20.197 elapsed -- Testing started completed.
+2026-12-01 19:26:57.180 xcodebuild[70507:40695558] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-01 19:26:57.180 xcodebuild[70507:40695558] [MT] IDETestOperationsObserverDebug: 20.197 sec, +20.197 sec -- end
+
+Test session results, code coverage, and logs:
+	/Volumes/WD_BLACK_2T/work/dev/Silvics-60-hanyi/.build/Logs/Test/Test-Silvics-2026.12.01_19-26-36-+0800.xcresult
+
+** TEST SUCCEEDED **
+
+Testing started
