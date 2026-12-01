@@ -131,6 +131,8 @@ scripts/release.sh --check-upload    # 验证上传通道
 - 正文是唯一真相。`note.body` 之外的表（link / mention / tag / FTS）都是索引，任何时候都能从正文重建。
 - `[[ ]]` 解析用自写的 `WikiScanner`，不要改成 swift-markdown 自定义语法。
 - `NSTextView.isRichText` 必须保持 `true`。
+- **压宽的块级前缀（缩进 / 列表 / 待办 / 引用 / 标题）不得成为插入点落点。** 它们字符还在正文里、屏幕上看不见：一落进去打字就是在标记中间插字（`- [ ]乙 甲`，复选框整段消失），退格会逐字符啃出 `[ ] 甲` 这种半截。吸附与整段删除走 `CollapsedPrefix`（区间 / 吸附 / 删除都是纯函数，不碰 `NSTextView`），挂在 `EditorTextView.insertionPrefixes` + `Coordinator.snapSelectionToCollapsedPrefix` 上。
+- 新增一类折叠前缀必须登记进 `CollapsedPrefix.ranges(in:)`，并同时补「点内部 / 打字 / 退格」三条用例。**围栏行、表格分隔行、行内标记不在此列**：它们靠「光标进段露源码」（S62 / S65 / S66），插入点必须能落进定界符，不吸附也不整段删。
 - App Sandbox 保持关闭，否则连不上本地 Ollama。
 - `link` 与 `mention` 表的位置列名是 `location`，不要用 SQLite 保留字 `offset`。
 - `resolveAllLinks` 必须把 `alias` 表算进去，唯一入口是 `linkTargets(in:)`。
