@@ -81,6 +81,28 @@ extension AppState {
         }
     }
 
+    // MARK: - 正文编辑会话
+
+    /// 开始编辑当前剪藏的正文。只对剪藏生效：普通笔记、日记直接忽略。
+    func beginClipBodyEdit() {
+        guard let note = current, note.type == NoteTypes.clipID else { return }
+        clipEditingNoteID = note.id
+        clipDraftBody = note.body
+    }
+
+    /// 结束编辑并保存。没有会话时直接返回（幂等）。
+    ///
+    /// 保存按记下来的 id 走，不用 `current`：切笔记时 `current` 已经是新那一篇了。
+    /// 落库是异步的（要先把正文里的远程图片落到本地），所以这里只起不守。
+    func endClipBodyEdit() {
+        guard let id = clipEditingNoteID else { return }
+        let draft = clipDraftBody
+        clipEditingNoteID = nil
+        // 只和库里比：视图快照可能停在打开那一刻，库里才是真相。
+        guard let stored = (try? repo.clip(id: id))?.body, draft != stored else { return }
+        Task { await updateClipBody(id: id, body: draft) }
+    }
+
     func updateClipBody(id: String, body: String) async {
         do {
             // 重新保存正文也可能带进来新的远程图片（编辑时粘贴、或旧剪藏）。
@@ -95,6 +117,9 @@ extension AppState {
                 current = updated
                 lastSavedBody = updated.body
             }
+            // 图片落本地会改写路径。正在编辑的还是这一篇就把草稿对齐落库后的正文，
+            // 否则草稿永远比库里脏，下次退出又白写一遍库。
+            if clipEditingNoteID == id { clipDraftBody = updated.body }
             refreshClips()
         } catch {
             statusMessage = "保存正文失败：\(error.localizedDescription)"

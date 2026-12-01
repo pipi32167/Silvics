@@ -77,6 +77,18 @@ final class AppState: ObservableObject {
     @Published var clipTotalCount: Int = 0
     @Published var clipArchivedCount: Int = 0
 
+    /// 正在编辑正文的剪藏 id。nil 表示不在编辑。
+    ///
+    /// 编辑会话放这里，不放剪藏阅读视图的 `@State`：视图重建、切笔记都会把本地状态
+    /// 连同「正在改哪一篇」一起丢掉，保存就没法发生（issue #62）。
+    /// 只由 `beginClipBodyEdit` / `endClipBodyEdit` 改（见 `ClipState.swift`）。
+    @Published var clipEditingNoteID: String?
+    /// 编辑中的草稿。键入由编辑器的 `onChange` 回填，落库只发生在退出编辑态。
+    @Published var clipDraftBody: String = ""
+
+    /// 是否正在编辑剪藏正文。阅读视图按它决定可编辑与按钮文案。
+    var isEditingClipBody: Bool { clipEditingNoteID != nil }
+
     /// 待整理：正文已存、模型还没整理完。
     var clipPendingCount: Int { clipSummaries.filter { $0.aiState != .done }.count }
     @Published var isShowingNewClip: Bool = false
@@ -427,6 +439,9 @@ final class AppState: ObservableObject {
     }
 
     func loadNote(id: String) {
+        // 有的入口（切范围、同步重载）直接换 `current`，不走 `select`。
+        // 换了另一篇就收掉编辑会话，免得草稿落在这一篇上。
+        if let editing = clipEditingNoteID, editing != id { endClipBodyEdit() }
         do {
             guard let note = try repo.note(id: id) else {
                 current = nil
@@ -456,6 +471,8 @@ final class AppState: ObservableObject {
 
     func select(_ id: String?) {
         guard let id else { return }
+        // 编辑中直接点别的笔记 / 剪藏也要先把正文存下去。
+        endClipBodyEdit()
         flushPendingSave()
         selection = id
         loadNote(id: id)

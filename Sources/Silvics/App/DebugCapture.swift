@@ -453,6 +453,55 @@ enum DebugCapture {
         }
     }
 
+    /// 仅取证：`SILVICS_SELFTEST=clip-edit`（issue #62）。
+    ///
+    /// 走真链路：打开剪藏 → `beginClipBodyEdit` → 在真编辑器上 `insertText` →
+    /// `endClipBodyEdit` → 读库复核。日志一行够判：`before=` / `after=` / `db=` / `saved=`。
+    /// 收尾存一张只读态图，证明退出编辑后正文回到了渲染态。
+    @MainActor
+    static func runClipBodyEditSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[clip-edit] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let clip = app.current, clip.type == NoteTypes.clipID else {
+                log("当前不是剪藏：\(app.current?.title ?? "nil")，用 SILVICS_SELECT_CLIP 选一篇")
+                return
+            }
+            let before = clip.body
+            let mark = "\n【#62 编辑生效】"
+
+            app.beginClipBodyEdit()
+            // 切到编辑态是换一个编辑器（`.id` 带编辑态），等它建好再找视图。
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            window.makeFirstResponder(editor)
+            editor.setSelectedRange(NSRange(location: (editor.string as NSString).length, length: 0))
+            editor.insertText(mark, replacementRange: NSRange(location: NSNotFound, length: 0))
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            log("编辑中 可编辑=\(editor.isEditable) 视图尾=\(tail(editor.string, 14))"
+                + " 草稿尾=\(tail(app.clipDraftBody, 14))")
+
+            app.endClipBodyEdit()
+            try? await Task.sleep(nanoseconds: 800_000_000)
+
+            let stored = (try? app.repo.clip(id: clip.id))?.body ?? "nil"
+            let saved = stored.hasSuffix(mark)
+            log("before=\(tail(before, 14)) after=\(tail(app.current?.body ?? "nil", 14))"
+                + " db=\(tail(stored, 14)) saved=\(saved)")
+            NSApp.activate(ignoringOtherApps: true)
+            capture("clip-edit")
+
+            if ProcessInfo.processInfo.environment["SILVICS_QUIT_AFTER_SELFTEST"] == "1" {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                NSApp.terminate(nil)
+            }
+        }
+    }
+
     @MainActor
     private static func seedAIConversation(_ app: AppState) {
         let noteID = app.aiSessionID
@@ -1185,6 +1234,7 @@ enum DebugCapture {
         case "undo-same": runUndoSameNoteSelfTest(app)
         case "undo-switch": runUndoSwitchSelfTest(app)
         case "clip-switch": runClipSwitchProbe(app)
+        case "clip-edit": runClipBodyEditSelfTest(app)
         case "enter-continue": runEnterContinueProbe(app)
         case "undo-rename": runUndoRenameSelfTest(app)
         case "undo-spaced": runUndoSpacedSelfTest(app)
