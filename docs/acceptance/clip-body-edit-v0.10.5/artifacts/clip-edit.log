@@ -1,0 +1,7 @@
+sandbox_extension_issue_file_to_process failed for /tmp/reports/silvics-62/Silvics62.app: 1 (Operation not permitted)
+2026-12-01 11:46:51.072 Silvics62[45995:37858416] WARNING: Application performed a reentrant operation in its NSTableView delegate. This warning will become an assert in the future.
+[Silvics] seeded 22 notes
+[Silvics] selftest=clip-edit seed=true window=2
+[Silvics] captured /tmp/reports/silvics-62/out.png (900x600)
+[Silvics] captured /tmp/reports/silvics-62/out-clip-edit-typing.png (900x600)
+[Silvics] captured /tmp/reports/silvics-62/out-clip-edit.png (900x600)
