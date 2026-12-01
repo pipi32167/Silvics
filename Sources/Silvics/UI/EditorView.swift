@@ -1563,8 +1563,9 @@ struct NoteEditorView: NSViewRepresentable {
         private var lastCaretParagraph: NSRange?
         /// 行内标记按「光标是否落在这一处」切，同一段内挪光标也要重刷，所以要记选区。
         private var lastCaretKey: String = "none"
-        /// 上一次「光标是否落在围栏行上」的结论。两者一换要整篇重排一次（S65 / S83）。
-        private var lastFenceCaretActive = false
+        /// 上一次光标落在哪条围栏行上（不相交为 nil）。换了一条就要整篇重排一次（S65 / S83）。
+        /// 记区间而不是布尔：从一条围栏行直接移到另一条时布尔值不变，会漏掉新进的那条的几何还原。
+        private var lastFenceCaretRange: NSRange?
 
         /// 吸附自己也在改选区，回调会重入一次，用它挡住。
         private var isSnappingSelection = false
@@ -2044,7 +2045,7 @@ struct NoteEditorView: NSViewRepresentable {
             lastHeadingMarkers = spans.headingMarkers
             lastCaretParagraph = caretParagraph
             lastCaretKey = caret.map { "\($0.location)-\($0.length)" } ?? "none"
-            lastFenceCaretActive = isFenceCaretParagraph(caretParagraph)
+            lastFenceCaretRange = fenceCaretRange(for: caretParagraph)
             // 块底色由视图自绘，区间变了要重画。
             textView.codeBlockRanges = spans.codeBlocks
             textView.setListMarkers(listMarkers, parsedFrom: text)
@@ -2220,10 +2221,11 @@ struct NoteEditorView: NSViewRepresentable {
                 return
             }
 
-            // 光标进出围栏行：折殁态（0.1 pt 字号、1 pt 行高）与露出态（代码字号、正文行高）
-            // 差一整行，`applyFenceLines` 只改属性不动几何 —— 只补字色会留下 1 pt 高的插入点框，
-            // 光标看不见、打字直接改围栏。所以跟图片段落一样走一次整篇重排（进与出都要）。
-            if isFenceCaretParagraph(caretParagraph) != lastFenceCaretActive {
+            // 光标进出围栏行、或在两条围栏行之间直接移动：折殁态（0.1 pt 字号、1 pt 行高）与
+            // 露出态（代码字号、正文行高）差一整行，`applyFenceLines` 只改属性不动几何 ——
+            // 只补字色会留下 1 pt 高的插入点框，光标看不见、打字直接改围栏。所以跟图片段落一样
+            // 走一次整篇重排（进、出、换一条都要）。比的是「哪一条」而不是「在不在」。
+            if fenceCaretRange(for: caretParagraph) != lastFenceCaretRange {
                 restyle(force: true)
                 return
             }
@@ -2243,10 +2245,10 @@ struct NoteEditorView: NSViewRepresentable {
             textView.caretParagraph = caretParagraph
         }
 
-        /// 光标段落是不是某条围栏行（```` ```swift ```` / 收尾的 ```` ``` ````）。
-        private func isFenceCaretParagraph(_ range: NSRange?) -> Bool {
-            guard let range else { return false }
-            return lastFenceLines.contains { overlaps($0, range) }
+        /// 光标段落相交的那条围栏行（```` ```swift ```` / 收尾的 ```` ``` ````）；不在围栏行上则 nil。
+        private func fenceCaretRange(for caretParagraph: NSRange?) -> NSRange? {
+            guard let caretParagraph else { return nil }
+            return lastFenceLines.first { overlaps($0, caretParagraph) }
         }
 
         /// 光标段落是不是某个图片段落。

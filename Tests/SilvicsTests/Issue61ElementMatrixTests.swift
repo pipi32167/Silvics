@@ -231,6 +231,46 @@ final class Issue61ElementMatrixTests: XCTestCase {
         XCTAssertEqual(textView.string, text, "露出与折回都不许改正文")
     }
 
+    /// 从一条围栏行**直接**移到另一条：新进的那条也要整行恢复（S83）。
+    ///
+    /// 「光标在不在围栏行上」是一个布尔的话，围栏行 → 围栏行是 true → true 不变，判据不触发，
+    /// 新进的那条只被 `applyFenceLines` 补了字色：字号仍 0.1 pt、行高仍 1 pt、插入点框 1 pt，
+    /// 与 S83 的缺陷一致。所以判据要记「哪一条围栏行」，不是「在不在」。
+    @MainActor
+    func testCaretMovingBetweenTwoFenceLinesRevealsTheSecondOne() {
+        let text = "首段\n```swift\n甲\n```\n末尾段"
+        let ns = text as NSString
+        let (textView, _, _) = makeEditor(text)
+        let openFence = ns.range(of: "```swift").location
+        let closeFence = ns.range(of: "```", options: .backwards).location
+        let body = ns.range(of: "甲").location
+
+        // ① 光标进开头那条围栏行：整行恢复原文。
+        placeCaret(openFence + 2, in: textView)
+        let open = metrics(at: openFence, in: textView)
+        XCTAssertEqual(open.font, Theme.codeFont.pointSize, accuracy: 0.01, "开头围栏行要恢复代码字号")
+        XCTAssertEqual(open.lineHeight.max, 0, accuracy: 0.01, "开头围栏行行高回正文")
+        XCTAssertGreaterThan(caretHeight(at: openFence + 2, in: textView), 10, "开头围栏行插入点框要有正文那么高")
+
+        // ② 直接移到结尾那条围栏行（中间不经过正文段）。
+        placeCaret(closeFence + 1, in: textView)
+        let close = metrics(at: closeFence, in: textView)
+        XCTAssertEqual(close.font, Theme.codeFont.pointSize, accuracy: 0.01, "结尾围栏行也要恢复代码字号")
+        XCTAssertEqual(close.lineHeight.max, 0, accuracy: 0.01, "结尾围栏行行高回正文")
+        XCTAssertGreaterThan(
+            caretHeight(at: closeFence + 1, in: textView), 10, "结尾围栏行插入点框要有正文那么高"
+        )
+
+        // ③ 移进正文那一行：两条围栏行都折回去。
+        placeCaret(body + 1, in: textView)
+        for (start, name) in [(openFence, "开头"), (closeFence, "结尾")] {
+            let folded = metrics(at: start, in: textView)
+            XCTAssertLessThan(folded.font, 1, "\(name)围栏行离开后字号压回 0.1 pt")
+            XCTAssertEqual(folded.lineHeight.max, 1, accuracy: 0.01, "\(name)围栏行离开后行高压回 1 pt")
+        }
+        XCTAssertEqual(textView.string, text, "露出与折回都不许改正文")
+    }
+
     /// 围栏行里打字：字落在插入点（不吸附），围栏被改写后整段语义跟着变（可见源码编辑）。
     @MainActor
     func testTypingInsideFenceLineLandsAtCaretAndRewritesTheFence() {
