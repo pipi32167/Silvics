@@ -1513,6 +1513,8 @@ struct NoteEditorView: NSViewRepresentable {
         private var undoStack = EditorUndoStack()
 
         private var isApplyingStyles = false
+        /// 整篇重排跑过的次数。用例用它证明「光标在普通段落之间移动不重排整篇」（S68）。
+        private(set) var restyleCount = 0
         /// 正在执行撤销/重做：此时正文变化不再记成新操作。
         private var isApplyingUndo = false
         /// 上一次改动后的正文。新操作的第一步拿它当 before。
@@ -1561,6 +1563,8 @@ struct NoteEditorView: NSViewRepresentable {
         private var lastCaretParagraph: NSRange?
         /// 行内标记按「光标是否落在这一处」切，同一段内挪光标也要重刷，所以要记选区。
         private var lastCaretKey: String = "none"
+        /// 上一次「光标是否落在围栏行上」的结论。两者一换要整篇重排一次（S65 / S83）。
+        private var lastFenceCaretActive = false
 
         /// 吸附自己也在改选区，回调会重入一次，用它挡住。
         private var isSnappingSelection = false
@@ -1975,6 +1979,7 @@ struct NoteEditorView: NSViewRepresentable {
             guard !textView.hasMarkedText(), !textView.isComposingText else { return }
             isApplyingStyles = true
             defer { isApplyingStyles = false }
+            restyleCount += 1
 
             let text = storage.string
             lastPublishedText = text
@@ -2039,6 +2044,7 @@ struct NoteEditorView: NSViewRepresentable {
             lastHeadingMarkers = spans.headingMarkers
             lastCaretParagraph = caretParagraph
             lastCaretKey = caret.map { "\($0.location)-\($0.length)" } ?? "none"
+            lastFenceCaretActive = isFenceCaretParagraph(caretParagraph)
             // 块底色由视图自绘，区间变了要重画。
             textView.codeBlockRanges = spans.codeBlocks
             textView.setListMarkers(listMarkers, parsedFrom: text)
@@ -2151,6 +2157,9 @@ struct NoteEditorView: NSViewRepresentable {
         /// 围栏行（` ```swift ` / ` ``` `）：渲染态整行折殁，光标进入才恢复。
         ///
         /// 不折的话围栏行里的语言名（`swift`）会孤零零留在块顶，而且那块白高出一整行。
+        ///
+        /// 这里只切字色：折殁态的 0.1 pt 字号、1 pt 行高不是本函数设的，光标的进出由
+        /// `refreshSyntaxMarksForCaret` 走一次整篇重排还原（S83），别指望只改颜色就能露出插入点。
         private func applyFenceLines(
             _ lines: [NSRange],
             caretParagraph: NSRange?,
@@ -2211,6 +2220,14 @@ struct NoteEditorView: NSViewRepresentable {
                 return
             }
 
+            // 光标进出围栏行：折殁态（0.1 pt 字号、1 pt 行高）与露出态（代码字号、正文行高）
+            // 差一整行，`applyFenceLines` 只改属性不动几何 —— 只补字色会留下 1 pt 高的插入点框，
+            // 光标看不见、打字直接改围栏。所以跟图片段落一样走一次整篇重排（进与出都要）。
+            if isFenceCaretParagraph(caretParagraph) != lastFenceCaretActive {
+                restyle(force: true)
+                return
+            }
+
             storage.beginEditing()
             let expanded = textView.showsSource
             applyInlineMarks(lastInlineMarks, caret: caret, expanded: expanded, storage: storage)
@@ -2224,6 +2241,12 @@ struct NoteEditorView: NSViewRepresentable {
             lastCaretParagraph = caretParagraph
             lastCaretKey = caretKey
             textView.caretParagraph = caretParagraph
+        }
+
+        /// 光标段落是不是某条围栏行（```` ```swift ```` / 收尾的 ```` ``` ````）。
+        private func isFenceCaretParagraph(_ range: NSRange?) -> Bool {
+            guard let range else { return false }
+            return lastFenceLines.contains { overlaps($0, range) }
         }
 
         /// 光标段落是不是某个图片段落。

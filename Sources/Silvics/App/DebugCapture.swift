@@ -205,6 +205,7 @@ enum DebugCapture {
             case "link-demo": seedLinkDemo(app)
             case "clip-images": seedClipImageDemo(app)
             case "image-demo": seedImageNoteDemo(app)
+            case "fence-demo": seedFenceDemo(app)
             case "inline-images": seedInlineImagesDemo(app, editable: false)
             case "inline-images-note": seedInlineImagesDemo(app, editable: true)
             case "ai-link-demo": seedAIWikiLinkDemo(app)
@@ -813,6 +814,37 @@ enum DebugCapture {
         app.applyScope(.note(.all))
     }
 
+    /// 仅取证：`SILVICS_SHOW=fence-demo` 建一篇「围栏行取证」笔记（S65 / S83）。
+    ///
+    /// 首段是正文，所以默认插入点不在围栏行上：截「折殁」那张时不用先挪光标。
+    /// 围栏行本身不上色、渲染态整行折殁，`SILVICS_SELFTEST=fence-caret` 靠它出两张对照图。
+    @MainActor
+    private static func seedFenceDemo(_ app: AppState) {
+        let title = "围栏行取证"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+        } else if let note = app.createNote(title: title) {
+            app.select(note.id)
+        }
+        app.bodyDidChange(fenceDemoBody)
+        app.flushPendingSave()
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+    }
+
+    /// 围栏行演示正文：两块代码，四行围栏。
+    private static let fenceDemoBody = #"""
+    围栏行取证：下面两块代码的围栏行在渲染态折殁，光标进去才露出原文。
+
+    ```swift
+    let a = 1
+    ```
+
+    ```bash
+    echo 甲
+    ```
+    """#
+
     /// 仅取证：`SILVICS_SHOW=clip-images` 建一篇带图片的剪藏（issue #58 R2）。
     ///
     /// 远程 URL 与本地路径（C2 落盘后的形态）并排放，截的是同一条渲染路径。
@@ -1247,6 +1279,7 @@ enum DebugCapture {
         case "ai-link": runAIConversationLinkSelfTest(app)
         case "image-source": runImageSourceSelfTest(app)
         case "prefix-edit": runPrefixEditSelfTest(app)
+        case "fence-caret": runFenceCaretSelfTest(app)
         default: return
         }
     }
@@ -1901,6 +1934,97 @@ enum DebugCapture {
         }
         editor.setSelectedRange(NSRange(location: min(location, length), length: 0))
         try? await Task.sleep(nanoseconds: 150_000_000)
+    }
+
+    /// `SILVICS_SELFTEST=fence-caret`：围栏行在渲染态折殁，光标进去才露出原文（S65 / S83）。
+    ///
+    /// 两张图（`<SILVICS_CAPTURE 前缀>-<名字>.png`）：
+    /// 1. `-before`：插入点在首段，围栏行应是 0.1 pt 字号 / 1 pt 行高的折殁态；
+    /// 2. `-after`：用落点算法（`characterIndexForInsertion`）把插入点放进开围栏那一行，
+    ///    行要恢复代码字号与正文行高，插入点框也回正文高度。
+    ///
+    /// 判据是日志里的属性值（字号 / 行高 / 插入点框高），像素只用来对照「那一行在不在」。
+    /// 配 `SILVICS_SHOW=fence-demo`（首段是正文，默认插入点不在围栏行上）。
+    ///
+    /// 落点量与 `prefix-edit` 同一套（不走 `mouseDown` 的跟踪循环）。字框只有 1 pt 高时
+    /// 落点可能算到行尾，所以日志把落点与吸附后 caret 都打出来，对照着看。
+    @MainActor
+    private static func runFenceCaretSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[fence] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+
+            guard let fence = EditorStylePlan.plan(for: editor.string).fenceLines.first else {
+                log("正文里没有围栏行，先跑 SILVICS_SHOW=fence-demo")
+                return
+            }
+            // ① 插入点在首段：围栏行折殁。
+            editor.setSelectedRange(NSRange(location: 0, length: 0))
+            await settleCaret(in: editor, at: 0)
+            log("① 光标不在围栏行 caret=\(editor.selectedRange().location) 围栏行=\(NSStringFromRange(fence)) "
+                + fenceMetrics(at: fence.location, in: editor))
+            capture("fence-caret-before")
+
+            // ② 落点进围栏行：整行露原文（字号、行高、插入点框一起回来）。
+            let raw = clickOnFenceLine(fence, in: editor, window: window)
+            await settleCaret(in: editor, at: editor.selectedRange().location)
+            log("② 落点 index=\(raw) caret=\(editor.selectedRange().location) "
+                + fenceMetrics(at: fence.location, in: editor))
+            capture("fence-caret-after")
+            _ = app
+        }
+    }
+
+    /// 照着围栏行点一次：落点用 `characterIndexForInsertion`，写选区用 `setSelectedRange`。
+    ///
+    /// 返回落点算法给出的原始 index（吸附前），用来在日志里对照「落到了哪一行」。
+    @MainActor
+    private static func clickOnFenceLine(
+        _ fence: NSRange, in editor: EditorTextView, window: NSWindow
+    ) -> Int {
+        let ns = editor.string as NSString
+        let probe = min(max(0, fence.location), max(0, ns.length - 1))
+        let screen = editor.firstRect(forCharacterRange: NSRange(location: probe, length: 1), actualRange: nil)
+        let inWindow = window.convertPoint(fromScreen: NSPoint(x: screen.midX, y: screen.midY))
+        let inView = editor.convert(inWindow, from: nil)
+        let index = editor.characterIndexForInsertion(at: inView)
+        editor.setSelectedRange(NSRange(location: min(index, ns.length), length: 0))
+        return index
+    }
+
+    /// 某个偏移处的实测属性：字号 / kern / 字色不透明度 / 段落行高上下限 / 插入点框高。
+    @MainActor
+    private static func fenceMetrics(at index: Int, in editor: EditorTextView) -> String {
+        guard let storage = editor.textStorage, index >= 0, index < storage.length else {
+            return "属性读不到"
+        }
+        var font: CGFloat = -1
+        var kern: CGFloat = 0
+        var alpha: CGFloat = -1
+        var height: (CGFloat, CGFloat) = (-1, -1)
+        storage.enumerateAttributes(in: NSRange(location: index, length: 1)) { attrs, _, _ in
+            font = (attrs[.font] as? NSFont)?.pointSize ?? -1
+            kern = attrs[.kern] as? CGFloat ?? 0
+            alpha = (attrs[.foregroundColor] as? NSColor)?.alphaComponent ?? -1
+            if let style = attrs[.paragraphStyle] as? NSParagraphStyle {
+                height = (style.minimumLineHeight, style.maximumLineHeight)
+            }
+        }
+        let caret = editor.firstRect(
+            forCharacterRange: NSRange(location: index, length: 0), actualRange: nil
+        ).height
+        return String(
+            format: "font=%.2f kern=%.2f alpha=%.2f lineH=%.1f/%.1f caretRectH=%.1f",
+            font, kern, alpha, height.0, height.1, caret
+        )
     }
 
     /// 某个偏移所在的那一行原文（日志按内容定位，不按偏移）。

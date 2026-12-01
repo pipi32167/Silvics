@@ -10,7 +10,8 @@ import XCTest
 /// - 参与折叠前缀吸附的（列表 / 待办 / 引用 / 标题 / 缩进）：插入点归到正文起点、退格整段删（issue #61）；
 /// - 不参与的（围栏行、表格行、行内标记、链接、标签、分隔线）：插入点照常能进，
 ///   它们是「光标落进来就露源码」的那一套（S62 / S65 / S66 / S67），本文件只盯它别被吸附改动；
-/// - 现状与文档不符的，用例名里带 `ForNow` / 注释标 `❗待修`，原样钉住，不在本批改。
+/// - 现状与文档不符的，用例名里带 `ForNow` / 注释标 `❗待修`，原样钉住，不在当批改；
+///   本批已把唯一一条（围栏行插入点框，原 `…RestoresColorButNotFontSizeForNow`）修好并改成真断言。
 ///
 /// 「修复前」的对照由 `Issue61MatrixBeforeTests`（同批临时文件）在旧实现上跑出，
 /// 结果见 `/tmp/reports/silvics-61-marks/report.md` 的矩阵表。
@@ -157,6 +158,22 @@ final class Issue61ElementMatrixTests: XCTestCase {
         textView.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil).height
     }
 
+    /// 整篇属性摘要：字号 + kern + 字色 + 段落行高上下限。用来证明「没被重排的那几段一字未动」（S68）。
+    @MainActor
+    private func attributeSignature(of textView: EditorTextView) -> String {
+        guard let storage = textView.textStorage, storage.length > 0 else { return "" }
+        var out = ""
+        storage.enumerateAttributes(in: NSRange(location: 0, length: storage.length)) { attrs, range, _ in
+            let font = (attrs[.font] as? NSFont)?.pointSize ?? 0
+            let kern = attrs[.kern] as? CGFloat ?? 0
+            let color = (attrs[.foregroundColor] as? NSColor)?.alphaComponent ?? 1
+            let style = attrs[.paragraphStyle] as? NSParagraphStyle
+            out += "\(range.location)+\(range.length):\(font),\(kern),\(color),"
+                + "\(style?.minimumLineHeight ?? 0),\(style?.maximumLineHeight ?? 0);"
+        }
+        return out
+    }
+
     // MARK: - 1. 围栏代码行
 
     /// 围栏行渲染态整行折殁：字号 0.1 pt、全透明、行高 1 pt（S65 的渲染态判据）。
@@ -187,30 +204,31 @@ final class Issue61ElementMatrixTests: XCTestCase {
         XCTAssertEqual(textView.selectedRange().location, 9, "← 从内容行退到围栏行行尾，不许跳过这一行")
     }
 
-    /// 插入点进围栏行后颜色恢复成次级色，但**字号与行高没有恢复**（现状，❗待修）。
+    /// 插入点进围栏行：整行恢复原文 —— 字色、字号、行高、插入点框一起回来（S65 / S83）。
     ///
-    /// S65 写的是「光标落在该行才恢复原文」。实测：光标动进来的那条路径
-    /// （`refreshSyntaxMarksForCaret` → `applyFenceLines`）只补字色，字号仍是 0.1 pt、
-    /// 行高仍是 1 pt，插入点框高 1 pt —— 光标落在看不见的位置上。
-    /// 整篇重排一次（`restyle`）才会补回 13.5 pt / 正常行高，因为那一趟会重新走 `applyBlocks`。
-    ///
-    /// 这属于 S65 既有语义（围栏行恢复原文）的缺口，不在折叠前缀这一批里改，按「停下来上报」处理：
-    /// 用例钉住现状，修 S65 时这条会一起改。
+    /// 折殁态是 0.1 pt 字号、1 pt 行高、全透明（`Theme.collapsedLineAttributes`），
+    /// 光标动进来的那条路径（`refreshSyntaxMarksForCaret`）只补字色的话，插入点框就只剩 1 pt ——
+    /// 光标落在看不见的位置上。所以进 / 出围栏行都要走一次整篇重排。
+    /// 断言按属性值写：代码字号来自 `Theme.codeFont`（默认 13.5 pt），行高回正文（0 / 0）。
     @MainActor
-    func testFenceLineAtCaretRestoresColorButNotFontSizeForNow() {
-        let (textView, _, coordinator) = makeEditor("```swift\nlet a = 1\n```\n\n末尾段落")
+    func testFenceLineAtCaretRestoresFontAndLineHeight() {
+        let text = "```swift\nlet a = 1\n```\n\n末尾段落"
+        let (textView, _, _) = makeEditor(text)
         placeCaret(2, in: textView)
         let atCaret = metrics(at: 0, in: textView)
         XCTAssertGreaterThan(atCaret.alpha, 0.1, "光标进来字色要恢复，不能还是全透明")
-        XCTAssertLessThan(atCaret.font, 1, "现状：字号没恢复（0.1 pt）。修好后这条要改成 = 正文字号")
-        XCTAssertEqual(atCaret.lineHeight.max, 1, accuracy: 0.01, "现状：行高没恢复（1 pt）")
-        XCTAssertLessThan(caretHeight(at: 2, in: textView), 1.5, "现状：插入点框只有 1 pt 高")
+        XCTAssertEqual(atCaret.font, Theme.codeFont.pointSize, accuracy: 0.01, "字号要回到代码字号")
+        XCTAssertEqual(atCaret.lineHeight.min, 0, accuracy: 0.01, "行高回正文：不压最小值")
+        XCTAssertEqual(atCaret.lineHeight.max, 0, accuracy: 0.01, "行高回正文：不压最大值")
+        XCTAssertGreaterThan(caretHeight(at: 2, in: textView), 10, "插入点框要有正文那么高")
 
-        coordinator.restyle(force: true)
-        let afterRestyle = metrics(at: 0, in: textView)
-        XCTAssertEqual(afterRestyle.font, Theme.codeFont.pointSize, accuracy: 0.01,
-                       "整篇重排一趟就恢复了：说明缺的只是光标那条路径")
-        XCTAssertEqual(afterRestyle.lineHeight.max, 0, accuracy: 0.01, "行高回到正文")
+        // 离开围栏行：整行折回去（进与出都要，只修补一边会留下露出态）。
+        placeCaret(26, in: textView)   // 「末尾段落」
+        let away = metrics(at: 0, in: textView)
+        XCTAssertLessThan(away.font, 1, "离开后字号压回 0.1 pt")
+        XCTAssertLessThan(away.alpha, 0.01, "离开后整行透明")
+        XCTAssertEqual(away.lineHeight.max, 1, accuracy: 0.01, "离开后行高压回 1 pt")
+        XCTAssertEqual(textView.string, text, "露出与折回都不许改正文")
     }
 
     /// 围栏行里打字：字落在插入点（不吸附），围栏被改写后整段语义跟着变（可见源码编辑）。
@@ -244,6 +262,26 @@ final class Issue61ElementMatrixTests: XCTestCase {
         placeCaret(bodyStart, in: textView)
         textView.deleteForward(nil)
         XCTAssertEqual(textView.string, "```swift\nlet a = 1\n 甲\n```\n\n末尾段落", "前向删除只删一个字符")
+    }
+
+    // MARK: - 1b. 围栏行进出不许带走别处的重排（S68）
+
+    /// 光标在普通两段之间来回移动：整篇属性摘要一致，且没有触发整篇重排。
+    ///
+    /// 新增的整篇重排只该发生在围栏行的进出（S83）。`restyleCount` 一涨就说明判错条件了：
+    /// 光标每换一段就重排一遍，滚动位置与输入法都跟着悬。
+    @MainActor
+    func testCaretBetweenPlainParagraphsKeepsAttributesAndSkipsRestyle() {
+        let (textView, _, coordinator) = makeEditor("第一段\n\n第二段\n\n```swift\nlet a = 1\n```")
+        // 起始插入点在文末（收尾围栏行里）：先挪进正文，把这一次重排算在基线之外。
+        placeCaret(1, in: textView)
+        let baseline = attributeSignature(of: textView)
+        let restyles = coordinator.restyleCount
+
+        placeCaret(5, in: textView)   // 第二段
+        placeCaret(1, in: textView)   // 回第一段
+        XCTAssertEqual(attributeSignature(of: textView), baseline, "两段之间挪光标不许改排版属性")
+        XCTAssertEqual(coordinator.restyleCount, restyles, "只有进出围栏行才重排整篇")
     }
 
     // MARK: - 2. 表格
