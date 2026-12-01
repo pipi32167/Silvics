@@ -218,7 +218,11 @@ struct AppearanceSettingsPane: View {
                         .foregroundStyle(.tertiary)
                 } else {
                     VStack(alignment: .leading, spacing: 3) {
-                        Text("汉仪空山楷是专有字体，应用不能替你下载。个人非商用可在汉仪字库注册后免费获取，商用需购买授权；拿到文件后用「从文件安装…」导入。")
+                        Text("汉仪空山楷是专有字体，应用不能替你下载。个人非商用可在汉仪字库注册后免费获取（授权期 3 年），商用需购买授权。")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Text("「获取并安装…」会打开官方页面并盯下载目录：你把文件下下来，脚本校字体名后装好；已经下好了也可以用 .ttf / .otf / .ttc / .zip 从文件导入。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
@@ -228,6 +232,13 @@ struct AppearanceSettingsPane: View {
             }
 
             installStatus
+            if installer.isWatchingHanyi {
+                Button("取消等待") {
+                    installer.cancelHanyiWatch()
+                }
+                .controlSize(.small)
+                .accessibilityIdentifier("font-install-hanyi-cancel")
+            }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -250,6 +261,15 @@ struct AppearanceSettingsPane: View {
             }
             .disabled(installer.isRunning)
             .accessibilityIdentifier("font-install-from-file")
+        case .watchHanyiDownload:
+            Button("获取并安装…") {
+                Task {
+                    await installer.watchHanyiDownload()
+                    await app.refreshFontAvailability(force: true)
+                }
+            }
+            .disabled(installer.isRunning)
+            .accessibilityIdentifier("font-install-hanyi-watch")
         case .openFontBook:
             Button("打开字体册") {
                 openFontBook()

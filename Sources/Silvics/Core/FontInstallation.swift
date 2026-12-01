@@ -44,6 +44,19 @@ enum FontInstallScript {
         return FileManager.default.homeDirectoryForCurrentUser
             .appendingPathComponent("Library/Fonts", isDirectory: true)
     }
+
+    /// `--hanyi` 盯哪个目录。nil = 让脚本按 `~/Downloads` / `~/桌面` / `~/Desktop` 自己找。
+    ///
+    /// 取证通道：`SILVICS_FONT_WATCH=/tmp/…` 只换「盯哪个目录」，盯着与校验仍是脚本同一份实现；
+    /// 不设时不传 `--watch`，实际路径完全由脚本决定。
+    static var watchDirectoryOverride: URL? {
+        #if DEBUG
+        if let override = ProcessInfo.processInfo.environment["SILVICS_FONT_WATCH"], !override.isEmpty {
+            return URL(fileURLWithPath: override, isDirectory: true)
+        }
+        #endif
+        return nil
+    }
 }
 
 /// 脚本 `--json` 的输出。字段名与脚本里的 JSON 一一对应。
@@ -66,6 +79,8 @@ struct FontInstallReport: Decodable, Equatable {
     /// 本次动作是否执行成功。检查模式下「还缺字体」不算失败（看 `allInstalled`）。
     let ok: Bool
     let action: String
+    /// `--hanyi` 的结局：waiting / found / rejected / installed / timeout / cancelled。其他动作是 null。
+    let state: String?
     let dest: String
     let version: String?
     let allInstalled: Bool
@@ -113,6 +128,8 @@ struct FontInstallCommand: Equatable {
         case check
         case downloadWenKai
         case installFile(String)
+        /// 打开汉仪字库产品页，盯下载目录，等用户自己下好再校验安装。
+        case watchHanyi
     }
 
     /// 只用系统自带的 bash：不依赖用户的默认 shell 与交互式配置。
@@ -128,6 +145,7 @@ struct FontInstallCommand: Equatable {
         action: Action,
         script: URL,
         destination: URL,
+        watchDirectory: URL? = nil,
         baseEnvironment: [String: String] = ProcessInfo.processInfo.environment
     ) -> FontInstallCommand {
         var arguments = [script.path]
@@ -138,12 +156,32 @@ struct FontInstallCommand: Equatable {
             arguments.append("--wenkai")
         case .installFile(let path):
             arguments += ["--from", path]
+        case .watchHanyi:
+            arguments.append("--hanyi")
+            if let watchDirectory {
+                arguments += ["--watch", watchDirectory.path]
+            }
         }
         arguments += ["--json", "--dest", destination.path]
 
         var environment = baseEnvironment
         environment["PATH"] = searchPath
         return FontInstallCommand(executable: shell, arguments: arguments, environment: environment)
+    }
+}
+
+/// `--hanyi` 过程中脚本往 stderr 报的一个状态。`--json` 模式下每行一个。
+struct FontWatchEvent: Decodable, Equatable, Sendable {
+    let state: String
+    let path: String?
+    /// 从文件里读到的族名（被拒时告诉用户实际拿到的是什么）。
+    let family: String?
+    let message: String?
+
+    static func decode(line: String) -> FontWatchEvent? {
+        let trimmed = line.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("{") else { return nil }
+        return try? JSONDecoder().decode(FontWatchEvent.self, from: Data(trimmed.utf8))
     }
 }
 
@@ -155,20 +193,52 @@ struct FontCommandResult: Equatable {
 }
 
 protocol FontCommandRunning: Sendable {
-    func run(_ command: FontInstallCommand) async -> FontCommandResult
+    /// 跑一次脚本。`onEvent` 在进程运行期间就被回调（`--hanyi` 每换一个状态报一次），不在后台队列上等。
+    func run(
+        _ command: FontInstallCommand,
+        onEvent: @Sendable @escaping (FontWatchEvent) -> Void
+    ) async -> FontCommandResult
+
+    /// 停掉正在跑的进程。没在跑就什么也不做。
+    func cancel()
+}
+
+extension FontCommandRunning {
+    func run(_ command: FontInstallCommand) async -> FontCommandResult {
+        await run(command) { _ in }
+    }
+
+    func cancel() {}
 }
 
 /// 真正起进程。在后台队列上跑并读干两条管道，主线程不会因为下载 26 MB 而卡住。
+///
+/// stderr 逐行切分：`--hanyi` 等待期间靠这几行 JSON 告诉界面「在等 / 发现了 / 跳过了」。
 struct ShellFontCommandRunner: FontCommandRunning {
-    func run(_ command: FontInstallCommand) async -> FontCommandResult {
-        await withCheckedContinuation { continuation in
+    /// 当前进程的句柄：取消就是给它发 SIGTERM。
+    private let current = FontProcessBox()
+
+    func cancel() {
+        current.terminate()
+    }
+
+    func run(
+        _ command: FontInstallCommand,
+        onEvent: @Sendable @escaping (FontWatchEvent) -> Void
+    ) async -> FontCommandResult {
+        let current = current
+        return await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
-                continuation.resume(returning: Self.execute(command))
+                continuation.resume(returning: Self.execute(command, onEvent: onEvent, current: current))
             }
         }
     }
 
-    static func execute(_ command: FontInstallCommand) -> FontCommandResult {
+    static func execute(
+        _ command: FontInstallCommand,
+        onEvent: (@Sendable (FontWatchEvent) -> Void)? = nil,
+        current: FontProcessBox? = nil
+    ) -> FontCommandResult {
         let process = Process()
         process.executableURL = command.executable
         process.arguments = command.arguments
@@ -190,10 +260,13 @@ struct ShellFontCommandRunner: FontCommandRunning {
                 stderr: "起不了脚本（\(command.executable.path)）：\(error.localizedDescription)"
             )
         }
+        current?.set(process)
+        defer { current?.set(nil) }
 
         // 两条管道必须同时读：先等退出再读，脚本输出填满管道缓冲区就会死锁。
         let stdoutBox = FontOutputBox()
         let stderrBox = FontOutputBox()
+        let stderrLines = FontLineStream()
         let group = DispatchGroup()
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
@@ -202,7 +275,18 @@ struct ShellFontCommandRunner: FontCommandRunning {
         }
         group.enter()
         DispatchQueue.global(qos: .userInitiated).async {
-            stderrBox.set(stderrPipe.fileHandleForReading.readDataToEndOfFile())
+            let handle = stderrPipe.fileHandleForReading
+            while true {
+                let chunk = handle.availableData
+                if chunk.isEmpty { break }
+                stderrBox.append(chunk)
+                for line in stderrLines.append(chunk) {
+                    if let event = FontWatchEvent.decode(line: line) { onEvent?(event) }
+                }
+            }
+            if let last = stderrLines.finish(), let event = FontWatchEvent.decode(line: last) {
+                onEvent?(event)
+            }
             group.leave()
         }
         group.wait()
@@ -227,10 +311,87 @@ private final class FontOutputBox: @unchecked Sendable {
         lock.unlock()
     }
 
+    func append(_ chunk: Data) {
+        lock.lock()
+        data.append(chunk)
+        lock.unlock()
+    }
+
     var value: Data {
         lock.lock()
         defer { lock.unlock() }
         return data
+    }
+}
+
+/// stderr 按行切分：只交出以换行结尾的完整行，剩下的留到下一次（或 `finish()`）再给。
+private final class FontLineStream: @unchecked Sendable {
+    private let lock = NSLock()
+    private var pending = Data()
+
+    func append(_ chunk: Data) -> [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        pending.append(chunk)
+        var lines: [String] = []
+        while let index = pending.firstIndex(of: 0x0a) {
+            lines.append(String(decoding: pending[pending.startIndex..<index], as: UTF8.self))
+            pending.removeSubrange(pending.startIndex...index)
+        }
+        return lines
+    }
+
+    func finish() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard !pending.isEmpty else { return nil }
+        let tail = String(decoding: pending, as: UTF8.self)
+        pending.removeAll()
+        return tail
+    }
+}
+
+/// 进度事件的线程安全日志：脚本在后台线程推事件，测试要在主线程按顺序读全。
+final class FontEventLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var storage: [FontWatchEvent] = []
+
+    var events: [FontWatchEvent] {
+        lock.lock()
+        defer { lock.unlock() }
+        return storage
+    }
+
+    func append(_ event: FontWatchEvent) {
+        lock.lock()
+        storage.append(event)
+        lock.unlock()
+    }
+
+    func reset() {
+        lock.lock()
+        storage.removeAll()
+        lock.unlock()
+    }
+}
+
+/// 正在跑的脚本进程。取消就是给它发 SIGTERM：脚本收到后清临时目录、补一份 JSON 报告再退。
+final class FontProcessBox: @unchecked Sendable {
+    private let lock = NSLock()
+    private var process: Process?
+
+    func set(_ newValue: Process?) {
+        lock.lock()
+        process = newValue
+        lock.unlock()
+    }
+
+    func terminate() {
+        lock.lock()
+        let running = process
+        lock.unlock()
+        guard let running, running.isRunning else { return }
+        running.terminate()
     }
 }
 
@@ -262,6 +423,8 @@ enum FontInstallAction: String, CaseIterable, Equatable {
     case openFontBook
     case revealInFontBook
     case openHanyiPage
+    /// 一步安装汉仪空山楷：开页面 + 盯下载目录，用户自己下完就自动校验安装。
+    case watchHanyiDownload
 }
 
 enum FontInstallActions {
@@ -276,6 +439,9 @@ enum FontInstallActions {
         if family.canAutoInstall {
             actions.append(.downloadWenKai)
         }
+        if family == .kongshanKai {
+            actions.append(.watchHanyiDownload)
+        }
         actions.append(.installFromFile)
         actions.append(.openFontBook)
         if family == .kongshanKai {
@@ -287,7 +453,8 @@ enum FontInstallActions {
 
 /// 设置页上两个「用户自己去找」的入口。
 ///
-/// 汉仪空山楷是专有字体：应用不下载、不附带，只把用户送到官方页面，再用「从文件安装…」导入。
+/// 汉仪空山楷是专有字体：应用不下载、不附带、不再分发，也不自动化登录。
+/// 自动化到此为止：打开官方页面，盯用户自己下载出来的文件，校验后安装。
 enum FontInstallLinks {
     static let hanyiProductPage = URL(string: "https://www.hanyi.com.cn/productdetail?id=9024&type=0")!
 
@@ -328,19 +495,29 @@ final class FontInstaller {
     /// 字体可用性变了（装完 / 检查完）：界面要重排正文、清掉按字体名缓存的排版数值。
     var onAvailabilityChange: (() -> Void)?
 
+    /// 正在跑「获取并安装汉仪空山楷」：等待期间界面要能取消。
+    private(set) var isWatchingHanyi = false
+    private var cancelledWatch = false
+    /// 脚本在后台线程推事件，测试要在主线程按顺序读到全部事件，所以用一份带锁的日志。
+    private nonisolated let watchLog = FontEventLog()
+    var watchEvents: [FontWatchEvent] { watchLog.events }
+
     private let scriptURL: URL?
     private let destination: URL
+    private let watchDirectory: URL?
     private let runner: any FontCommandRunning
     private let register: ([URL]) -> Void
 
     init(
         scriptURL: URL? = FontInstallScript.resolve(),
         destination: URL = FontInstallScript.defaultDestination,
+        watchDirectory: URL? = FontInstallScript.watchDirectoryOverride,
         runner: any FontCommandRunning = ShellFontCommandRunner(),
         register: @escaping ([URL]) -> Void = { ProcessFontRegistrar.register($0) }
     ) {
         self.scriptURL = scriptURL
         self.destination = destination
+        self.watchDirectory = watchDirectory
         self.runner = runner
         self.register = register
     }
@@ -396,6 +573,47 @@ final class FontInstaller {
         )
     }
 
+    /// 一步安装汉仪空山楷：脚本打开产品页，盯下载目录，用户自己下好就校验安装。
+    ///
+    /// 应用自己不碰汉仪的文件：不抓页面、不存登录、不把文件打进包里。
+    /// 等待期间可以用 `cancelHanyiWatch()` 随时停下，不留下盯目录的进程。
+    @discardableResult
+    func watchHanyiDownload() async -> Bool {
+        guard let command = makeCommand(.watchHanyi) else {
+            phase = .failed(missingScriptMessage)
+            return false
+        }
+        watchLog.reset()
+        cancelledWatch = false
+        isWatchingHanyi = true
+        phase = .running("正在等待你从汉仪字库下载汉仪空山楷…")
+        phaseSource = .install
+
+        let result = await runner.run(command) { [weak self] event in
+            self?.note(event)
+        }
+        isWatchingHanyi = false
+
+        if cancelledWatch {
+            cancelledWatch = false
+            if let report = FontInstallReport.decode(result.stdout) {
+                self.report = report
+                apply(report)
+            }
+            phase = .idle
+            return false
+        }
+        return settle(result, family: .kongshanKai)
+    }
+
+    /// 停掉等待：给脚本发 SIGTERM，它清临时目录、补一份报告再退。
+    /// 取消不算失败，界面上不留红字。
+    func cancelHanyiWatch() {
+        guard isWatchingHanyi else { return }
+        cancelledWatch = true
+        runner.cancel()
+    }
+
     private func install(
         action: FontInstallCommand.Action,
         family: AppearanceSettings.FontFamily,
@@ -407,7 +625,12 @@ final class FontInstaller {
         }
         phase = .running(running)
         phaseSource = .install
-        let result = await runner.run(command)
+        let result = await runner.run(command) { _ in }
+        return settle(result, family: family)
+    }
+
+    /// 收尾：报告解析 → 注册字体 → 成功 / 失败文案。安装与等待两条路共用。
+    private func settle(_ result: FontCommandResult, family: AppearanceSettings.FontFamily) -> Bool {
         guard let report = FontInstallReport.decode(result.stdout) else {
             phase = .failed(Self.failureMessage(result))
             return false
@@ -429,16 +652,51 @@ final class FontInstaller {
         return true
     }
 
+    /// 脚本报回来的进度 → 设置页上那一行文字。纯函数，单测逐条核对。
+    /// 收尾状态（installed / timeout / cancelled）由最后那份报告统一渲染，这里返回 nil。
+    static func progressText(for event: FontWatchEvent) -> String? {
+        switch event.state {
+        case "waiting":
+            return event.message ?? "正在等待你从汉仪字库下载汉仪空山楷…"
+        case "found":
+            return "发现新文件：\(fileName(event.path))，正在校验…"
+        case "rejected":
+            let why = event.family.map { "不是汉仪空山楷（读到 \($0)）" } ?? "不是汉仪空山楷"
+            return "已跳过 \(fileName(event.path))：\(why)。继续等待…"
+        default:
+            return nil
+        }
+    }
+
+    private static func fileName(_ path: String?) -> String {
+        guard let path, !path.isEmpty else { return "新文件" }
+        return URL(fileURLWithPath: path).lastPathComponent
+    }
+
+    /// 从后台线程收到一条进度：先记进日志（测试与上报要完整顺序），再回主线程改界面。
+    private nonisolated func note(_ event: FontWatchEvent) {
+        watchLog.append(event)
+        Task { @MainActor in self.applyProgress(event) }
+    }
+
+    private func applyProgress(_ event: FontWatchEvent) {
+        guard isWatchingHanyi, let text = Self.progressText(for: event) else { return }
+        phase = .running(text)
+    }
+
     private var missingScriptMessage: String {
         "找不到安装脚本 \(FontInstallScript.fileName)。重装应用，或在仓库里跑 xcodegen generate 后重新构建。"
     }
 
     private func makeCommand(_ action: FontInstallCommand.Action) -> FontInstallCommand? {
         guard let scriptURL else { return nil }
-        return FontInstallCommand.make(action: action, script: scriptURL, destination: destination)
-    }
-
-    /// 装好之后立刻能用：注册进本进程，再通知界面重排。
+        return FontInstallCommand.make(
+            action: action,
+            script: scriptURL,
+            destination: destination,
+            watchDirectory: watchDirectory
+        )
+    }    /// 装好之后立刻能用：注册进本进程，再通知界面重排。
     ///
     /// 只有「已安装的字体族集合」变了才通知：设置页每次打开都会跑一次检查，
     /// 每次都让编辑区整篇重排是白费。

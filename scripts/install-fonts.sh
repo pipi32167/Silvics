@@ -1,22 +1,26 @@
 #!/bin/bash
 #
-# 字体安装：检查「霞鹜文楷 / 汉仪空山楷」装没装，按需下载安装霞鹜文楷，或导入用户自己有的字体文件。
+# 字体安装：检查「霞鹜文楷 / 汉仪空山楷」装没装，按需下载安装霞鹜文楷，或导入用户自己有的字体文件，
+# 或（汉仪空山楷）打开产品页并盯下载目录，等用户自己下好再校验安装。
 #
 # 用法：
 #   scripts/install-fonts.sh                              # 检查（与 --check 相同）
 #   scripts/install-fonts.sh --check --json               # 检查，输出 JSON（给机器与 agent 用）
 #   scripts/install-fonts.sh --wenkai                     # 下载并安装霞鹜文楷
-#   scripts/install-fonts.sh --from ~/下载/HYKongShanKai.ttf
+#   scripts/install-fonts.sh --from ~/下载/HYKongShanKai.ttf   # 导入字体文件
+#   scripts/install-fonts.sh --from ~/下载/HYKongShanKai.zip   # 导入压缩包里的那个字体
+#   scripts/install-fonts.sh --hanyi --json               # 打开汉仪字库页面，盯下载目录（最长 300 秒）
 #   scripts/install-fonts.sh --check --dest /tmp/fonts     # 换安装目录（取证与测试用）
 #
-# 退出码：0 成功（检查模式下 = 两个字体族都已安装）；1 还缺字体或操作失败；2 用法错误。
+# 退出码：0 成功（检查模式下 = 两个字体族都已安装）；1 还缺字体、超时或操作失败；2 用法错误。
 #
 # 纪律：
 # - 只往用户目录装，默认 ~/Library/Fonts。不调 sudo，不写 /Library、/System。
 # - 下载与安装是同一份实现：App 里点「下载并安装」也是跑这个脚本，不在 Swift 里再写一遍。
 # - 代理只沿用环境里的 HTTPS_PROXY / ALL_PROXY，脚本不写死代理地址。
-# - 汉仪空山楷是专有字体（个人非商用免费但需在汉仪字库注册，商用需购买授权）：
-#   本脚本不下载、不附带，只支持 --from 导入用户自己合法取得的文件。
+# - 汉仪空山楷是专有字体（个人非商用授权按注册用户发放，商用需购买）：本脚本不下载、不附带、不再分发，
+#   也不自动登录。自动化到此为止：打开产品页 → 盯用户自己下载出来的文件 → 校验 → 安装。
+#   绝不从 hanyi.com.cn / 字由 / 任何第三方字体站抓取，也不碰用户的登录凭据。
 #
 # 兼容 macOS 自带的 bash 3.2：不用关联数组，不用 bash 4 的变量替换。
 
@@ -40,6 +44,19 @@ ICONV=/usr/bin/iconv
 MKTEMP=/usr/bin/mktemp
 BASENAME=/usr/bin/basename
 DIRNAME=/usr/bin/dirname
+DATE=/bin/date
+SLEEP=/bin/sleep
+TOUCH=/usr/bin/touch
+UNZIP=/usr/bin/unzip
+DITTO=/usr/bin/ditto
+# 「打开产品页」这一步用的命令。取证与离线测试里换成立刻退出的命令，既不联网也不拉浏览器；
+# 换的只是「浏览器」这一个动作，地址仍是下面写死的那一个。
+OPEN=${SILVICS_FONT_OPEN:-/usr/bin/open}
+
+# 汉仪空山楷产品页。个人非商用在这里注册后免费下载；脚本只打开它，不抓取、不登录。
+HANYI_PAGE_URL="https://www.hanyi.com.cn/productdetail?id=9024&type=0"
+# --hanyi 默认等多久（秒）。用户要经历「打开页面 → 注册 / 登录 → 下载」，5 分钟是能填完的尺度。
+HANYI_DEFAULT_WAIT=300
 
 # 霞鹜文楷官方 release。版本号写死在这里；换版本要重新核对 URL 能下到、体积与字体名仍然对得上。
 WENKAI_VERSION="v1.530"
@@ -56,19 +73,29 @@ FROM_FILE=""
 DOWNLOAD_URL="$WENKAI_URL"
 ACTION_OK=0
 MESSAGE=""
+# --hanyi 的三个参数与它的最终状态（写进 --json 的那份报告）。
+WATCH_DIR=""
+WAIT_SECONDS=$HANYI_DEFAULT_WAIT
+WAIT_GIVEN=0
+STATE=""
+# Ctrl-C / SIGTERM 置位：等待循环靠它收尾，收尾时清掉临时目录、不留进程。
+STOP=0
 
 usage() {
     cat <<'EOF'
-用法：scripts/install-fonts.sh [--check | --wenkai | --from <字体文件>] [--dest <目录>] [--json]
+用法：scripts/install-fonts.sh [--check | --wenkai | --from <字体文件或压缩包> | --hanyi] [--dest <目录>] [--json]
 
   --check              检查两个字体族装没装（默认动作）
   --wenkai             下载并安装霞鹜文楷 Regular
-  --from <文件>        安装用户自己有的 .ttf / .otf / .ttc
+  --from <路径>        安装用户自己有的 .ttf / .otf / .ttc，或含一个字体文件的 .zip
+  --hanyi              打开汉仪字库产品页，盯下载目录，等用户自己下好后校验安装
+  --watch <目录>       --hanyi 盯哪个目录，默认 ~/Downloads（也认 ~/桌面、~/Desktop）
+  --wait <秒>          --hanyi 最多等多久，默认 300
   --dest <目录>        安装目录，默认 ~/Library/Fonts
-  --json               输出 JSON（进度与错误改走 stderr）
+  --json               输出 JSON（进度改走 stderr：每行一个状态对象）
   --url <地址>         覆盖下载地址，离线测试用
 
-退出码：0 成功（检查模式 = 两个字体族都已安装）；1 还缺字体或操作失败；2 用法错误。
+退出码：0 成功（检查模式 = 两个字体族都已安装）；1 还缺字体、超时或操作失败；2 用法错误。
 EOF
 }
 
@@ -99,9 +126,31 @@ while [ $# -gt 0 ]; do
             continue
             ;;
         --from)
-            [ $# -ge 2 ] || die_usage "--from 后面要跟字体文件路径"
+            [ $# -ge 2 ] || die_usage "--from 后面要跟字体文件或压缩包路径"
             ACTION="from"
             FROM_FILE="$2"
+            shift 2
+            continue
+            ;;
+        --hanyi)
+            ACTION="hanyi"
+            shift
+            continue
+            ;;
+        --watch)
+            [ $# -ge 2 ] || die_usage "--watch 后面要跟下载目录"
+            WATCH_DIR="$2"
+            shift 2
+            continue
+            ;;
+        --wait)
+            [ $# -ge 2 ] || die_usage "--wait 后面要跟等待秒数"
+            case "$2" in
+                ''|*[!0-9]*) die_usage "--wait 只接受整数秒，收到：$2" ;;
+            esac
+            [ "$2" -ge 1 ] || die_usage "--wait 至少 1 秒"
+            WAIT_SECONDS="$2"
+            WAIT_GIVEN=1
             shift 2
             continue
             ;;
@@ -137,6 +186,12 @@ if [ -z "$DEST" ]; then
     DEST="$HOME/Library/Fonts"
 fi
 
+# --watch / --wait 只属于 --hanyi：写在别的动作上一定是笔误，直接报用法错。
+if [ "$ACTION" != "hanyi" ]; then
+    [ -z "$WATCH_DIR" ] || die_usage "--watch 只配合 --hanyi 使用"
+    [ "$WAIT_GIVEN" = "0" ] || die_usage "--wait 只配合 --hanyi 使用"
+fi
+
 # 词法检查：绝对路径直接拒掉系统目录，连 mkdir 都不试。
 case "$DEST" in
     /Library|/Library/*|/System|/System/*)
@@ -148,7 +203,17 @@ esac
 # 临时目录：下载先落这里，校验通过才写进安装目录。
 WORK=$("$MKTEMP" -d "${TMPDIR:-/tmp}/silvics-fonts.XXXXXX")
 cleanup() { "$RM" -rf "$WORK"; }
-trap cleanup EXIT INT TERM
+# Ctrl-C / SIGTERM：给等待循环一个收尾信号。--hanyi 让循环自己退出（补一份 JSON 报告再退），
+# 其余动作直接中断退 1——下载 / 导入没有「先停在当前状态」的意义。
+request_stop() {
+    STOP=1
+    if [ "$ACTION" != "hanyi" ]; then
+        printf '已中断。\n' >&2
+        exit 1
+    fi
+}
+trap request_stop INT TERM
+trap cleanup EXIT
 
 json_escape() {
     printf '%s' "$1" | "$SED" -e 's/\\/\\\\/g' -e 's/"/\\"/g'
@@ -491,6 +556,21 @@ json_optional() {
     fi
 }
 
+# 一次状态变化。
+#
+# --json 模式往 stderr 写一行 JSON（App 逐行读来画进度，stdout 仍只留最后那份报告），
+# 否则写一行人读文本。state 的取值：waiting / found / rejected / installed / timeout / cancelled。
+event() {
+    local state=$1 message=$2 path=${3:-} family=${4:-}
+    STATE=$state
+    if [ "$JSON" = "1" ]; then
+        printf '{"state":"%s","path":%s,"family":%s,"message":"%s"}\n' \
+            "$state" "$(json_optional "$path")" "$(json_optional "$family")" "$(json_escape "$message")" >&2
+    else
+        printf '%s\n' "$message"
+    fi
+}
+
 json_bool() {
     if [ "$1" = "1" ]; then printf 'true'; else printf 'false'; fi
 }
@@ -512,8 +592,9 @@ print_json() {
     local message=$3
     local all=0
     [ "$WENKAI_INSTALLED" = "1" ] && [ "$KONGSHAN_INSTALLED" = "1" ] && all=1
-    printf '{"ok":%s,"action":"%s","dest":"%s","version":"%s","allInstalled":%s,"families":[' \
-        "$(json_bool "$ok")" "$(json_escape "$action")" "$(json_escape "$DEST")" "$WENKAI_VERSION" "$(json_bool "$all")"
+    printf '{"ok":%s,"action":"%s","state":%s,"dest":"%s","version":"%s","allInstalled":%s,"families":[' \
+        "$(json_bool "$ok")" "$(json_escape "$action")" "$(json_optional "$STATE")" \
+        "$(json_escape "$DEST")" "$WENKAI_VERSION" "$(json_bool "$all")"
     printf '{"id":"wenKai","title":"霞鹜文楷","installed":%s,"family":%s,"postscript":%s,"weight":%s,"weights":%s,"path":%s}' \
         "$(json_bool "$WENKAI_INSTALLED")" \
         "$(json_optional "$WENKAI_FAMILY")" \
@@ -553,7 +634,7 @@ print_report() {
         printf '  汉仪空山楷 已安装   family=%s  字重=%s  PostScript=%s\n' "$KONGSHAN_FAMILY" "$(join_weights "$KONGSHAN_WEIGHTS")" "$KONGSHAN_POSTSCRIPT"
         printf '              文件：%s\n' "$KONGSHAN_PATH"
     else
-        printf '  汉仪空山楷 未安装   专有字体，需在汉仪字库获取后用 --from 导入\n'
+        printf '  汉仪空山楷 未安装   专有字体，用 --hanyi 打开产品页并盯下载目录，或用 --from 导入\n'
         missing=$((missing + 1))
     fi
     if [ -n "$MESSAGE" ]; then
@@ -667,12 +748,19 @@ install_wenkai() {
     log "$MESSAGE"
 }
 
-install_from() {
-    local source=$1 target name existing
+# 把一份字体文件装进安装目录。成功返回 0 并写 MESSAGE；失败返回 1 并写 MESSAGE（不退出）。
+#
+# 不在这里退出：--from 拿它当致命错误用（fail "$MESSAGE"），--hanyi 拿它当「这一份不要，继续等」。
+install_font_file() {
+    local source=$1 label=${2:-$1} target name
 
-    [ -f "$source" ] || fail "找不到文件：$source"
-    [ -r "$source" ] || fail "文件读不了：$source"
-    font_magic_ok "$source" || fail "$source 不是字体文件（.ttf / .otf / .ttc 的文件头都不对）。请选字体文件，不要选压缩包或网页。"
+    [ -f "$source" ] || { MESSAGE="找不到文件：$label"; return 1; }
+    [ -r "$source" ] || { MESSAGE="文件读不了：$label"; return 1; }
+    # 先看文件头再看装到哪：拒收非字体文件时不该建安装目录。
+    font_magic_ok "$source" || {
+        MESSAGE="$label 不是字体文件（.ttf / .otf / .ttc 的文件头都不对）。请选字体文件，不要选网页或文本文件。"
+        return 1
+    }
 
     ensure_dest
 
@@ -680,18 +768,254 @@ install_from() {
     target="$DEST/$name"
     if [ -f "$target" ]; then
         if "$CMP" -s "$source" "$target"; then
-            ACTION_OK=1
             MESSAGE="安装目录里已有同一个文件，跳过写入：$target"
-            log "$MESSAGE"
             return 0
         fi
-        fail "$target 已经存在且内容不同。要换成这一份，先手动删除旧文件再重跑。"
+        MESSAGE="$target 已经存在且内容不同。要换成这一份，先手动删除旧文件再重跑。"
+        return 1
     fi
 
-    "$CP" -f "$source" "$target" || fail "写入失败：$target"
-    ACTION_OK=1
+    "$CP" -f "$source" "$target" || { MESSAGE="写入失败：$target"; return 1; }
     MESSAGE="已安装到 $target"
+    return 0
+}
+
+is_zip_file() {
+    case "$1" in
+        *.zip|*.ZIP|*.Zip) return 0 ;;
+        *) return 1 ;;
+    esac
+}
+
+# 从压缩包里挑出唯一的字体文件。成功返回 0 并把解出来的路径写进 ZIP_FONT；失败返回 1 并写 MESSAGE。
+#
+# 汉仪字库给的是压缩包，所以 --from 直接吃 .zip。三道关：
+# - 解压前先看条目清单，`..` 与绝对路径一律整体拒绝（不能把文件写到临时目录外面去）；
+# - 两种解压器都试一遍（ditto 更懂 CP437/GBK 名字与资源叉，unzip 对不规整的包更宽容），
+#   判定只看「解出来有没有字体」，不看解压器的退出码——中文文件名的说明文档解不出来不该毁掉字体；
+# - 解压后必须恰好一个字体，零个或多个都报清楚，不自作主张替用户选。
+# `__MACOSX/._x.ttf` 是 AppleDouble 边角料，不是字体，不算候选。
+ZIP_FONT=""
+ZIP_SEQ=0
+zip_font_entry() {
+    local zip=$1 entries entry out count=0 list="" tool="$DITTO"
+
+    entries=$("$UNZIP" -Z1 "$zip" 2>/dev/null) || {
+        MESSAGE="$zip 不是能读的压缩包（打不开或不是 zip）。要装字体文件就直接传 .ttf / .otf / .ttc。"
+        return 1
+    }
+    while IFS= read -r entry; do
+        [ -n "$entry" ] || continue
+        case "$entry" in
+            /*)
+                MESSAGE="压缩包里有绝对路径条目：${entry}。为安全起见整包拒收。"
+                return 1
+                ;;
+        esac
+        case "/$entry/" in
+            *"/../"*)
+                MESSAGE="压缩包里有带 .. 的条目：${entry}。为安全起见整包拒收。"
+                return 1
+                ;;
+        esac
+    done <<< "$entries"
+
+    while [ -n "$tool" ]; do
+        ZIP_SEQ=$((ZIP_SEQ + 1))
+        out="$WORK/zip.$ZIP_SEQ"
+        "$MKDIR" -p "$out" || { MESSAGE="建不了临时目录：$out"; return 1; }
+        if [ "$tool" = "$DITTO" ]; then
+            "$DITTO" -x -k "$zip" "$out" >/dev/null 2>&1 || true
+            tool=$UNZIP
+        else
+            "$UNZIP" -qq -o "$zip" -d "$out" >/dev/null 2>&1 || true
+            tool=""
+        fi
+
+        count=0
+        list=""
+        while IFS= read -r -d '' entry; do
+            case "$entry" in
+                */__MACOSX/*) continue ;;
+            esac
+            case "$("$BASENAME" "$entry")" in
+                ._*) continue ;;
+            esac
+            count=$((count + 1))
+            ZIP_FONT=$entry
+            list="${list}${list:+, }$("$BASENAME" "$entry")"
+        done < <("$FIND" "$out" -type f \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' \) -print0 2>/dev/null)
+
+        [ "$count" -gt 0 ] && break
+    done
+
+    if [ "$count" = "0" ]; then
+        MESSAGE="$zip 里没有字体文件（.ttf / .otf / .ttc）。下完整再试，或看包里是不是只有说明文档。"
+        return 1
+    fi
+    if [ "$count" -gt 1 ]; then
+        MESSAGE="$zip 里有 $count 个字体文件：${list}。不做选择，请只留一份，或用 --from 直接传单个字体文件。"
+        return 1
+    fi
+    return 0
+}
+
+# --from 的完整路径：先认压缩包，再把里面那份字体交给同一个安装实现。
+install_from() {
+    local source=$1 font=$1
+
+    [ -f "$source" ] || fail "找不到文件：$source"
+    if is_zip_file "$source"; then
+        zip_font_entry "$source" || fail "$MESSAGE"
+        font=$ZIP_FONT
+        # 报错时给用户看压缩包名 + 包内条目名，而不是临时目录里的路径。
+        install_font_file "$font" "$("$BASENAME" "$source") 里的 $("$BASENAME" "$font")" || fail "$MESSAGE"
+    else
+        install_font_file "$font" || fail "$MESSAGE"
+    fi
+    ACTION_OK=1
     log "$MESSAGE"
+}
+
+# --hanyi 盯哪个目录。--watch 优先；不传就按 ~/Downloads、~/桌面、~/Desktop 的顺序找第一个存在的。
+# 带 ~ 的相对写法也认：App 与 agent 都可能把 ~/桌面 原样传进来。
+resolve_watch_dir() {
+    local candidate
+    if [ -n "$WATCH_DIR" ]; then
+        case "$WATCH_DIR" in
+            '~') WATCH_DIR=${HOME:-} ;;
+            '~/'*) WATCH_DIR="${HOME:-}/${WATCH_DIR#'~/'}" ;;
+        esac
+        case "$WATCH_DIR" in
+            /*) ;;
+            *) WATCH_DIR="${HOME:-}/$WATCH_DIR" ;;
+        esac
+        [ -d "$WATCH_DIR" ] || die_usage "下载目录不存在：${WATCH_DIR}（用 --watch 指定一个存在的目录）"
+        return 0
+    fi
+    for candidate in "${HOME:-}/Downloads" "${HOME:-}/桌面" "${HOME:-}/Desktop"; do
+        if [ -d "$candidate" ]; then
+            WATCH_DIR=$candidate
+            return 0
+        fi
+    done
+    die_usage "找不到下载目录：默认试 ~/Downloads、~/桌面、~/Desktop，请用 --watch 指定。"
+}
+
+# 下载目录里「命令启动之后才出现」的候选文件（字体或压缩包）。
+#
+# 用 `find -newer <启动标记>`：比启动那一刻新的才算候选，因此启动前就在目录里的文件
+# 永远不会被当成这次下载的目标；用户重新下一次同名文件（mtime 变新）也会被认到。
+# `.crdownload` / `.part` / `.download` 是浏览器写到一半的文件，先跳过。
+watch_candidates() {
+    local path
+    "$FIND" "$WATCH_DIR" -maxdepth 1 -type f \
+        \( -iname '*.ttf' -o -iname '*.otf' -o -iname '*.ttc' -o -iname '*.zip' \) \
+        -newer "$WORK/watching" -print 2>/dev/null | while IFS= read -r path; do
+        case "$path" in
+            *.crdownload|*.part|*.download) continue ;;
+        esac
+        printf '%s\n' "$path"
+    done
+}
+
+# 一份候选文件的校验与安装。返回 0 = 已装好；1 = 这一份不要（MESSAGE 写理由），继续等。
+install_watched_file() {
+    local candidate=$1 font=$1
+
+    if is_zip_file "$candidate"; then
+        zip_font_entry "$candidate" || return 1
+        font=$ZIP_FONT
+    fi
+    if ! font_magic_ok "$font"; then
+        MESSAGE="$candidate 不是字体文件（文件头既不是 .ttf / .otf 也不是 .ttc）"
+        FONT_FAMILY=""
+        FONT_POSTSCRIPT=""
+        return 1
+    fi
+    if ! font_matches_family "$font" kongshanKai; then
+        MESSAGE="$candidate 里的字体不是汉仪空山楷（读到 family=${FONT_FAMILY:-？}，PostScript=${FONT_POSTSCRIPT:-？}）"
+        return 1
+    fi
+    install_font_file "$font"
+}
+
+# 等待循环：打开页面 → 每秒看一次下载目录 → 新文件稳定下来就校验安装。
+#
+# 只做用户已经完成的下载的「收尾」：不请求网页、不解析页面、不碰登录，也不存任何凭据。
+watch_hanyi() {
+    local candidate path size deadline pending_path="" pending_size="" mark
+
+    resolve_watch_dir
+    ensure_dest
+
+    "$TOUCH" "$WORK/watching" || fail "建不了启动标记：$WORK/watching"
+    "$OPEN" "$HANYI_PAGE_URL" 2>/dev/null || log "打不开浏览器，请手动打开：$HANYI_PAGE_URL"
+    log "已打开汉仪字库产品页：$HANYI_PAGE_URL"
+    log "请在该页面注册并下载「汉仪空山楷」（个人非商用免费，授权期 3 年）。脚本会盯着 ${WATCH_DIR}，最长等 ${WAIT_SECONDS} 秒。"
+    event waiting "正在等待你下载汉仪空山楷到 ${WATCH_DIR}（最长 ${WAIT_SECONDS} 秒）…"
+
+    deadline=$(( $("$DATE" +%s) + WAIT_SECONDS ))
+    while [ "$STOP" = "0" ] && [ "$("$DATE" +%s)" -lt "$deadline" ]; do
+        candidate=""
+        while IFS= read -r path; do
+            [ -n "$path" ] || continue
+            if [ -f "$WORK/rejected" ] && "$GREP" -Fxq -- "$path" "$WORK/rejected"; then
+                continue
+            fi
+            candidate=$path
+            break
+        done <<< "$(watch_candidates)"
+
+        if [ -z "$candidate" ]; then
+            "$SLEEP" 1
+            continue
+        fi
+
+        size=$("$STAT" -f%z "$candidate" 2>/dev/null || printf '0')
+        if [ "$candidate" != "$pending_path" ]; then
+            pending_path=$candidate
+            pending_size=$size
+            event found "发现新文件：$("$BASENAME" "$candidate")（${size} 字节），正在校验…" "$candidate"
+            "$SLEEP" 1
+            continue
+        fi
+        if [ "$size" != "$pending_size" ]; then
+            # 还在写：等下一次轮询再比体积。半截文件不去解压、不去校验。
+            pending_size=$size
+            "$SLEEP" 1
+            continue
+        fi
+
+        FONT_FAMILY=""
+        FONT_POSTSCRIPT=""
+        MESSAGE=""
+        if install_watched_file "$candidate"; then
+            event installed "已安装汉仪空山楷：$MESSAGE" "$candidate"
+            ACTION_OK=1
+            return 0
+        fi
+        "$MESSAGE" >> "$WORK/rejected-reasons"
+        printf '%s\n' "$candidate" >> "$WORK/rejected"
+        event rejected "已跳过 $("$BASENAME" "$candidate")：${MESSAGE}。继续等待…" "$candidate" "$FONT_FAMILY"
+        pending_path=""
+        pending_size=""
+        "$SLEEP" 1
+    done
+
+    if [ "$STOP" != "0" ]; then
+        event cancelled "已取消等待汉仪空山楷，没有装任何文件。"
+        MESSAGE="已取消等待汉仪空山楷，没有装任何文件。"
+        return 1
+    fi
+
+    mark=""
+    if [ -f "$WORK/rejected-reasons" ]; then
+        mark="（过程中的拒收：$("$TR" '\n' ' ' < "$WORK/rejected-reasons")）"
+    fi
+    event timeout "等了 ${WAIT_SECONDS} 秒没等到可用的字体文件。"
+    MESSAGE="等了 ${WAIT_SECONDS} 秒，$WATCH_DIR 里没有出现新的汉仪空山楷字体文件。请在这个页面注册后下载：${HANYI_PAGE_URL}（个人非商用免费，授权期 3 年）；已经下好了就用 --from <文件> 导入。${mark}"
+    return 1
 }
 
 scan_families
@@ -704,7 +1028,7 @@ case "$ACTION" in
             print_report
             exit 0
         fi
-        MESSAGE="还有字体族没装。霞鹜文楷可以自动下载（--wenkai）；汉仪空山楷需在汉仪字库获取后用 --from 导入。"
+        MESSAGE="还有字体族没装。霞鹜文楷可以自动下载（--wenkai）；汉仪空山楷用 --hanyi 打开产品页并盯着下载目录，或用 --from 导入你自己有的文件。"
         print_report
         exit 1
         ;;
@@ -722,6 +1046,22 @@ case "$ACTION" in
             MESSAGE="${MESSAGE}；但这个文件既不是霞鹜文楷也不是汉仪空山楷，App 里会继续显示未安装。"
         fi
         print_report
+        exit 0
+        ;;
+    hanyi)
+        if [ "$KONGSHAN_INSTALLED" = "1" ]; then
+            ACTION_OK=1
+            STATE="installed"
+            MESSAGE="汉仪空山楷已经装好了：${KONGSHAN_PATH}（不打开页面、不再等待）。"
+            log "$MESSAGE"
+            print_report
+            exit 0
+        fi
+        # watch_hanyi 超时/取消都返回 1：报告还没打，别让 set -e 直接退掉。
+        watch_hanyi || true
+        scan_families
+        print_report
+        [ "$ACTION_OK" = "1" ] || exit 1
         exit 0
         ;;
     *)

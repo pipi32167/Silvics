@@ -395,9 +395,229 @@ final class FontInstallationTests: XCTestCase {
         )
         XCTAssertEqual(
             FontInstallActions.actions(for: .kongshanKai, installed: false),
-            [.installFromFile, .openFontBook, .openHanyiPage],
-            "汉仪空山楷是专有字体：不给下载入口，只给官方页面"
+            [.watchHanyiDownload, .installFromFile, .openFontBook, .openHanyiPage],
+            "汉仪空山楷是专有字体：不给下载入口，给一步「获取并安装」+ 官方页面"
         )
+    }
+
+    // MARK: - --hanyi：一步安装
+
+    func testHanyiWatchCommandBuildsArguments() {
+        let command = FontInstallCommand.make(
+            action: .watchHanyi,
+            script: script,
+            destination: destination,
+            baseEnvironment: [:]
+        )
+        XCTAssertEqual(command.arguments, [
+            "/repo/scripts/install-fonts.sh", "--hanyi", "--json", "--dest", "/tmp/silvics-fonts",
+        ])
+    }
+
+    func testHanyiWatchCommandPassesWatchDirectoryWhenGiven() {
+        let command = FontInstallCommand.make(
+            action: .watchHanyi,
+            script: script,
+            destination: destination,
+            watchDirectory: URL(fileURLWithPath: "/tmp/下载"),
+            baseEnvironment: [:]
+        )
+        XCTAssertEqual(command.arguments, [
+            "/repo/scripts/install-fonts.sh",
+            "--hanyi", "--watch", "/tmp/下载",
+            "--json", "--dest", "/tmp/silvics-fonts",
+        ])
+    }
+
+    func testHanyiWatchStatesMapToPaneText() throws {
+        let waiting = FontWatchEvent(state: "waiting", path: nil, family: nil,
+                                     message: "正在等待你下载汉仪空山楷到 /tmp/x（最长 300 秒）…")
+        XCTAssertEqual(FontInstaller.progressText(for: waiting), waiting.message,
+                       "waiting 直接显示脚本报的目录与时长")
+
+        let found = FontWatchEvent(state: "found", path: "/tmp/x/HYKongShanKai.zip",
+                                   family: nil, message: "发现新文件：HYKongShanKai.zip（1 字节）")
+        XCTAssertEqual(FontInstaller.progressText(for: found), "发现新文件：HYKongShanKai.zip，正在校验…")
+
+        let rejected = FontWatchEvent(state: "rejected", path: "/tmp/x/some-sans.ttf",
+                                      family: "Other Sans", message: "没装")
+        XCTAssertEqual(FontInstaller.progressText(for: rejected),
+                       "已跳过 some-sans.ttf：不是汉仪空山楷（读到 Other Sans）。继续等待…")
+
+        let rejectedWithoutFamily = FontWatchEvent(state: "rejected", path: "/tmp/x/x.ttf",
+                                                   family: nil, message: "没装")
+        XCTAssertEqual(FontInstaller.progressText(for: rejectedWithoutFamily),
+                       "已跳过 x.ttf：不是汉仪空山楷。继续等待…")
+
+        for state in ["installed", "timeout", "cancelled"] {
+            XCTAssertNil(
+                FontInstaller.progressText(for: FontWatchEvent(state: state, path: nil, family: nil, message: nil)),
+                "\(state) 是收尾状态，由脚本最后那份报告统一渲染"
+            )
+        }
+    }
+
+    func testHanyiWatchForwardsProgressAndReportsSuccess() async {
+        let kongshanJSON = Self.reportJSON(
+            action: "hanyi",
+            families: [
+                ("wenKai", false, nil),
+                ("kongshanKai", true, "/tmp/silvics-fonts/HYKongShanKai_J.ttf"),
+            ],
+            allInstalled: false,
+            state: "installed",
+            message: "已安装到 /tmp/silvics-fonts/HYKongShanKai_J.ttf"
+        )
+        let runner = StubFontRunner(results: [.ok(kongshanJSON)])
+        runner.events = [
+            FontWatchEvent(state: "waiting", path: nil, family: nil, message: "正在等待…"),
+            FontWatchEvent(state: "found", path: "/tmp/x/HYKongShanKai_J.ttf", family: nil, message: nil),
+        ]
+        var registered: [URL] = []
+        let installer = FontInstaller(
+            scriptURL: script,
+            destination: destination,
+            runner: runner,
+            register: { registered = $0 }
+        )
+
+        let installed = await installer.watchHanyiDownload()
+
+        XCTAssertTrue(installed)
+        XCTAssertEqual(runner.commands.last?.arguments[1], "--hanyi")
+        XCTAssertEqual(installer.watchEvents.map(\.state), ["waiting", "found"],
+                       "脚本每报一个状态就要能被界面看到")
+        XCTAssertEqual(registered.map(\.path), ["/tmp/silvics-fonts/HYKongShanKai_J.ttf"])
+        guard case .succeeded(let message) = installer.phase else {
+            return XCTFail("实际是 \(installer.phase)")
+        }
+        XCTAssertTrue(message.contains("汉仪空山楷"), message)
+    }
+
+    func testHanyiWatchTimeoutSurfacesPageURL() async {
+        let timeoutJSON = Self.reportJSON(
+            action: "hanyi",
+            families: [("wenKai", false, nil), ("kongshanKai", false, nil)],
+            allInstalled: false,
+            ok: false,
+            state: "timeout",
+            message: "等了 300 秒，/tmp/下载 里没有出现新的汉仪空山楷字体文件。请在这个页面注册后下载：https://www.hanyi.com.cn/productdetail?id=9024&type=0"
+        )
+        let runner = StubFontRunner(results: [
+            .failed(status: 1, stdout: timeoutJSON, stderr: "{\"state\":\"timeout\"}"),
+        ])
+        let installer = FontInstaller(
+            scriptURL: script,
+            destination: destination,
+            runner: runner,
+            register: { _ in }
+        )
+
+        let installed = await installer.watchHanyiDownload()
+
+        XCTAssertFalse(installed)
+        guard case .failed(let message) = installer.phase else {
+            return XCTFail("实际是 \(installer.phase)")
+        }
+        XCTAssertTrue(message.contains("www.hanyi.com.cn/productdetail?id=9024"), message)
+        XCTAssertFalse(installer.isWatchingHanyi)
+    }
+
+    func testRealRunnerStreamsWatchEventsOffline() async throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("silvics-font-stream-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let watch = sandbox.appendingPathComponent("watch", isDirectory: true)
+        try FileManager.default.createDirectory(at: watch, withIntermediateDirectories: true)
+
+        let script = try XCTUnwrap(FontInstallScript.resolve())
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "/usr/bin:/bin"
+        environment["HOME"] = sandbox.path
+        // 离线：不拉浏览器、不联网。
+        environment["SILVICS_FONT_OPEN"] = "/usr/bin/true"
+        var command = FontInstallCommand.make(
+            action: .watchHanyi,
+            script: script,
+            destination: sandbox.appendingPathComponent("fonts", isDirectory: true),
+            watchDirectory: watch,
+            baseEnvironment: environment
+        )
+        // App 不发 --wait（默认 300 s）；这里只把等待改成 2 s，其余参数与 App 一字不差。
+        command.arguments.insert(contentsOf: ["--wait", "2"], at: 2)
+
+        let collector = WatchEventCollector()
+        let started = Date()
+        let result = await ShellFontCommandRunner().run(command) { event in
+            collector.append(event, at: Date().timeIntervalSince(started))
+        }
+
+        XCTAssertEqual(result.status, 1, result.stderr)
+        XCTAssertEqual(collector.states, ["waiting", "timeout"],
+                       "stderr 的状态要逐行解出来，不是退出后一次性给：\(result.stderr)")
+        XCTAssertLessThan(collector.firstDelay, 1.5,
+                          "waiting 应该在进程还活着时就到了（--wait 2）")
+    }
+
+    /// 取消要真的把盯目录的进程停掉：stub 验的是调用，这条验的是进程。
+    func testRealRunnerCancelTerminatesTheWaitingScript() async throws {
+        let sandbox = FileManager.default.temporaryDirectory
+            .appendingPathComponent("silvics-font-cancel-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: sandbox) }
+        let watch = sandbox.appendingPathComponent("watch", isDirectory: true)
+        try FileManager.default.createDirectory(at: watch, withIntermediateDirectories: true)
+
+        var environment = ProcessInfo.processInfo.environment
+        environment["PATH"] = "/usr/bin:/bin"
+        environment["HOME"] = sandbox.path
+        environment["SILVICS_FONT_OPEN"] = "/usr/bin/true"
+        let script = try XCTUnwrap(FontInstallScript.resolve())
+        let command = FontInstallCommand.make(
+            action: .watchHanyi,
+            script: script,
+            destination: sandbox.appendingPathComponent("fonts", isDirectory: true),
+            watchDirectory: watch,
+            baseEnvironment: environment
+        )
+
+        let runner = ShellFontCommandRunner()
+        let started = Date()
+        let task = Task { await runner.run(command) { _ in } }
+        try await Task.sleep(nanoseconds: 800_000_000)
+        runner.cancel()
+        let result = await task.value
+
+        XCTAssertLessThan(Date().timeIntervalSince(started), 20, "取消后脚本要尽快退出，不能被 300 秒的超时拖住")
+        XCTAssertNotEqual(result.status, 0)
+        XCTAssertTrue(result.stderr.contains("取消"), "取消要留下说明：\(result.stderr)")
+    }
+
+    func testCancelHanyiWatchStopsTheProcessAndReturnsToIdle() async throws {        let runner = HangingFontRunner(stdout: Self.reportJSON(
+            action: "hanyi",
+            families: [("wenKai", false, nil), ("kongshanKai", false, nil)],
+            allInstalled: false,
+            ok: false,
+            state: "cancelled",
+            message: "已取消等待汉仪空山楷，没有装任何文件。"
+        ))
+        let installer = FontInstaller(
+            scriptURL: script,
+            destination: destination,
+            runner: runner,
+            register: { _ in }
+        )
+
+        let task = Task { await installer.watchHanyiDownload() }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertTrue(installer.isWatchingHanyi, "等待期间界面要能显示进度")
+
+        installer.cancelHanyiWatch()
+        let installed = await task.value
+
+        XCTAssertFalse(installed)
+        XCTAssertEqual(runner.cancelCount, 1, "取消要真的把进程停掉，不留盯目录的进程")
+        XCTAssertEqual(installer.phase, .idle, "取消不是失败：不该留红字")
+        XCTAssertFalse(installer.isWatchingHanyi)
     }
 
     // MARK: - 夹具
@@ -432,6 +652,7 @@ final class FontInstallationTests: XCTestCase {
         families: [(id: String, installed: Bool, path: String?)],
         allInstalled: Bool,
         ok: Bool = true,
+        state: String? = nil,
         message: String? = nil
     ) -> String {
         let titles = ["wenKai": "霞鹜文楷", "kongshanKai": "汉仪空山楷"]
@@ -461,8 +682,9 @@ final class FontInstallationTests: XCTestCase {
             """
         }
         let messageValue = message.map { "\"\($0)\"" } ?? "null"
+        let stateValue = state.map { "\"\($0)\"" } ?? "null"
         return """
-        {"ok":\(ok),"action":"\(action)","dest":"/tmp/silvics-fonts","version":"v1.530",\
+        {"ok":\(ok),"action":"\(action)","state":\(stateValue),"dest":"/tmp/silvics-fonts","version":"v1.530",\
         "allInstalled":\(allInstalled),"families":[\(entries.joined(separator: ","))],"message":\(messageValue)}
         """
     }
@@ -484,9 +706,13 @@ private final class StubFontRunner: FontCommandRunning, @unchecked Sendable {
         }
     }
 
+    /// 跑之前先「报」给调用方的进度事件（模拟 --hanyi 往 stderr 写的那几行）。
+    var events: [FontWatchEvent] = []
+
     private let queue = DispatchQueue(label: "silvics.tests.stub-font-runner")
     private var pending: [Result]
     private var recorded: [FontInstallCommand] = []
+    private var cancels = 0
 
     init(results: [Result]) {
         pending = results
@@ -496,11 +722,82 @@ private final class StubFontRunner: FontCommandRunning, @unchecked Sendable {
         queue.sync { recorded }
     }
 
-    func run(_ command: FontInstallCommand) async -> FontCommandResult {
-        queue.sync {
+    var cancelCount: Int {
+        queue.sync { cancels }
+    }
+
+    func run(
+        _ command: FontInstallCommand,
+        onEvent: @Sendable (FontWatchEvent) -> Void
+    ) async -> FontCommandResult {
+        for event in events {
+            onEvent(event)
+        }
+        return queue.sync {
             recorded.append(command)
             return pending.isEmpty ? nil : pending.removeFirst()
         }?.result ?? FontCommandResult(status: 90, stdout: "", stderr: "没有预设结果")
+    }
+
+    func cancel() {
+        queue.sync { cancels += 1 }
+    }
+}
+
+/// 真进程跑出来的进度事件：先后顺序与到达时间（用来区分「边跑边到」与「退出后一次性给」）。
+private final class WatchEventCollector: @unchecked Sendable {
+    private let lock = NSLock()
+    private var recorded: [(state: String, delay: TimeInterval)] = []
+
+    func append(_ event: FontWatchEvent, at delay: TimeInterval) {
+        lock.lock()
+        recorded.append((event.state, delay))
+        lock.unlock()
+    }
+
+    var states: [String] {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded.map(\.state)
+    }
+
+    var firstDelay: TimeInterval {
+        lock.lock()
+        defer { lock.unlock() }
+        return recorded.first?.delay ?? .infinity
+    }
+}
+
+/// 一直挂着不返回，直到被 cancel：用来验「取消能把盯目录的进程停掉」。
+private final class HangingFontRunner: FontCommandRunning, @unchecked Sendable {
+    private let semaphore = DispatchSemaphore(value: 0)
+    private let queue = DispatchQueue(label: "silvics.tests.hanging-font-runner")
+    private var cancels = 0
+    private let stdout: String
+
+    init(stdout: String) {
+        self.stdout = stdout
+    }
+
+    var cancelCount: Int {
+        queue.sync { cancels }
+    }
+
+    func run(
+        _ command: FontInstallCommand,
+        onEvent: @Sendable (FontWatchEvent) -> Void
+    ) async -> FontCommandResult {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                self.semaphore.wait()
+                continuation.resume(returning: FontCommandResult(status: 1, stdout: self.stdout, stderr: ""))
+            }
+        }
+    }
+
+    func cancel() {
+        queue.sync { cancels += 1 }
+        semaphore.signal()
     }
 }
 

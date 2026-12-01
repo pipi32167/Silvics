@@ -9,6 +9,9 @@ import XCTest
 ///
 /// 夹具是 `FontFixture` 造的「只有 name 表」的最小 sfnt：脚本按 sfnt 偏移表读 name 表，
 /// 所以族名、字重、PostScript 名都是真的从文件里解析出来的，不是猜的。
+///
+/// `--hanyi` 那条路会打开汉仪字库页面：测试把 `SILVICS_FONT_OPEN` 换成正直退出的 `/usr/bin/true`，
+/// 既不联网也不拉起用户的浏览器。
 final class FontInstallScriptTests: XCTestCase {
 
     private var sandbox: URL!
@@ -45,6 +48,15 @@ final class FontInstallScriptTests: XCTestCase {
         var stderr: String
     }
 
+    private func environment(home: URL) -> [String: String] {
+        var environment = ProcessInfo.processInfo.environment
+        environment["HOME"] = home.path
+        environment["PATH"] = "/usr/bin:/bin"
+        // 离线：--hanyi 会「打开页面」，测试里换成立刻成功退出的命令，不联网、不拉浏览器。
+        environment["SILVICS_FONT_OPEN"] = "/usr/bin/true"
+        return environment
+    }
+
     /// 用隔离的 HOME 跑脚本；PATH 收成 /usr/bin:/bin，和 App 里调用时一致。
     private func run(_ arguments: [String], home: URL? = nil) throws -> ScriptRun {
         let homeDir = home ?? sandbox.appendingPathComponent("home", isDirectory: true)
@@ -52,10 +64,7 @@ final class FontInstallScriptTests: XCTestCase {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/bash")
         process.arguments = [scriptPath] + arguments
-        var environment = ProcessInfo.processInfo.environment
-        environment["HOME"] = homeDir.path
-        environment["PATH"] = "/usr/bin:/bin"
-        process.environment = environment
+        process.environment = environment(home: homeDir)
         let out = Pipe()
         let err = Pipe()
         process.standardOutput = out
@@ -66,6 +75,47 @@ final class FontInstallScriptTests: XCTestCase {
         process.waitUntilExit()
         return ScriptRun(
             status: process.terminationStatus,
+            stdout: String(decoding: outData, as: UTF8.self),
+            stderr: String(decoding: errData, as: UTF8.self)
+        )
+    }
+
+    /// 起一个还活着的脚本：`--hanyi` 要等下载，不能在辅助方法里同步等它结束。
+    private func start(_ arguments: [String]) throws -> RunningScript {
+        let homeDir = sandbox.appendingPathComponent("home", isDirectory: true)
+        try FileManager.default.createDirectory(at: homeDir, withIntermediateDirectories: true)
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/bash")
+        process.arguments = [scriptPath] + arguments
+        process.environment = environment(home: homeDir)
+        let out = Pipe()
+        let err = Pipe()
+        process.standardOutput = out
+        process.standardError = err
+        try process.run()
+        return RunningScript(process: process, stdout: out, stderr: err)
+    }
+
+    private struct RunningScript {
+        var process: Process
+        var stdout: Pipe
+        var stderr: Pipe
+    }
+
+    /// 等一个 `--hanyi` 跑完并收齐两条管道。超时就杀掉，不让用例挂住整轮测试。
+    private func finish(_ running: RunningScript, timeout: TimeInterval = 90) throws -> ScriptRun {
+        let deadline = Date().addingTimeInterval(timeout)
+        while running.process.isRunning && Date() < deadline {
+            usleep(100_000)
+        }
+        if running.process.isRunning {
+            running.process.terminate()
+            XCTFail("脚本在 \(Int(timeout)) 秒内没退出")
+        }
+        let outData = running.stdout.fileHandleForReading.readDataToEndOfFile()
+        let errData = running.stderr.fileHandleForReading.readDataToEndOfFile()
+        return ScriptRun(
+            status: running.process.terminationStatus,
             stdout: String(decoding: outData, as: UTF8.self),
             stderr: String(decoding: errData, as: UTF8.self)
         )
@@ -367,6 +417,187 @@ final class FontInstallScriptTests: XCTestCase {
         let run = try run(["--wenkai", "--json", "--dest", destination.path, "--url", "file://" + tiny.path])
         XCTAssertEqual(run.status, 1)
         XCTAssertTrue(try XCTUnwrap(try json(run.stdout)["message"] as? String).contains("字节"))
+    }
+
+    // MARK: - --from 收压缩包
+
+    /// 用户从汉仪字库拿到的常常是压缩包：--from 要能直接吃下去。
+    func testFromZipInstallsTheSingleFontInside() throws {
+        let zip = sandbox.appendingPathComponent("src/HYKongShanKai.zip")
+        try FileManager.default.createDirectory(at: zip.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try FontFixture.zip([("HYKongShanKai_J.ttf", FontFixture.font(kongshanW))]).write(to: zip)
+
+        let run = try run(["--from", zip.path, "--json", "--dest", destination.path])
+        XCTAssertEqual(run.status, 0, run.stderr)
+        let installed = destination.appendingPathComponent("HYKongShanKai_J.ttf")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: installed.path), run.stdout)
+        XCTAssertEqual(try Data(contentsOf: installed), FontFixture.font(kongshanW))
+        XCTAssertEqual(try families(try json(run.stdout))["kongshanKai"]?["installed"] as? Bool, true)
+    }
+
+    /// 压缩包里的条目名不能带 `..`，也不能是绝对路径：解压前先看条目清单，命中就整体拒绝。
+    func testFromZipRefusesUnsafeEntryNames() throws {
+        let unsafeNames = ["../evil.ttf", "fonts/../../evil.ttf", "/etc/evil.ttf"]
+        for (index, name) in unsafeNames.enumerated() {
+            let zip = sandbox.appendingPathComponent("src/unsafe-\(index).zip")
+            try FileManager.default.createDirectory(at: zip.deletingLastPathComponent(),
+                                                    withIntermediateDirectories: true)
+            try FontFixture.zip([(name, FontFixture.font(kongshanW))]).write(to: zip)
+
+            let run = try run(["--from", zip.path, "--json", "--dest", destination.path])
+            XCTAssertEqual(run.status, 1, "条目 \(name) 必须被拒绝：\(run.stdout)")
+            let message = try XCTUnwrap(try json(run.stdout)["message"] as? String)
+            XCTAssertTrue(message.contains("压缩包"), message)
+            XCTAssertTrue(message.contains("evil.ttf"), "拒收理由要写出是哪个条目：\(message)")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path),
+                           "拒收时连安装目录都不该建")
+            XCTAssertFalse(FileManager.default.fileExists(atPath: sandbox.appendingPathComponent("evil.ttf").path))
+        }
+    }
+
+    /// 一个压缩包里有两个字体时不做选择：列出来让用户自己决定。
+    func testFromZipWithTwoFontsListsBothNames() throws {
+        let zip = sandbox.appendingPathComponent("src/two.zip")
+        try FileManager.default.createDirectory(at: zip.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let entries: [(name: String, data: Data)] = [
+            ("HYKongShanKai_J.ttf", FontFixture.font(kongshanW)),
+            ("HYKongShanKai_W.otf", FontFixture.font(kongshanW)),
+        ]
+        try FontFixture.zip(entries).write(to: zip)
+
+        let run = try run(["--from", zip.path, "--json", "--dest", destination.path])
+        XCTAssertEqual(run.status, 1, run.stdout)
+        let message = try XCTUnwrap(try json(run.stdout)["message"] as? String)
+        XCTAssertTrue(message.contains("HYKongShanKai_J.ttf"), message)
+        XCTAssertTrue(message.contains("HYKongShanKai_W.otf"), message)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destination.path))
+    }
+
+    /// `__MACOSX/._x.ttf` 这类 AppleDouble 不是字体，不能算成「第二个候选」。
+    func testFromZipIgnoresAppleDoubleEntries() throws {
+        let zip = sandbox.appendingPathComponent("src/mac.zip")
+        try FileManager.default.createDirectory(at: zip.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        let entries: [(name: String, data: Data)] = [
+            ("fonts/HYKongShanKai_J.ttf", FontFixture.font(kongshanW)),
+            ("__MACOSX/fonts/._HYKongShanKai_J.ttf", Data(count: 8)),
+        ]
+        try FontFixture.zip(entries).write(to: zip)
+
+        let run = try run(["--from", zip.path, "--json", "--dest", destination.path])
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertTrue(FileManager.default.fileExists(
+            atPath: destination.appendingPathComponent("HYKongShanKai_J.ttf").path))
+    }
+
+    func testFromZipWithoutFontIsRejected() throws {
+        let zip = sandbox.appendingPathComponent("src/readme.zip")
+        try FileManager.default.createDirectory(at: zip.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try FontFixture.zip([("说明.txt", Data("里面没有字体".utf8))]).write(to: zip)
+
+        let run = try run(["--from", zip.path, "--json", "--dest", destination.path])
+        XCTAssertEqual(run.status, 1)
+        let message = try XCTUnwrap(try json(run.stdout)["message"] as? String)
+        XCTAssertTrue(message.contains("没有字体"), message)
+    }
+
+    // MARK: - --hanyi（盯下载目录，离线）
+
+    /// 先出现一个不是汉仪空山楷的字体：拒收、继续等；随后出现的正品被装进安装目录。
+    func testWatchRejectsWrongFamilyThenInstallsTheMatchingFile() throws {
+        let watch = sandbox.appendingPathComponent("watch", isDirectory: true)
+        try FileManager.default.createDirectory(at: watch, withIntermediateDirectories: true)
+        let running = try start(["--hanyi", "--watch", watch.path, "--wait", "60",
+                                 "--json", "--dest", destination.path])
+
+        Thread.sleep(forTimeInterval: 2)
+        let wrong = try writeFont(
+            at: watch.appendingPathComponent("some-sans.ttf"),
+            entries: FontFixture.standard(family: "Other Sans", postscript: "OtherSans-Regular")
+        )
+        Thread.sleep(forTimeInterval: 4)
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: destination.appendingPathComponent("some-sans.ttf").path),
+            "不是汉仪空山楷的文件不能进安装目录")
+
+        let right = try writeFont(at: watch.appendingPathComponent("HYKongShanKai_J.ttf"), entries: kongshanW)
+        let run = try finish(running)
+
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertEqual(try Data(contentsOf: destination.appendingPathComponent("HYKongShanKai_J.ttf")),
+                       try Data(contentsOf: right))
+
+        // stderr 是逐行的状态 JSON：App 靠它画进度。
+        XCTAssertTrue(run.stderr.contains("\"state\":\"waiting\""), run.stderr)
+        XCTAssertTrue(run.stderr.contains("\"state\":\"found\""), run.stderr)
+        XCTAssertTrue(run.stderr.contains("\"state\":\"rejected\""), run.stderr)
+        XCTAssertTrue(run.stderr.contains("\"state\":\"installed\""), run.stderr)
+        XCTAssertTrue(run.stderr.contains("Other Sans"), "拒收理由要写清读到的是什么：\(run.stderr)")
+        XCTAssertTrue(run.stderr.contains(wrong.lastPathComponent), "拒收理由要写出是哪个文件：\(run.stderr)")
+
+        let object = try json(run.stdout)
+        XCTAssertEqual(object["action"] as? String, "hanyi")
+        XCTAssertEqual(object["state"] as? String, "installed")
+        XCTAssertEqual(object["ok"] as? Bool, true)
+        XCTAssertEqual(try families(object)["kongshanKai"]?["installed"] as? Bool, true)
+    }
+
+    /// 超时：退 1，理由里必须有脚本打开的那个页面地址。
+    func testWatchTimesOutAndNamesThePage() throws {
+        let watch = sandbox.appendingPathComponent("watch", isDirectory: true)
+        try FileManager.default.createDirectory(at: watch, withIntermediateDirectories: true)
+
+        let run = try run(["--hanyi", "--watch", watch.path, "--wait", "3",
+                           "--json", "--dest", destination.path])
+        XCTAssertEqual(run.status, 1, run.stdout)
+        let object = try json(run.stdout)
+        XCTAssertEqual(object["ok"] as? Bool, false)
+        XCTAssertEqual(object["state"] as? String, "timeout")
+        let message = try XCTUnwrap(object["message"] as? String)
+        XCTAssertTrue(message.contains("https://www.hanyi.com.cn/productdetail?id=9024&type=0"), message)
+        XCTAssertTrue(run.stderr.contains("\"state\":\"timeout\""), run.stderr)
+    }
+
+    /// 命令启动前就在目录里的文件不算「新下载」；`.crdownload` 这类半截文件也不算。
+    func testWatchIgnoresPreexistingAndPartialFiles() throws {
+        let watch = sandbox.appendingPathComponent("watch", isDirectory: true)
+        try FileManager.default.createDirectory(at: watch, withIntermediateDirectories: true)
+        try writeFont(at: watch.appendingPathComponent("HYKongShanKai_old.ttf"), entries: kongshanW)
+
+        let running = try start(["--hanyi", "--watch", watch.path, "--wait", "5",
+                                 "--json", "--dest", destination.path])
+        Thread.sleep(forTimeInterval: 1)
+        try writeFont(at: watch.appendingPathComponent("HYKongShanKai_J.ttf.crdownload"), entries: kongshanW)
+
+        let run = try finish(running)
+        XCTAssertEqual(run.status, 1, "两个都不该被当成目标：\(run.stdout)")
+        XCTAssertEqual(try json(run.stdout)["state"] as? String, "timeout")
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: destination.appendingPathComponent("HYKongShanKai_old.ttf").path))
+        XCTAssertFalse(FileManager.default.fileExists(
+            atPath: destination.appendingPathComponent("HYKongShanKai_J.ttf").path))
+    }
+
+    /// 已经装好时不再开页面、也不等：直接报已安装。
+    func testWatchSkipsWhenFamilyIsAlreadyInstalled() throws {
+        try writeFont(at: destination.appendingPathComponent("HYKongShanKai_J.ttf"), entries: kongshanW)
+        let watch = sandbox.appendingPathComponent("watch", isDirectory: true)
+        try FileManager.default.createDirectory(at: watch, withIntermediateDirectories: true)
+
+        let run = try run(["--hanyi", "--watch", watch.path, "--wait", "30",
+                           "--json", "--dest", destination.path])
+        XCTAssertEqual(run.status, 0, run.stderr)
+        XCTAssertEqual(try json(run.stdout)["state"] as? String, "installed")
+    }
+
+    func testWatchDirectoryMustExist() throws {
+        let run = try run(["--hanyi", "--watch", sandbox.appendingPathComponent("没有这个目录").path,
+                           "--dest", destination.path])
+        XCTAssertEqual(run.status, 2)
+        XCTAssertTrue(run.stderr.contains("下载目录不存在"), run.stderr)
     }
 
     func testUnknownArgumentIsUsageError() throws {

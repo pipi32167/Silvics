@@ -95,6 +95,76 @@ enum FontFixture {
         return data
     }
 
+    /// 一个只存不压（store 方法）的 zip。
+    ///
+    /// 系统的 `/usr/bin/zip` 会把绝对路径前的 `/` 去掉，造不出 `../evil.ttf`、`/etc/evil.ttf` 这类边界条目，
+    /// 所以字节自己写：本地文件头 + 数据 + 中央目录 + 结尾记录，CRC 是真算的（`unzip` 会校验）。
+    static func zip(_ entries: [(name: String, data: Data)]) -> Data {
+        var out = Data()
+        var central = Data()
+        for entry in entries {
+            let name = Data(entry.name.utf8)
+            let crc = crc32(entry.data)
+            let offset = UInt32(out.count)
+
+            out.appendLE32(0x0403_4b50)             // 本地文件头签名
+            out.appendLE16(20)                      // 解压所需版本
+            out.appendLE16(0)                       // 标志位
+            out.appendLE16(0)                       // 压缩方法：store
+            out.appendLE16(0)                       // 修改时间
+            out.appendLE16(0x5021)                  // 修改日期：2020-01-01
+            out.appendLE32(crc)
+            out.appendLE32(UInt32(entry.data.count))
+            out.appendLE32(UInt32(entry.data.count))
+            out.appendLE16(UInt16(name.count))
+            out.appendLE16(0)                       // extra 长度
+            out.append(name)
+            out.append(entry.data)
+
+            central.appendLE32(0x0201_4b50)         // 中央目录签名
+            central.appendLE16(20)                  // 制作版本
+            central.appendLE16(20)                  // 解压所需版本
+            central.appendLE16(0)
+            central.appendLE16(0)
+            central.appendLE16(0)
+            central.appendLE16(0x5021)
+            central.appendLE32(crc)
+            central.appendLE32(UInt32(entry.data.count))
+            central.appendLE32(UInt32(entry.data.count))
+            central.appendLE16(UInt16(name.count))
+            central.appendLE16(0)
+            central.appendLE16(0)                   // 注释长度
+            central.appendLE16(0)                   // 起始磁盘号
+            central.appendLE16(0)                   // 内部属性
+            central.appendLE32(0)                   // 外部属性
+            central.appendLE32(offset)
+            central.append(name)
+        }
+
+        let centralOffset = UInt32(out.count)
+        out.append(central)
+        out.appendLE32(0x0605_4b50)                 // 中央目录结尾
+        out.appendLE16(0)
+        out.appendLE16(0)
+        out.appendLE16(UInt16(entries.count))
+        out.appendLE16(UInt16(entries.count))
+        out.appendLE32(UInt32(central.count))
+        out.appendLE32(centralOffset)
+        out.appendLE16(0)
+        return out
+    }
+
+    static func crc32(_ data: Data) -> UInt32 {
+        var crc: UInt32 = 0xffff_ffff
+        for byte in data {
+            crc ^= UInt32(byte)
+            for _ in 0..<8 {
+                crc = (crc & 1) != 0 ? (0xedb8_8320 ^ (crc >> 1)) : (crc >> 1)
+            }
+        }
+        return crc ^ 0xffff_ffff
+    }
+
     static func nameTable(_ entries: [NameEntry]) -> Data {
         struct Encoded {
             var entry: NameEntry
@@ -142,6 +212,7 @@ enum FontFixture {
 }
 
 private extension Data {
+    /// sfnt 是大端。
     mutating func appendUInt16(_ value: UInt16) {
         append(UInt8(value >> 8))
         append(UInt8(value & 0xff))
@@ -152,5 +223,18 @@ private extension Data {
         append(UInt8((value >> 16) & 0xff))
         append(UInt8((value >> 8) & 0xff))
         append(UInt8(value & 0xff))
+    }
+
+    /// zip 是小端：签名与所有整数字段都要按小端写，写反了 `unzip` 连目录都找不到。
+    mutating func appendLE16(_ value: UInt16) {
+        append(UInt8(value & 0xff))
+        append(UInt8(value >> 8))
+    }
+
+    mutating func appendLE32(_ value: UInt32) {
+        append(UInt8(value & 0xff))
+        append(UInt8((value >> 8) & 0xff))
+        append(UInt8((value >> 16) & 0xff))
+        append(UInt8((value >> 24) & 0xff))
     }
 }
