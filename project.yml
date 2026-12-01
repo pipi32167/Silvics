@@ -52,8 +52,8 @@ targets:
       properties:
         CFBundleName: Silvics
         CFBundleDisplayName: Silvics
-        CFBundleShortVersionString: "0.11.0"
-        CFBundleVersion: "238"
+        CFBundleShortVersionString: "0.12.0"
+        CFBundleVersion: "241"
         CFBundlePackageType: APPL
         LSMinimumSystemVersion: "14.0"
         LSApplicationCategoryType: public.app-category.productivity
