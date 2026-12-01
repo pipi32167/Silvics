@@ -1246,6 +1246,7 @@ enum DebugCapture {
         case "quote": runSelectionQuoteSelfTest(app)
         case "ai-link": runAIConversationLinkSelfTest(app)
         case "image-source": runImageSourceSelfTest(app)
+        case "prefix-edit": runPrefixEditSelfTest(app)
         default: return
         }
     }
@@ -1782,6 +1783,133 @@ enum DebugCapture {
             try? await Task.sleep(nanoseconds: 120_000_000)
             capture("link-\(tag)")
         }
+    }
+
+    /// `SILVICS_SELFTEST=prefix-edit`：折叠前缀（`- [ ] ` / `## ` / `> `）的插入点吸附与整段删除（issue #61）。
+    ///
+    /// 三条一次跑完，每条存一张图（`<SILVICS_CAPTURE 前缀>-<名字>.png`）：
+    /// 1. `-click`：按落点算法点在 `- [ ] ` 内部，插入点应归到正文起点（`待` 字前）；
+    /// 2. `-type`：接着敲一个字，待办复选框必须还在，字加在正文里；
+    /// 3. `-backspace`：回到正文起点按退格，整段前缀消失、正文留下。
+    ///
+    /// 配 `SILVICS_SHOW=lists`（有 `- [ ] ` 演示行）；`SILVICS_PREFIX_ANCHOR` 换目标行，按内容找、不写死偏移。
+    ///
+    /// 点按不走 `mouseDown(with:)`：它进去的是「等 mouseUp」的跟踪循环，
+    /// 这里没有真的抬起事件，会把主线程卡住。落点（`characterIndexForInsertion`）与
+    /// 写选区（`setSelectedRange`）两段都是真实代码，缺的只有跟踪循环本身。
+    @MainActor
+    private static func runPrefixEditSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[prefix] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+
+            let anchor = ProcessInfo.processInfo.environment["SILVICS_PREFIX_ANCHOR"] ?? "- [ ] 待办复选框"
+            guard let marker = prefixMarker(anchoredOn: anchor, in: editor.string) else {
+                log("正文里没有「\(anchor)」这一行，先跑 SILVICS_SHOW=lists")
+                return
+            }
+            let bodyStart = marker.markerRange.location + marker.markerRange.length
+
+            // ① 点在标记内部：插入点应归到正文起点，正文一个字不改。
+            let rawIndex = clickInsidePrefix(marker, in: editor, window: window)
+            let landed = editor.selectedRange().location
+            log("① 落点算法给的 index=\(rawIndex) 吸附后 caret=\(landed) 正文起点=\(bodyStart)"
+                + " 前缀=\(NSStringFromRange(marker.markerRange))")
+            await settleCaret(in: editor, at: landed)
+            capture("prefix-edit-click")
+
+            // ② 敲一个字：字要加在正文起点，待办复选框还在。
+            // 判据按「段落起点还认不认得出列表」写，不按锚点文字：字就插在锚点前面，文字已经变了。
+            editor.insertText("乙", replacementRange: NSRange(location: NSNotFound, length: 0))
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            let typed = editor.string
+            let stillTodo = MarkdownStyler.listMarkers(in: typed).contains {
+                $0.markerRange.location == marker.markerRange.location && $0.isTodo
+            }
+            log("② 敲字后 caret=\(editor.selectedRange().location) 仍是待办=\(stillTodo)"
+                + " 行=\(lineText(at: marker.markerRange.location, in: typed).debugDescription)")
+            capture("prefix-edit-type")
+
+            // ③ 回正文起点退格：整段前缀消失，正文留在原地。
+            _ = clickInsidePrefix(marker, in: editor, window: window)
+            let beforeBackspace = editor.selectedRange().location
+            editor.deleteBackward(nil)
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            let trimmed = editor.string
+            let stillList = MarkdownStyler.listMarkers(in: trimmed).contains {
+                $0.markerRange.location == marker.markerRange.location
+            }
+            log("③ 退格前 caret=\(beforeBackspace) 退格后 caret=\(editor.selectedRange().location)"
+                + " 还认这一行为列表=\(stillList)"
+                + " 行=\(lineText(at: marker.markerRange.location, in: trimmed).debugDescription)")
+            capture("prefix-edit-backspace")
+
+            // 演示笔记被改过：落库，别把编辑中的状态留成未保存。
+            app.bodyDidChange(editor.string)
+            app.flushPendingSave()
+        }
+    }
+
+    /// 找锚点所在行的列表标记。锚点按内容找，不写死偏移。
+    @MainActor
+    private static func prefixMarker(anchoredOn anchor: String, in text: String) -> ListMarker? {
+        let ns = text as NSString
+        let found = ns.range(of: anchor)
+        guard found.location != NSNotFound else { return nil }
+        let paragraph = ns.paragraphRange(for: NSRange(location: found.location, length: 0))
+        return MarkdownStyler.listMarkers(in: text).first { $0.markerRange.location == paragraph.location }
+    }
+
+    /// 照着前缀中段落一次点：落点用 `characterIndexForInsertion`，写选区用 `setSelectedRange`。
+    ///
+    /// 返回落点算法给出的原始 index（吸附前），用来在报告里对照「改了没改」。
+    ///
+    /// y 用**正文起点**那个字符量：前缀字符被压到 0.1 pt，量出来的字框落不到行中线上，
+    /// 会把点按算到上一行去。x 取正文左缘以左 1 pt，那正是被压宽的标记所占的位置。
+    @MainActor
+    @discardableResult
+    private static func clickInsidePrefix(
+        _ marker: ListMarker, in editor: EditorTextView, window: NSWindow
+    ) -> Int {
+        let ns = editor.string as NSString
+        let bodyStart = marker.markerRange.location + marker.markerRange.length
+        let probe = min(max(0, bodyStart), max(0, ns.length - 1))
+        let screen = editor.firstRect(forCharacterRange: NSRange(location: probe, length: 1), actualRange: nil)
+        let inWindow = window.convertPoint(fromScreen: NSPoint(x: screen.midX, y: screen.midY))
+        let inView = editor.convert(inWindow, from: nil)
+        let point = NSPoint(x: editor.textContainerOrigin.x + 1, y: inView.y)
+        let index = editor.characterIndexForInsertion(at: point)
+        let clamped = min(index, ns.length)
+        editor.setSelectedRange(NSRange(location: clamped, length: 0))
+        return index
+    }
+
+    /// 插入点有闪烁相位，截图可能正好碰上「灭」：挪一格再挪回来，让它重新从「亮」开始。
+    @MainActor
+    private static func settleCaret(in editor: EditorTextView, at location: Int) async {
+        let length = (editor.string as NSString).length
+        if location < length {
+            editor.setSelectedRange(NSRange(location: location + 1, length: 0))
+        }
+        editor.setSelectedRange(NSRange(location: min(location, length), length: 0))
+        try? await Task.sleep(nanoseconds: 150_000_000)
+    }
+
+    /// 某个偏移所在的那一行原文（日志按内容定位，不按偏移）。
+    private static func lineText(at index: Int, in text: String) -> String {
+        let ns = text as NSString
+        guard ns.length > 0 else { return "" }
+        let clamped = min(max(0, index), ns.length - 1)
+        return ns.substring(with: ns.paragraphRange(for: NSRange(location: clamped, length: 0)))
+            .trimmingCharacters(in: .newlines)
     }
 
     /// `SILVICS_SELFTEST=image-source`：把光标放进图片那一行，截「光标行露源码」（issue #58 R2）。

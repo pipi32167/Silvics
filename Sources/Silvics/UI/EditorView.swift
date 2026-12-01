@@ -180,6 +180,43 @@ final class EditorTextView: NSTextView {
         return true
     }
 
+    /// 压宽但字符仍在正文里的行首前缀：缩进 / 列表 / 引用 / 标题（issue #61）。
+    ///
+    /// 插入点不得落在里面：一落进去打字就是在标记中间插字（`- [ ]乙 甲`），语法立刻失配。
+    /// 与 `listMarkers` 同一个不变量 —— 区间必须是从当前正文解析出来的。
+    private(set) var collapsedPrefixes: [NSRange] = []
+
+    /// `collapsedPrefixes` 是解析自多长的正文。
+    private(set) var collapsedPrefixesLength: Int = 0
+
+    /// 换一批前缀，同时记下它是从哪份正文解析出来的。
+    func setCollapsedPrefixes(_ prefixes: [NSRange], parsedFrom text: String) {
+        collapsedPrefixesLength = (text as NSString).length
+        collapsedPrefixes = prefixes
+    }
+
+    /// 可参与吸附与整段删除的前缀。
+    ///
+    /// 三种情况一律返回空（宁可不判断，也不能按过期偏移挪光标）：
+    /// 只读视图、源码模式（标记是可见的，插入点本来就该能落在里面）、
+    /// 前缀与当前正文对不上（正组字、外部改写）。
+    var insertionPrefixes: [NSRange] {
+        guard isEditable, !showsSource, collapsedPrefixesMatchCurrentText else { return [] }
+        return collapsedPrefixes
+    }
+
+    /// 前缀与当前正文是否还能对上：长度一致，且每段起点确实落在段落起始位置。
+    private var collapsedPrefixesMatchCurrentText: Bool {
+        let ns = string as NSString
+        guard collapsedPrefixesLength == ns.length else { return false }
+        for prefix in collapsedPrefixes {
+            guard prefix.location >= 0, prefix.location < ns.length else { return false }
+            let paragraph = ns.paragraphRange(for: NSRange(location: prefix.location, length: 0))
+            guard paragraph.location == prefix.location else { return false }
+        }
+        return true
+    }
+
     /// 光标所在段落。这一段露源码：标记不压宽，也不画符号与复选框（S37 / S40）。
     var caretParagraph: NSRange? {
         didSet {
@@ -988,6 +1025,13 @@ final class EditorTextView: NSTextView {
     /// 光标停在自动补出的空 `[]` 中间时退格，两个一起删。
     override func deleteBackward(_ sender: Any?) {
         let selection = selectedRange()
+        // 正文起点退格：整段折叠前缀（含缩进）一起删（issue #61）。
+        // 逐字符删只会剩下 `[ ]甲` 这种半截标记，那一行的复选框、项目符号随即消失。
+        if selection.length == 0,
+           let prefix = CollapsedPrefix.backwardDeletion(at: selection.location, in: insertionPrefixes) {
+            deleteCollapsedPrefix(prefix)
+            return
+        }
         let ns = string as NSString
         if isEditable, selection.length == 0, selection.location >= 1, selection.location < ns.length,
            ns.character(at: selection.location - 1) == 0x5B,   // [
@@ -1000,6 +1044,27 @@ final class EditorTextView: NSTextView {
             return
         }
         super.deleteBackward(sender)
+    }
+
+    /// 前向删除（Fn+Delete）在前缀起点：整段前缀删掉，正文留在原地。
+    ///
+    /// 吸附之后插入点不会停在前缀起点，这条兜住任何程序化写入选区的路径。
+    override func deleteForward(_ sender: Any?) {
+        let selection = selectedRange()
+        if selection.length == 0,
+           let prefix = CollapsedPrefix.forwardDeletion(at: selection.location, in: insertionPrefixes) {
+            deleteCollapsedPrefix(prefix)
+            return
+        }
+        super.deleteForward(sender)
+    }
+
+    /// 整段删掉一段折叠前缀，光标停在删除处（即新的正文起点）。走 `shouldChangeText`，可撤销。
+    private func deleteCollapsedPrefix(_ prefix: NSRange) {
+        guard shouldChangeText(in: prefix, replacementString: "") else { return }
+        textStorage?.replaceCharacters(in: prefix, with: "")
+        didChangeText()
+        setSelectedRange(NSRange(location: prefix.location, length: 0))
     }
 
     // MARK: 括号配对（issue #8）
@@ -1033,6 +1098,7 @@ final class EditorTextView: NSTextView {
         let text = string
         let plan = EditorStylePlan.plan(for: text)
         setListMarkers(plan.scan.listMarkers, parsedFrom: text)
+        setCollapsedPrefixes(CollapsedPrefix.ranges(in: plan.scan), parsedFrom: text)
         codeBlockRanges = plan.spans.codeBlocks
         quoteMarks = plan.scan.quotes
     }
@@ -1182,8 +1248,35 @@ final class EditorTextView: NSTextView {
         if selector == #selector(NSResponder.cancelOperation(_:)), onEscape?() == true {
             return
         }
+        // 这一位只在键盘「往左」命令期间为真，供折叠前缀吸附判断方向（issue #61）。
+        isMovingLeftward = Self.leftwardCommands.contains(selector)
         super.doCommand(by: selector)
+        isMovingLeftward = false
     }
+
+    /// 这次选区变化是不是来自「往左」的键盘命令。
+    ///
+    /// 只有键盘命令置这一位。鼠标点按可能从文末一下跳到行首，那不是「往左挪一格」：
+    /// 按往左处理会把插入点送到上一行行尾，用户看到的是「点在行首，光标跑到上一行」。
+    private(set) var isMovingLeftward = false
+
+    /// 往左的键盘命令：`←`（moveLeft / moveBackward）、`⌘←`（行首）、`⌥←`（词首）、`⌘↑`（段首）及其 Shift 变体。
+    private static let leftwardCommands: Set<Selector> = [
+        #selector(NSResponder.moveLeft(_:)),
+        #selector(NSResponder.moveBackward(_:)),
+        #selector(NSResponder.moveLeftAndModifySelection(_:)),
+        #selector(NSResponder.moveBackwardAndModifySelection(_:)),
+        #selector(NSResponder.moveWordLeft(_:)),
+        #selector(NSResponder.moveWordBackward(_:)),
+        #selector(NSResponder.moveWordLeftAndModifySelection(_:)),
+        #selector(NSResponder.moveWordBackwardAndModifySelection(_:)),
+        #selector(NSResponder.moveToBeginningOfLine(_:)),
+        #selector(NSResponder.moveToLeftEndOfLine(_:)),
+        #selector(NSResponder.moveToBeginningOfLineAndModifySelection(_:)),
+        #selector(NSResponder.moveToLeftEndOfLineAndModifySelection(_:)),
+        #selector(NSResponder.moveToBeginningOfParagraph(_:)),
+        #selector(NSResponder.moveToBeginningOfParagraphAndModifySelection(_:)),
+    ]
 
     /// 光标所在的提及区间。光标在区间左闭右开范围内算命中。
     func mentionRangeAtCaret() -> NSRange? {
@@ -1468,6 +1561,9 @@ struct NoteEditorView: NSViewRepresentable {
         private var lastCaretParagraph: NSRange?
         /// 行内标记按「光标是否落在这一处」切，同一段内挪光标也要重刷，所以要记选区。
         private var lastCaretKey: String = "none"
+
+        /// 吸附自己也在改选区，回调会重入一次，用它挡住。
+        private var isSnappingSelection = false
         /// 上一次算出来的图片段落（含文件地址与原始尺寸）。列宽变了只重排这几段。
         private var lastImageParagraphs: [InlineImageParagraph] = []
         /// 算上面那份几何时用的 vault 根。换了就要清解码缓存并重排。
@@ -1946,6 +2042,8 @@ struct NoteEditorView: NSViewRepresentable {
             // 块底色由视图自绘，区间变了要重画。
             textView.codeBlockRanges = spans.codeBlocks
             textView.setListMarkers(listMarkers, parsedFrom: text)
+            // 折叠前缀：插入点吸附与整段删除的区间来源（issue #61）。
+            textView.setCollapsedPrefixes(CollapsedPrefix.ranges(in: scan), parsedFrom: text)
             textView.quoteMarks = quoteMarks
             textView.tableBlocks = tableBlocks
             textView.caretParagraph = caretParagraph
@@ -2554,6 +2652,27 @@ struct NoteEditorView: NSViewRepresentable {
             return NSRange(location: range.location, length: min(range.length, maxLen))
         }
 
+        // MARK: 折叠前缀吸附
+
+        /// 插入点与选区端点都不许落在压宽的标记里（issue #61）。
+        ///
+        /// 只改选区，不碰属性、不重排全篇：S68「光标进出任意一行截图不变」仍然成立。
+        /// 区间过期（正组字、外部改写、源码模式、只读）时 `insertionPrefixes` 是空的，一律不动。
+        private func snapSelectionToCollapsedPrefix() {
+            guard parent.editable, !isSnappingSelection, !isApplyingUndo, !isApplyingStyles,
+                  let textView, !textView.hasMarkedText(), !textView.isComposingText else { return }
+            let prefixes = textView.insertionPrefixes
+            guard !prefixes.isEmpty else { return }
+            let current = textView.selectedRange()
+            let snapped = CollapsedPrefix.snapSelection(
+                current, in: prefixes, movingBackward: textView.isMovingLeftward
+            )
+            guard snapped != current else { return }
+            isSnappingSelection = true
+            textView.setSelectedRange(snapped)
+            isSnappingSelection = false
+        }
+
         // MARK: 文本变化
 
         func textDidChange(_ notification: Notification) {
@@ -2581,6 +2700,8 @@ struct NoteEditorView: NSViewRepresentable {
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
+            // 插入点不许停在压宽的标记里：先吸附，再按吸附后的段落决定「哪一段露源码」（issue #61）。
+            snapSelectionToCollapsedPrefix()
             // 光标移动要重算「哪一段露源码」，但不能重排全篇（否则滚动会跳）。
             refreshSyntaxMarksForCaret()
             // 选中一段：防抖后把文字交出去（AI 面板自动引用，issue #58 R4）。
