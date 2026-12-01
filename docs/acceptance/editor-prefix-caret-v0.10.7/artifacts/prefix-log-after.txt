@@ -1,0 +1,3 @@
+[prefix] ① 落点算法给的 index=24 吸附后 caret=30 正文起点=30 前缀={24, 6}
+[prefix] ② 敲字后 caret=31 仍是待办=true 行="- [ ] 乙待办复选框改成浮层"
+[prefix] ③ 退格前 caret=30 退格后 caret=24 还认这一行为列表=false 行="乙待办复选框改成浮层"

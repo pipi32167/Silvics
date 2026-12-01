@@ -1,0 +1,8 @@
+[fence] ① 光标不在围栏行 caret=0 围栏行={35, 8} font=0.10 kern=-0.15 alpha=0.00 lineH=1.0/1.0 caretRectH=1.0
+[fence] ② 落点 index=43 caret=43 font=13.50 kern=0.00 alpha=0.50 lineH=0.0/0.0 caretRectH=16.0
+# 复现：SILVICS_SHOW=fence-demo SILVICS_SELFTEST=fence-caret（隔离库）
+# 判据（S83）：光标进围栏行后 font=13.50（代码字号）、lineH=0.0/0.0（正文行高）、caretRectH=16.0 > 10 pt；
+#            光标离开后折回 font=0.10 / lineH=1.0/1.0（折回一项由 XCTest
+#            testFenceLineAtCaretRestoresFontAndLineHeight 断言，本条 selftest 只出「进」的一张图）。
+# 修复前数值取自 artifacts/fence-caret-metrics.txt（旧实现下的 XCTest 取证，不是同一条 selftest）：
+#  光标进 → font=0.10 kern=-0.15 alpha=0.50 lineH=1.0/1.0 caretRectH=1.0。

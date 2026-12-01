@@ -1,0 +1,6 @@
+# 光标进围栏行触发的整篇重排耗时（SILVICS_STYLE_TRACE=1，隔离库，77 字的《围栏行取证》）
+[style] chars=77 cache=miss total=2.8 ms
+[style] chars=77 cache=hit total=1.9 ms
+[style] chars=77 cache=hit total=0.9 ms
+[style] chars=77 cache=hit total=0.6 ms
+[style] chars=77 cache=hit total=0.5 ms

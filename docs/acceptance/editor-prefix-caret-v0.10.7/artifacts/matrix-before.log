@@ -1,0 +1,36 @@
+S41 点前缀内部 | caret=1
+S41 光标进粗体 | caret=6
+引用内待办 复选框=0 列表标记=0
+引用内待办 退格 | "> - [] 甲\n\n末尾"
+表格内列表 列表标记=0
+表格内列表 打字 | "| - X甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |\n\n末尾"
+围栏 点 | caret=8 line0 font=0.10 alpha=0.50 lineH=1.0
+围栏 落点 2 | caret=2 line0 font=0.10 alpha=0.50 lineH=1.0
+围栏 打字 | "``x`swift\nlet a = 1\n- 甲\n```\n\n末尾段落" markers=1
+表格 渲染态 | delim font=13.00 alpha=0.00 lineH=1.0 data font=13.00 alpha=0.00 lineH=0.0
+表格 点分隔行 | caret=11 delim font=13.00 alpha=0.32 lineH=0.0
+表格 数据行打字 | "| 甲 | 乙 |\n| --- | --- |\n| X丙 | 丁 |\n\n末尾" blocks=1
+行内粗体 光标进段 | caret=4 open font=16.50 alpha=0.50 lineH=0.0
+行内粗体 开定界符之间打字 | "前文有*乙*加粗**在句中。\n\n末尾" strong=[] emph=[{3, 3}]
+行内粗体 定界符边界退格 | "前文**加粗**在句中。\n\n末尾"
+链接 光标进段 | 0 font=16.50 alpha=0.50 lineH=0.0
+链接 ]( 内打字 | "[文字]Q(https://example.com)\n\n末尾" links=0
+wiki [[ 内打字 | "[X[标题]] 后\n\n末尾" links=0
+图片 光标进段 | 0 font=16.50 alpha=0.50 lineH=0.0
+图片 alt 打字 | "![aQlt](attachments/x.png)\n\n末尾" images=1
+待办 点内部 | raw=5 caret=5
+待办 点内部后打字 | "- [ ]乙 甲" 仍是待办=false
+待办 正文起点退格 | "- [ ]甲" caret=5
+待办 再退格 | "- [ 甲"
+待办 插入点在前缀起点（程序化写入）前向删除 | " [ ] 甲"
+标题 点内部 | caret=2
+标题 点内部后打字 | "##乙 甲"
+引用 点内部 | caret=1
+引用 点内部后打字 | ">乙 甲"
+缩进列表 点缩进 | caret=1
+缩进有序 程序化落点 3 | caret=3
+缩进有序 退格 | "  . 甲"
+标签 打字 | "#X标签 后面\n\n末尾" 0 font=16.50 alpha=0.85 lineH=0.0
+分隔线 渲染态 | 0 font=16.50 alpha=0.85 lineH=0.0
+分隔线 退格 | "--\n\n末尾"
+分隔线 前向删除 | "-\n\n末尾"

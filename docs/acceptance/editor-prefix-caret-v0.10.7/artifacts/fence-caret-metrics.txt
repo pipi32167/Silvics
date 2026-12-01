@@ -1,0 +1,6 @@
+fence 渲染态 line0 font=0.10 kern=-0.15 alpha=0.00 lineH=1.0/1.0 caretRectH=1.0
+fence 光标进 | caretParagraph=Optional({0, 9}) line0 font=0.10 kern=-0.15 alpha=0.50 lineH=1.0/1.0 caretRectH=1.0
+fence 光标进 + 整篇 restyle | line0 font=13.50 kern=0.00 alpha=0.50 lineH=0.0/0.0
+# 复现：Issue61ElementMatrixTests.testFenceLineAtCaretRestoresColorButNotFontSizeForNow
+# 结论：光标进围栏行后只恢复字色（alpha 0.5），字号仍 0.1 pt、行高仍 1 pt、插入点框高 1 pt；
+#       整篇 restyle 一趟才回到 font=13.5 / lineH=0 → 缺的只是 refreshSyntaxMarksForCaret 那条路径。

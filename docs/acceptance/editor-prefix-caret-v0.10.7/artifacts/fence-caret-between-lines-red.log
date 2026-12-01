@@ -1,0 +1,9 @@
+# 红测：HEAD 392dd42（旧布尔判据）+ testCaretMovingBetweenTwoFenceLinesRevealsTheSecondOne
+# xcodebuild ... test -only-testing:SilvicsTests/Issue61ElementMatrixTests > /tmp/silvics-test-61d-red.log
+/Volumes/WD_BLACK_2T/work/dev/Silvics-61-marks/Tests/SilvicsTests/Issue61ElementMatrixTests.swift:258: error: -[SilvicsTests.Issue61ElementMatrixTests testCaretMovingBetweenTwoFenceLinesRevealsTheSecondOne] : XCTAssertEqualWithAccuracy failed: ("0.1") is not equal to ("13.5") +/- ("0.01") - 结尾围栏行也要恢复代码字号
+/Volumes/WD_BLACK_2T/work/dev/Silvics-61-marks/Tests/SilvicsTests/Issue61ElementMatrixTests.swift:259: error: -[SilvicsTests.Issue61ElementMatrixTests testCaretMovingBetweenTwoFenceLinesRevealsTheSecondOne] : XCTAssertEqualWithAccuracy failed: ("1.0") is not equal to ("0.0") +/- ("0.01") - 结尾围栏行行高回正文
+/Volumes/WD_BLACK_2T/work/dev/Silvics-61-marks/Tests/SilvicsTests/Issue61ElementMatrixTests.swift:260: error: -[SilvicsTests.Issue61ElementMatrixTests testCaretMovingBetweenTwoFenceLinesRevealsTheSecondOne] : XCTAssertGreaterThan failed: ("1.0") is not greater than ("10.0") - 结尾围栏行插入点框要有正文那么高
+Test Case '-[SilvicsTests.Issue61ElementMatrixTests testCaretMovingBetweenTwoFenceLinesRevealsTheSecondOne]' failed (1.670 seconds).
+	 Executed 27 tests, with 3 failures (0 unexpected) in 1.995 (2.002) seconds
+	 Executed 27 tests, with 3 failures (0 unexpected) in 1.995 (2.002) seconds
+	 Executed 27 tests, with 3 failures (0 unexpected) in 1.995 (2.003) seconds
