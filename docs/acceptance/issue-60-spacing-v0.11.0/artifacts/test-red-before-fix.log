@@ -1,0 +1,178 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug -destination platform=macOS -derivedDataPath .build CODE_SIGNING_ALLOWED=NO test "-only-testing:SilvicsTests/Issue60SpacingTests" "-skip-testing:SilvicsTests/Issue60SpacingTests/testIndentedFenceUnderListItemKeepsLanguage"
+
+Build settings from command line:
+    CODE_SIGNING_ALLOWED = NO
+
+Resolve Package Graph
+
+
+Resolved source packages:
+  cmark-gfm: https://github.com/swiftlang/swift-cmark.git @ 0.9.0
+  GRDB: https://github.com/groue/GRDB.swift @ 7.12.1
+  swift-markdown: https://github.com/swiftlang/swift-markdown @ 0.9.0
+
+--- xcodebuild: WARNING: Using the first of multiple matching destinations:
+{ platform:macOS, arch:arm64, id:00008112-000151C0368A201E, name:My Mac }
+{ platform:macOS, arch:x86_64, id:00008112-000151C0368A201E, name:My Mac }
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+ComputeTargetDependencyGraph
+note: Building targets in dependency order
+note: Target dependency graph (13 targets)
+    Target 'SilvicsTests' in project 'Silvics'
+        ➜ Explicit dependency on target 'Silvics' in project 'Silvics'
+    Target 'Silvics' in project 'Silvics'
+        ➜ Explicit dependency on target 'GRDB-product' in project 'GRDB'
+        ➜ Explicit dependency on target 'Markdown-product' in project 'swift-markdown'
+    Target 'Markdown-product' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'Markdown' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'CAtomic' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+    Target 'Markdown' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'CAtomic' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+    Target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm-extensions' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm' in project 'cmark-gfm' (no dependencies)
+    Target 'CAtomic' in project 'swift-markdown' (no dependencies)
+    Target 'GRDB-product' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB_GRDB' in project 'GRDB'
+    Target 'GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB_GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDBSQLite' in project 'GRDB'
+    Target 'GRDBSQLite' in project 'GRDB' (no dependencies)
+    Target 'GRDB_GRDB' in project 'GRDB' (no dependencies)
+
+GatherProvisioningInputs
+
+CreateBuildDescription
+
+ClangStatCache /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Silvics.xcodeproj
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -o /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKExplicitPrecompiledModules
+
+2026-12-01 16:54:02.455653+0800 Silvics[24562:39768230] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 16:54:02.455817+0800 Silvics[24562:39768230] [Application] Error registering app with AppIntents framework: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 16:54:02.612968+0800 Silvics[24562:39768215] ApplePersistenceIgnoreState: Existing state will not be touched. New state will be written to /var/folders/hk/fczf4j257n7c141222v5fhg00000gn/T/com.silvics.app.savedState
+2026-12-01 16:54:03.237561+0800 Silvics[24562:39768261] [Common] Unable to obtain a task name port right for pid 421: (os/kern) failure (0x5)
+Test Suite 'Selected tests' started at 2026-12-01 16:54:03.384.
+Test Suite 'SilvicsTests.xctest' started at 2026-12-01 16:54:03.385.
+Test Suite 'Issue60SpacingTests' started at 2026-12-01 16:54:03.385.
+Test Case '-[SilvicsTests.Issue60SpacingTests testAdjacentCodeBlocksStayClear]' started.
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:178: error: -[SilvicsTests.Issue60SpacingTests testAdjacentCodeBlocksStayClear] : XCTAssertFalse failed - 相邻两块的底色不许相交：[(28.0, 61.0, 464.0, 28.0), (28.0, 81.0, 464.0, 28.0)]
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:180: error: -[SilvicsTests.Issue60SpacingTests testAdjacentCodeBlocksStayClear] : XCTAssertGreaterThanOrEqual failed: ("-8.0") is less than ("2.0") - 相邻两块至少留 2 pt：实测 -8.0
+2026-12-01 16:54:03.458289+0800 Silvics[24562:39768742] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 16:54:03.458340+0800 Silvics[24562:39768742] [Connection] Unable to re-register with Process Instance Registry, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+Test Case '-[SilvicsTests.Issue60SpacingTests testAdjacentCodeBlocksStayClear]' failed (0.073 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubbleAppearanceDerivesFromPanelSize]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubbleAppearanceDerivesFromPanelSize]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubbleBlankLineRunCollapsesToOneGap]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubbleBlankLineRunCollapsesToOneGap]' passed (0.016 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubblePaddingIsUniformAndAtLeastTwelve]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubblePaddingIsUniformAndAtLeastTwelve]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubbleParagraphGapIsHalfToFullLine]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubbleParagraphGapIsHalfToFullLine]' passed (0.015 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubbleTrimsLeadingAndTrailingBlankLines]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testBubbleTrimsLeadingAndTrailingBlankLines]' passed (0.016 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testCaretEntersQuoteFenceLineAndRestoresSource]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testCaretEntersQuoteFenceLineAndRestoresSource]' passed (0.012 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testCodeBlockAfterHeadingKeepsGap]' started.
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:221: error: -[SilvicsTests.Issue60SpacingTests testCodeBlockAfterHeadingKeepsGap] : XCTAssertGreaterThanOrEqual failed: ("2.0") is less than ("6.0") - 标题与代码块之间至少 6 pt：实测 2.0
+Test Case '-[SilvicsTests.Issue60SpacingTests testCodeBlockAfterHeadingKeepsGap]' failed (0.014 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testCodeBlockKeepsGapToSurroundingParagraphs]' started.
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:208: error: -[SilvicsTests.Issue60SpacingTests testCodeBlockKeepsGapToSurroundingParagraphs] : XCTAssertGreaterThanOrEqual failed: ("5.0") is less than ("8.0") - 块上方与上文至少 8 pt：实测 5.0
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:210: error: -[SilvicsTests.Issue60SpacingTests testCodeBlockKeepsGapToSurroundingParagraphs] : XCTAssertGreaterThanOrEqual failed: ("3.0") is less than ("8.0") - 块下方与下文至少 8 pt：实测 3.0
+Test Case '-[SilvicsTests.Issue60SpacingTests testCodeBlockKeepsGapToSurroundingParagraphs]' failed (0.010 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testCodeLineInsideQuoteKeepsCodeParagraphStyle]' started.
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:354: error: -[SilvicsTests.Issue60SpacingTests testCodeLineInsideQuoteKeepsCodeParagraphStyle] : XCTAssertEqualWithAccuracy failed: ("4.0") is not equal to ("2.0") +/- ("0.01") - 代码行行距仍是 2（修前被引用撑到 4）
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:355: error: -[SilvicsTests.Issue60SpacingTests testCodeLineInsideQuoteKeepsCodeParagraphStyle] : XCTAssertEqualWithAccuracy failed: ("0.0") is not equal to ("10.0") +/- ("0.01") - 代码行左缩进仍是 10（修前归零）
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:356: error: -[SilvicsTests.Issue60SpacingTests testCodeLineInsideQuoteKeepsCodeParagraphStyle] : XCTAssertEqualWithAccuracy failed: ("0.0") is not equal to ("10.0") +/- ("0.01")
+Test Case '-[SilvicsTests.Issue60SpacingTests testCodeLineInsideQuoteKeepsCodeParagraphStyle]' failed (0.012 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testEmptyCodeBlockIsAtLeastOneCodeLineTall]' started.
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:236: error: -[SilvicsTests.Issue60SpacingTests testEmptyCodeBlockIsAtLeastOneCodeLineTall] : XCTAssertGreaterThanOrEqual failed: ("5.0") is less than ("8.0") - 空块上方同样要留 8 pt：实测 5.0
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:237: error: -[SilvicsTests.Issue60SpacingTests testEmptyCodeBlockIsAtLeastOneCodeLineTall] : XCTAssertGreaterThanOrEqual failed: ("3.0") is less than ("8.0") - 空块下方同样要留 8 pt：实测 3.0
+Test Case '-[SilvicsTests.Issue60SpacingTests testEmptyCodeBlockIsAtLeastOneCodeLineTall]' failed (0.015 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testFenceStillCollapsesToOnePoint]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testFenceStillCollapsesToOnePoint]' passed (0.013 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testHeadingInsideQuoteKeepsParagraphSpacingBefore]' started.
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:368: error: -[SilvicsTests.Issue60SpacingTests testHeadingInsideQuoteKeepsParagraphSpacingBefore] : XCTAssertEqualWithAccuracy failed: ("0.0") is not equal to ("16.0") +/- ("0.01") - 二级标题段前距 16 pt
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:369: error: -[SilvicsTests.Issue60SpacingTests testHeadingInsideQuoteKeepsParagraphSpacingBefore] : XCTAssertEqualWithAccuracy failed: ("8.0") is not equal to ("6.0") +/- ("0.01") - 标题段后距 6 pt
+Test Case '-[SilvicsTests.Issue60SpacingTests testHeadingInsideQuoteKeepsParagraphSpacingBefore]' failed (0.010 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testListFencedBlockKeepsFenceCollapsedAndLanguage]' started.
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:295: error: -[SilvicsTests.Issue60SpacingTests testListFencedBlockKeepsFenceCollapsedAndLanguage] : XCTAssertTrue failed - - ：围栏行不画项目符号，也不参与前缀吸附（S77）
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue60SpacingTests.swift:295: error: -[SilvicsTests.Issue60SpacingTests testListFencedBlockKeepsFenceCollapsedAndLanguage] : XCTAssertTrue failed - 1. ：围栏行不画项目符号，也不参与前缀吸附（S77）
+Test Case '-[SilvicsTests.Issue60SpacingTests testListFencedBlockKeepsFenceCollapsedAndLanguage]' failed (0.023 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testProbeFinalNumbers]' started.
+NUM 段落→块 = 5.00 / 块→段落 = 3.00
+NUM 标题→块 = 2.00
+NUM 相邻两块间隙 = -8.00  块高 = 28.00
+NUM 空代码块高 = 16.00 上 = 5.00 下 = 3.00
+NUM 引用围栏 行高 = 1.00 字号 = 0.10
+NUM 引用代码行 ls = 4.00 缩进 = 0.00 关键字上色 = true
+NUM 引用标题段前距 = 0.00 段后距 = 8.00
+NUM 段落间隙 正文 = 16.00 气泡 = 9.00
+NUM 空行 1 个 = 10.00 3 个 = 12.00
+NUM 首尾空行 未处理高度 = 55.00 处理后高度 = 16.00  气泡内边距 = 12.0
+NUM 气泡外观 = 字号 13.50 行距 5.73 段距 3.27 代码字号 11.05
+Test Case '-[SilvicsTests.Issue60SpacingTests testProbeFinalNumbers]' passed (0.127 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testQuoteBodyLineKeepsQuoteParagraph]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testQuoteBodyLineKeepsQuoteParagraph]' passed (0.008 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testQuoteFencedBlockKeepsFenceCollapsedAndLanguage]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testQuoteFencedBlockKeepsFenceCollapsedAndLanguage]' passed (0.013 seconds).
+Test Case '-[SilvicsTests.Issue60SpacingTests testSixCodeBlocksEachKeepClearGaps]' started.
+Test Case '-[SilvicsTests.Issue60SpacingTests testSixCodeBlocksEachKeepClearGaps]' passed (0.011 seconds).
+Test Suite 'Issue60SpacingTests' failed at 2026-12-01 16:54:03.779.
+	 Executed 18 tests, with 14 failures (0 unexpected) in 0.389 (0.394) seconds
+Test Suite 'SilvicsTests.xctest' failed at 2026-12-01 16:54:03.779.
+	 Executed 18 tests, with 14 failures (0 unexpected) in 0.389 (0.394) seconds
+Test Suite 'Selected tests' failed at 2026-12-01 16:54:03.779.
+	 Executed 18 tests, with 14 failures (0 unexpected) in 0.389 (0.395) seconds
+2026-12-01 16:54:24.652 xcodebuild[24492:39767937] [MT] IDETestOperationsObserverDebug: 22.500 elapsed -- Testing started completed.
+2026-12-01 16:54:24.653 xcodebuild[24492:39767937] [MT] IDETestOperationsObserverDebug: 0.000 sec, +0.000 sec -- start
+2026-12-01 16:54:24.653 xcodebuild[24492:39767937] [MT] IDETestOperationsObserverDebug: 22.500 sec, +22.500 sec -- end
+
+Test session results, code coverage, and logs:
+	/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/Logs/Test/Test-Silvics-2026.12.01_16-54-01-+0800.xcresult
+
+Failing tests:
+	Issue60SpacingTests.testAdjacentCodeBlocksStayClear()
+	Issue60SpacingTests.testAdjacentCodeBlocksStayClear()
+	Issue60SpacingTests.testCodeBlockAfterHeadingKeepsGap()
+	Issue60SpacingTests.testCodeBlockKeepsGapToSurroundingParagraphs()
+	Issue60SpacingTests.testCodeBlockKeepsGapToSurroundingParagraphs()
+	Issue60SpacingTests.testCodeLineInsideQuoteKeepsCodeParagraphStyle()
+	Issue60SpacingTests.testCodeLineInsideQuoteKeepsCodeParagraphStyle()
+	Issue60SpacingTests.testCodeLineInsideQuoteKeepsCodeParagraphStyle()
+	Issue60SpacingTests.testEmptyCodeBlockIsAtLeastOneCodeLineTall()
+	Issue60SpacingTests.testEmptyCodeBlockIsAtLeastOneCodeLineTall()
+	Issue60SpacingTests.testHeadingInsideQuoteKeepsParagraphSpacingBefore()
+	Issue60SpacingTests.testHeadingInsideQuoteKeepsParagraphSpacingBefore()
+	Issue60SpacingTests.testListFencedBlockKeepsFenceCollapsedAndLanguage()
+	Issue60SpacingTests.testListFencedBlockKeepsFenceCollapsedAndLanguage()
+
+** TEST FAILED **
+
+Testing started

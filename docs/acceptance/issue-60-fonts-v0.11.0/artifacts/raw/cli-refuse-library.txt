@@ -1,0 +1,5 @@
+$ /bin/bash scripts/install-fonts.sh --check --dest /Library/Fonts
+
+错误：不往 /Library/Fonts 里装字体。系统目录需要管理员权限，且会影响整台机器；默认装到 ~/Library/Fonts，或用 --dest 指定其它目录。
+
+exit=2

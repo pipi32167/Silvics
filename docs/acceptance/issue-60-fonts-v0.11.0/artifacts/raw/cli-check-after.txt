@@ -1,0 +1,11 @@
+$ /bin/bash scripts/install-fonts.sh --check --dest /tmp/reports/silvics-60-font-install/state/cli-after/fonts
+
+字体检查（安装目录：/tmp/reports/silvics-60-font-install/state/cli-after/fonts）
+  霞鹜文楷   已安装   family=LXGW WenKai  字重=Regular  PostScript=LXGWWenKai-Regular
+              文件：/tmp/reports/silvics-60-font-install/state/cli-after/fonts/LXGWWenKai-Regular.ttf
+  汉仪空山楷 已安装   family=汉仪空山楷  字重=Regular  PostScript=KongShanKai-Regular
+              文件：/tmp/reports/silvics-60-font-install/state/cli-after/fonts/KongShanKai-Regular.ttf
+两个字体族都已安装。
+结论：两个字体族都已安装。
+
+exit=0

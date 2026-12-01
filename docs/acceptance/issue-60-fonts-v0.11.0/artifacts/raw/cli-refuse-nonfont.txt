@@ -1,0 +1,10 @@
+$ /bin/bash scripts/install-fonts.sh --from /tmp/reports/silvics-60-font-install/fixtures/refusal-not-a-font.txt --dest /tmp/reports/silvics-60-font-install/state/cli-before/fonts
+
+错误：/tmp/reports/silvics-60-font-install/fixtures/refusal-not-a-font.txt 不是字体文件（.ttf / .otf / .ttc 的文件头都不对）。请选字体文件，不要选压缩包或网页。
+字体检查（安装目录：/tmp/reports/silvics-60-font-install/state/cli-before/fonts）
+  霞鹜文楷   未安装   开源（OFL），本脚本可自动下载 v1.530
+  汉仪空山楷 未安装   专有字体，需在汉仪字库获取后用 --from 导入
+/tmp/reports/silvics-60-font-install/fixtures/refusal-not-a-font.txt 不是字体文件（.ttf / .otf / .ttc 的文件头都不对）。请选字体文件，不要选压缩包或网页。
+结论：还缺 2 个字体族。
+
+exit=1

@@ -1,0 +1,985 @@
+Command line invocation:
+    /Applications/Xcode.app/Contents/Developer/usr/bin/xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug -destination platform=macOS -derivedDataPath .build CODE_SIGNING_ALLOWED=NO test "-only-testing:SilvicsTests/FontInstallationTests"
+
+Build settings from command line:
+    CODE_SIGNING_ALLOWED = NO
+
+Resolve Package Graph
+
+
+Resolved source packages:
+  GRDB: https://github.com/groue/GRDB.swift @ 7.12.1
+  cmark-gfm: https://github.com/swiftlang/swift-cmark.git @ 0.9.0
+  swift-markdown: https://github.com/swiftlang/swift-markdown @ 0.9.0
+
+--- xcodebuild: WARNING: Using the first of multiple matching destinations:
+{ platform:macOS, arch:arm64, id:00008112-000151C0368A201E, name:My Mac }
+{ platform:macOS, arch:x86_64, id:00008112-000151C0368A201E, name:My Mac }
+ComputePackagePrebuildTargetDependencyGraph
+
+Prepare packages
+
+CreateBuildRequest
+
+SendProjectDescription
+
+CreateBuildOperation
+
+ComputeTargetDependencyGraph
+note: Building targets in dependency order
+note: Target dependency graph (13 targets)
+    Target 'SilvicsTests' in project 'Silvics'
+        ➜ Explicit dependency on target 'Silvics' in project 'Silvics'
+    Target 'Silvics' in project 'Silvics'
+        ➜ Explicit dependency on target 'GRDB-product' in project 'GRDB'
+        ➜ Explicit dependency on target 'Markdown-product' in project 'swift-markdown'
+    Target 'Markdown-product' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'Markdown' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'CAtomic' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+    Target 'Markdown' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'CAtomic' in project 'swift-markdown'
+        ➜ Explicit dependency on target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+    Target 'cmark-gfm-extensions-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm-extensions' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm-extensions' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm-product' in project 'cmark-gfm'
+        ➜ Explicit dependency on target 'cmark-gfm' in project 'cmark-gfm'
+    Target 'cmark-gfm' in project 'cmark-gfm' (no dependencies)
+    Target 'CAtomic' in project 'swift-markdown' (no dependencies)
+    Target 'GRDB-product' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB_GRDB' in project 'GRDB'
+    Target 'GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDB_GRDB' in project 'GRDB'
+        ➜ Explicit dependency on target 'GRDBSQLite' in project 'GRDB'
+    Target 'GRDBSQLite' in project 'GRDB' (no dependencies)
+    Target 'GRDB_GRDB' in project 'GRDB' (no dependencies)
+
+GatherProvisioningInputs
+
+CreateBuildDescription
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -v -E -dM -arch arm64 -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -x c -c /dev/null
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -v -E -dM -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -x c -c /dev/null
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc --version
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/usr/bin/actool --version --output-format xml1
+
+ExecuteExternalTool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/ld -version_details
+
+ReadFileContents /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/share/docc/features.json
+
+Build description signature: b0f1b4370b8fb5106ed80839c855bcac
+Build description path: /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/XCBuildData/b0f1b4370b8fb5106ed80839c855bcac.xcbuilddata
+ClangStatCache /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Silvics.xcodeproj
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang-stat-cache /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -o /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache
+
+ProcessInfoPlistFile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/GRDB_GRDB.bundle/Contents/Info.plist /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/GRDB.build/Debug/GRDB_GRDB-b.build/empty-GRDB_GRDB.plist (in target 'GRDB_GRDB' from project 'GRDB')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/GRDB.swift
+    builtin-infoPlistUtility /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/GRDB.build/Debug/GRDB_GRDB-b.build/empty-GRDB_GRDB.plist -producttype com.apple.product-type.bundle -expandbuildsettings -platform macosx -o /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/GRDB_GRDB.bundle/Contents/Info.plist
+
+WriteAuxiliaryFile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftFileList (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    write-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftFileList
+
+WriteAuxiliaryFile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftConstValuesFileList (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    write-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftConstValuesFileList
+
+WriteAuxiliaryFile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-OutputFileMap.json (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    write-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-OutputFileMap.json
+
+WriteAuxiliaryFile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.LinkFileList (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    write-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.LinkFileList
+
+MkDir /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/MacOS (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /bin/mkdir -p /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/MacOS
+
+MkDir /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Resources (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /bin/mkdir -p /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Resources
+
+MkDir /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /bin/mkdir -p /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents
+
+MkDir /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /bin/mkdir -p /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest
+
+MkDir /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /bin/mkdir -p /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns
+
+SwiftDriver Silvics normal arm64 com.apple.xcode.tools.swift.compiler (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name Silvics -Onone @/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.SwiftFileList -DDEBUG -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include/module.modulemap -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-macos14.0 -g -module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 5 -I /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -c -j8 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -sdk-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics_const_extract_protocols.json -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-generated-files.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-own-target-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics-47d1cf2e8e30bf59f455cfdee60e08ca-VFS/all-product-headers.yaml -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-project-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/DerivedSources-normal/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/DerivedSources/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics-Swift.h -working-directory /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience -experimental-emit-module-separately -disable-cmo
+
+ProcessInfoPlistFile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Info.plist /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Support/Info.plist (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-infoPlistUtility /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Support/Info.plist -producttype com.apple.product-type.application -genpkginfo /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PkgInfo -expandbuildsettings -platform macosx -additionalcontentfile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/assetcatalog_generated_info.plist -scanforprivacyfile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Resources/GRDB_GRDB.bundle -o /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Info.plist
+
+SwiftCompile normal arm64 Compiling\ FontInstallation.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/Core/FontInstallation.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/Core/FontInstallation.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile FontInstallation.swift
+
+SwiftEmitModule normal arm64 Emitting\ module\ for\ Silvics (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    
+
+SwiftDriverJobDiscovery normal arm64 Compiling FontInstallation.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 Compiling\ RenameSheet.swift,\ RootView.swift,\ SettingsView.swift,\ SettingsWindowController.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/RenameSheet.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/RootView.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/SettingsView.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/SettingsWindowController.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/RenameSheet.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile RenameSheet.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/RootView.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile RootView.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/SettingsView.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile SettingsView.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/SettingsWindowController.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile SettingsWindowController.swift
+
+SwiftCompile normal arm64 Compiling\ AppState.swift,\ AppStateAI.swift,\ AppearanceSettingsPane.swift,\ BackdateJournalSheet.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/AppState.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/AppStateAI.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/AppearanceSettingsPane.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/BackdateJournalSheet.swift (in target 'Silvics' from project 'Silvics')
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/AppState.swift:1430:21: warning: result of 'try?' is unused [#NoUsage]
+1428 |                 let syncClips = syncSettings.syncClips
+1429 |                 DispatchQueue.global(qos: .utility).async {
+1430 |                     try? sync.exportAll()
+     |                     `- warning: result of 'try?' is unused [#NoUsage]
+1431 |                     let git = sync.git
+1432 |                     let excludes: [String] = syncClips
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/AppState.swift:1430:26: warning: capture of 'sync' with non-Sendable type 'VaultSync' in a '@Sendable' closure [#SendableClosureCaptures]
+1428 |                 let syncClips = syncSettings.syncClips
+1429 |                 DispatchQueue.global(qos: .utility).async {
+1430 |                     try? sync.exportAll()
+     |                          `- warning: capture of 'sync' with non-Sendable type 'VaultSync' in a '@Sendable' closure [#SendableClosureCaptures]
+1431 |                     let git = sync.git
+1432 |                     let excludes: [String] = syncClips
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/Core/VaultSync.swift:7:13: note: class 'VaultSync' does not conform to the 'Sendable' protocol
+  5 | /// 分工：git 只负责搬字节；合并由这里自己算。
+  6 | /// 绝不让 git 做 merge —— 它会把 `<<<<<<<` 写进正文。
+  7 | final class VaultSync {
+    |             `- note: class 'VaultSync' does not conform to the 'Sendable' protocol
+  8 | 
+  9 |     let repo: NoteRepository
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/AppState.swift:1477:40: warning: capture of 'repo' with non-Sendable type 'GRDBNoteRepository' in a '@Sendable' closure [#SendableClosureCaptures]
+1475 | 
+1476 |         DispatchQueue.global(qos: .userInitiated).async {
+1477 |             let sync = VaultSync(repo: repo, settings: settings)
+     |                                        `- warning: capture of 'repo' with non-Sendable type 'GRDBNoteRepository' in a '@Sendable' closure [#SendableClosureCaptures]
+1478 |             var lines: [String] = []
+1479 |             var failure: String?
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/Core/NoteStore.swift:48:8: note: consider making struct 'GRDBNoteRepository' conform to the 'Sendable' protocol
+ 46 | 
+ 47 | /// GRDB 实现。
+ 48 | struct GRDBNoteRepository: NoteRepository {
+    |        `- note: consider making struct 'GRDBNoteRepository' conform to the 'Sendable' protocol
+ 49 |     let db: AppDatabase
+ 50 |     /// vault 目录。保存先写它，库只是索引。
+
+[#NoUsage]: <https://docs.swift.org/compiler/documentation/diagnostics/no-usage>
+[#SendableClosureCaptures]: <https://docs.swift.org/compiler/documentation/diagnostics/sendable-closure-captures>
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/AppState.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile AppState.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/AppStateAI.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile AppStateAI.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/AppearanceSettingsPane.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile AppearanceSettingsPane.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/BackdateJournalSheet.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile BackdateJournalSheet.swift
+
+SwiftCompile normal arm64 Compiling\ NewClipSheet.swift,\ NewNoteSheet.swift,\ ProvidersSettingsPane.swift,\ QuickOpenSheet.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/NewClipSheet.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/NewNoteSheet.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/ProvidersSettingsPane.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/QuickOpenSheet.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/NewClipSheet.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile NewClipSheet.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/NewNoteSheet.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile NewNoteSheet.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/ProvidersSettingsPane.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ProvidersSettingsPane.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/QuickOpenSheet.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile QuickOpenSheet.swift
+
+SwiftCompile normal arm64 Compiling\ AIChatPanelView.swift,\ AISettingsPane.swift,\ AboutSettingsPane.swift,\ AliasSheet.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/AIChatPanelView.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/AISettingsPane.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/AboutSettingsPane.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/AliasSheet.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/AIChatPanelView.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile AIChatPanelView.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/AISettingsPane.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile AISettingsPane.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/AboutSettingsPane.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile AboutSettingsPane.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/AliasSheet.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile AliasSheet.swift
+
+SwiftCompile normal arm64 Compiling\ ContextPanelView.swift,\ DebugCapture.swift,\ DebugOffscreen.swift,\ DemoSeeder.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/ContextPanelView.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/DebugCapture.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/DebugOffscreen.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/DemoSeeder.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/ContextPanelView.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ContextPanelView.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/DebugCapture.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile DebugCapture.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/DebugOffscreen.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile DebugOffscreen.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/DemoSeeder.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile DemoSeeder.swift
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/DebugCapture.swift:54:80: warning: converting non-Sendable function value to '@MainActor @Sendable @convention(block) () -> Void' may introduce data races
+  52 |                 }
+  53 |                 resize()
+  54 |                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: resize)
+     |                                                                                `- warning: converting non-Sendable function value to '@MainActor @Sendable @convention(block) () -> Void' may introduce data races
+  55 |             }
+  56 |         }
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/DebugCapture.swift:1456:29: warning: result of call to 'rename(newTitle:)' is unused [#NoUsage]
+1454 |                     case "rename":
+1455 |                         let old = startNote.title
+1456 |                         app.rename(newTitle: old + "改")
+     |                             `- warning: result of call to 'rename(newTitle:)' is unused [#NoUsage]
+1457 |                         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
+1458 |                             MainActor.assumeIsolated {
+
+[#NoUsage]: <https://docs.swift.org/compiler/documentation/diagnostics/no-usage>
+SwiftCompile normal arm64 Compiling\ JournalTemplateView.swift,\ ListPaneView.swift,\ MentionSheet.swift,\ ModuleNavView.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/JournalTemplateView.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/ListPaneView.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/MentionSheet.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/ModuleNavView.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/JournalTemplateView.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile JournalTemplateView.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/ListPaneView.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ListPaneView.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/MentionSheet.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile MentionSheet.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/ModuleNavView.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ModuleNavView.swift
+
+SwiftCompile normal arm64 Compiling\ SilvicsApp.swift,\ SyncSettingsPane.swift,\ TodoOverviewView.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/SilvicsApp.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/SyncSettingsPane.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/TodoOverviewView.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/SilvicsApp.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile SilvicsApp.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/SyncSettingsPane.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile SyncSettingsPane.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/TodoOverviewView.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile TodoOverviewView.swift
+
+SwiftCompile normal arm64 Compiling\ ClipReaderView.swift,\ ClipSettingsPane.swift,\ ClipState.swift,\ ConflictSheet.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/ClipReaderView.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/ClipSettingsPane.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/ClipState.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/ConflictSheet.swift (in target 'Silvics' from project 'Silvics')
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/ClipState.swift:200:13: warning: variable 'meta' was never mutated; consider changing to 'let' constant [#VariableNeverMutated]
+198 |         }
+199 |         let settings = clipSettings
+200 |         var meta = note.metaFields
+    |             `- warning: variable 'meta' was never mutated; consider changing to 'let' constant [#VariableNeverMutated]
+201 |         let request = ClipAIRequest(
+202 |             sourceTitle: meta[ClipFields.sourceTitle] ?? note.title,
+
+[#VariableNeverMutated]: <https://docs.swift.org/compiler/documentation/diagnostics/variable-never-mutated>
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/ClipReaderView.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ClipReaderView.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/ClipSettingsPane.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ClipSettingsPane.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/App/ClipState.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ClipState.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Sources/Silvics/UI/Settings/ConflictSheet.swift (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ConflictSheet.swift
+
+SwiftDriverJobDiscovery normal arm64 Compiling SilvicsApp.swift, SyncSettingsPane.swift, TodoOverviewView.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftDriverJobDiscovery normal arm64 Emitting module for Silvics (in target 'Silvics' from project 'Silvics')
+
+SwiftDriver\ Compilation\ Requirements Silvics normal arm64 com.apple.xcode.tools.swift.compiler (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-Swift-Compilation-Requirements -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name Silvics -Onone @/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.SwiftFileList -DDEBUG -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include/module.modulemap -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-macos14.0 -g -module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 5 -I /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -c -j8 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -sdk-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics_const_extract_protocols.json -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-generated-files.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-own-target-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics-47d1cf2e8e30bf59f455cfdee60e08ca-VFS/all-product-headers.yaml -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-project-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/DerivedSources-normal/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/DerivedSources/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics-Swift.h -working-directory /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience -experimental-emit-module-separately -disable-cmo
+
+Copy /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.swiftmodule/arm64-apple-macos.swiftmodule /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.swiftmodule (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.swiftmodule /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.swiftmodule/arm64-apple-macos.swiftmodule
+
+Copy /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.swiftmodule/arm64-apple-macos.abi.json /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.abi.json (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.abi.json /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.swiftmodule/arm64-apple-macos.abi.json
+
+Copy /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.swiftmodule/Project/arm64-apple-macos.swiftsourceinfo /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.swiftsourceinfo (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.swiftsourceinfo /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.swiftmodule/Project/arm64-apple-macos.swiftsourceinfo
+
+SwiftDriver SilvicsTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftDriver -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name SilvicsTests -Onone @/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftFileList -DDEBUG -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include/module.modulemap -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-macos14.0 -g -module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 5 -I /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -j8 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -sdk-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests_const_extract_protocols.json -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-generated-files.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-own-target-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics-47d1cf2e8e30bf59f455cfdee60e08ca-VFS/all-product-headers.yaml -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-project-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources-normal/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-Swift.h -working-directory /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience -experimental-emit-module-separately -disable-cmo
+
+SwiftDriverJobDiscovery normal arm64 Compiling AIChatPanelView.swift, AISettingsPane.swift, AboutSettingsPane.swift, AliasSheet.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftDriverJobDiscovery normal arm64 Compiling AppState.swift, AppStateAI.swift, AppearanceSettingsPane.swift, BackdateJournalSheet.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftDriverJobDiscovery normal arm64 Compiling RenameSheet.swift, RootView.swift, SettingsView.swift, SettingsWindowController.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftExplicitDependencyGeneratePcm arm64 /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules/XCUIAutomation-F0SWCPGN9FTAEUU3UEB2MSS0D.pcm
+
+SwiftDriverJobDiscovery normal arm64 Compiling JournalTemplateView.swift, ListPaneView.swift, MentionSheet.swift, ModuleNavView.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftExplicitDependencyGeneratePcm arm64 /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules/XCTest-7WG9J3CM619ET8IUKHZAM3WFF.pcm
+
+SwiftExplicitDependencyCompileModuleFromInterface arm64 /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules/XCUIAutomation-3TINSMQZZ7UPZ.swiftmodule
+
+SwiftExplicitDependencyCompileModuleFromInterface arm64 /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules/XCTest-2EWVV0ND3XQHQ.swiftmodule
+
+SwiftDriverJobDiscovery normal arm64 Compiling ClipReaderView.swift, ClipSettingsPane.swift, ClipState.swift, ConflictSheet.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftEmitModule normal arm64 Emitting\ module\ for\ SilvicsTests (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    
+
+SwiftCompile normal arm64 Compiling\ CodeLexerTests.swift,\ ConflictTests.swift,\ EditorClipTests.swift,\ EditorComposeRenderTests.swift,\ EditorIMETests.swift,\ EditorIndentTests.swift,\ EditorKitTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/CodeLexerTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ConflictTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorClipTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorComposeRenderTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorIMETests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorIndentTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorKitTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/CodeLexerTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile CodeLexerTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ConflictTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ConflictTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorClipTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile EditorClipTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorComposeRenderTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile EditorComposeRenderTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorIMETests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile EditorIMETests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorIndentTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile EditorIndentTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorKitTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile EditorKitTests.swift
+
+SwiftCompile normal arm64 Compiling\ ListRenderingTests.swift,\ MentionDatabaseTests.swift,\ MentionTests.swift,\ NavigationTests.swift,\ NoteTypeTests.swift,\ NoteWriterTests.swift,\ OffscreenCaptureTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ListRenderingTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/MentionDatabaseTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/MentionTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/NavigationTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/NoteTypeTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/NoteWriterTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/OffscreenCaptureTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ListRenderingTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ListRenderingTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/MentionDatabaseTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile MentionDatabaseTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/MentionTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile MentionTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/NavigationTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile NavigationTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/NoteTypeTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile NoteTypeTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/NoteWriterTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile NoteWriterTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/OffscreenCaptureTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile OffscreenCaptureTests.swift
+
+SwiftCompile normal arm64 Compiling\ JournalMergeTests.swift,\ JournalSurfaceTests.swift,\ JournalSyntaxMarkerTests.swift,\ JournalTemplateManagementTests.swift,\ JournalTests.swift,\ LineDiffTests.swift,\ LineMergeTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalMergeTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalSurfaceTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalSyntaxMarkerTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalTemplateManagementTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/LineDiffTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/LineMergeTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalMergeTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile JournalMergeTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalSurfaceTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile JournalSurfaceTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalSyntaxMarkerTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile JournalSyntaxMarkerTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalTemplateManagementTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile JournalTemplateManagementTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile JournalTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/LineDiffTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile LineDiffTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/LineMergeTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile LineMergeTests.swift
+
+SwiftCompile normal arm64 Compiling\ ProviderLocalTests.swift,\ ProviderTests.swift,\ SyncSettingsTests.swift,\ TableRenderingTests.swift,\ TagAndListTests.swift,\ TempVault.swift,\ VaultTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ProviderLocalTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ProviderTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/SyncSettingsTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/TableRenderingTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/TagAndListTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/TempVault.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/VaultTests.swift (in target 'SilvicsTests' from project 'Silvics')
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ProviderTests.swift:89:13: warning: variable 'anthropicEmbedding' was never mutated; consider changing to 'let' constant [#VariableNeverMutated]
+ 87 |         XCTAssertTrue(service.validate(noModel).contains { $0.contains("模型名") })
+ 88 | 
+ 89 |         var anthropicEmbedding = ProviderConfig(name: "A", kind: .anthropic,
+    |             `- warning: variable 'anthropicEmbedding' was never mutated; consider changing to 'let' constant [#VariableNeverMutated]
+ 90 |                                                 baseURL: "https://api.anthropic.com",
+ 91 |                                                 chatModel: "claude", embeddingModel: "e")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ProviderTests.swift:104:13: warning: variable 'config' was never mutated; consider changing to 'let' constant [#VariableNeverMutated]
+102 | 
+103 |     func testUpsertStoresSecretAndMasks() {
+104 |         var config = makeConfig()
+    |             `- warning: variable 'config' was never mutated; consider changing to 'let' constant [#VariableNeverMutated]
+105 |         XCTAssertTrue(service.upsert(config, secret: "sk-abcdefgh1234").isEmpty)
+106 |         XCTAssertEqual(service.settings.providers.count, 1)
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/VaultTests.swift:170:13: warning: initialization of immutable value 'sync' was never used; consider replacing with assignment to '_' or removing it [#NoUsage]
+168 |         _ = try repo.create(title: "稀疏重复优于集中突击")
+169 | 
+170 |         let sync = makeSync(repo, vault: tmp)
+    |             `- warning: initialization of immutable value 'sync' was never used; consider replacing with assignment to '_' or removing it [#NoUsage]
+171 |         var incoming = VaultFormat.Note(
+172 |             id: "n_from_other_device",
+
+[#NoUsage]: <https://docs.swift.org/compiler/documentation/diagnostics/no-usage>
+[#VariableNeverMutated]: <https://docs.swift.org/compiler/documentation/diagnostics/variable-never-mutated>
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ProviderLocalTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ProviderLocalTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ProviderTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ProviderTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/SyncSettingsTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile SyncSettingsTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/TableRenderingTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile TableRenderingTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/TagAndListTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile TagAndListTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/TempVault.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile TempVault.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/VaultTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile VaultTests.swift
+
+SwiftCompile normal arm64 Compiling\ EditorTyporaModeTests.swift,\ EditorUXTests.swift,\ EditorUndoTests.swift,\ FontFixtureBuilder.swift,\ FontInstallScriptTests.swift,\ FontInstallationTests.swift,\ GitSyncTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorTyporaModeTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorUXTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorUndoTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/FontFixtureBuilder.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/FontInstallScriptTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/FontInstallationTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/GitSyncTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorTyporaModeTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile EditorTyporaModeTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorUXTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile EditorUXTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/EditorUndoTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile EditorUndoTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/FontFixtureBuilder.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile FontFixtureBuilder.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/FontInstallScriptTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile FontInstallScriptTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/FontInstallationTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile FontInstallationTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/GitSyncTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile GitSyncTests.swift
+
+SwiftCompile normal arm64 Compiling\ InlineImageRenderTests.swift,\ Issue50Tests.swift,\ Issue58AIConversationLinkTests.swift,\ Issue58ImageStyleTests.swift,\ Issue58InlineMarkRevealTests.swift,\ Issue58LinkInsertTests.swift,\ Issue58ListMarkerColumnTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/InlineImageRenderTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue50Tests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58AIConversationLinkTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58ImageStyleTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58InlineMarkRevealTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58LinkInsertTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58ListMarkerColumnTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/InlineImageRenderTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile InlineImageRenderTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue50Tests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue50Tests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58AIConversationLinkTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue58AIConversationLinkTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58ImageStyleTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue58ImageStyleTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58InlineMarkRevealTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue58InlineMarkRevealTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58LinkInsertTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue58LinkInsertTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58ListMarkerColumnTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue58ListMarkerColumnTests.swift
+
+SwiftDriverJobDiscovery normal arm64 Compiling NewClipSheet.swift, NewNoteSheet.swift, ProvidersSettingsPane.swift, QuickOpenSheet.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftCompile normal arm64 Compiling\ Issue58ListRowHeightTests.swift,\ Issue58SelectionQuoteTests.swift,\ Issue58WikiTypingTests.swift,\ Issue61ElementMatrixTests.swift,\ Issue61PrefixEditTests.swift,\ Issue62ClipEditTests.swift,\ JournalBackdateTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58ListRowHeightTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58SelectionQuoteTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58WikiTypingTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61ElementMatrixTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue62ClipEditTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalBackdateTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58ListRowHeightTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue58ListRowHeightTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58SelectionQuoteTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue58SelectionQuoteTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue58WikiTypingTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue58WikiTypingTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61ElementMatrixTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue61ElementMatrixTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue61PrefixEditTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue62ClipEditTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile Issue62ClipEditTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalBackdateTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile JournalBackdateTests.swift
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:158:24: warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+156 |     @MainActor
+157 |     func testClickInsideTodoMarkerPutsCaretAtBodyStart() throws {
+158 |         let (textView, window, _) = makeEditor("- [ ] 甲")
+    |                        `- warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+159 |         let selection = try click(atCharacter: 3, in: textView)
+160 |         XCTAssertEqual(selection.location, 6, "插入点不许停在压宽的标记里，要归到正文起点")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:159:25: warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+157 |     func testClickInsideTodoMarkerPutsCaretAtBodyStart() throws {
+158 |         let (textView, window, _) = makeEditor("- [ ] 甲")
+159 |         let selection = try click(atCharacter: 3, in: textView)
+    |                         `- warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+160 |         XCTAssertEqual(selection.location, 6, "插入点不许停在压宽的标记里，要归到正文起点")
+161 |         XCTAssertEqual(textView.string, "- [ ] 甲", "点一下不许改正文")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:177:24: warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+175 |     @MainActor
+176 |     func testTypingAfterClickInsideTodoMarkerKeepsTodo() throws {
+177 |         let (textView, window, _) = makeEditor("- [ ] 甲")
+    |                        `- warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+178 |         _ = try click(atCharacter: 3, in: textView)
+179 |         type("乙", into: textView)
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:178:13: warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+176 |     func testTypingAfterClickInsideTodoMarkerKeepsTodo() throws {
+177 |         let (textView, window, _) = makeEditor("- [ ] 甲")
+178 |         _ = try click(atCharacter: 3, in: textView)
+    |             `- warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+179 |         type("乙", into: textView)
+180 |         XCTAssertEqual(textView.string, "- [ ] 乙甲", "字要加在正文起点，不许插进标记里")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:188:24: warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+186 |     @MainActor
+187 |     func testTypingAfterClickInsideHeadingPrefixKeepsHeading() throws {
+188 |         let (textView, window, _) = makeEditor("## 甲")
+    |                        `- warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+189 |         _ = try click(atCharacter: 1, in: textView)
+190 |         type("乙", into: textView)
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:189:13: warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+187 |     func testTypingAfterClickInsideHeadingPrefixKeepsHeading() throws {
+188 |         let (textView, window, _) = makeEditor("## 甲")
+189 |         _ = try click(atCharacter: 1, in: textView)
+    |             `- warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+190 |         type("乙", into: textView)
+191 |         XCTAssertEqual(textView.string, "## 乙甲")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:198:24: warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+196 |     @MainActor
+197 |     func testInsertInsideQuotePrefixLandsInBody() throws {
+198 |         let (textView, window, _) = makeEditor("> 甲")
+    |                        `- warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+199 |         _ = try click(atCharacter: 1, in: textView)
+200 |         textView.insertText("乙", replacementRange: textView.selectedRange())
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:199:13: warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+197 |     func testInsertInsideQuotePrefixLandsInBody() throws {
+198 |         let (textView, window, _) = makeEditor("> 甲")
+199 |         _ = try click(atCharacter: 1, in: textView)
+    |             `- warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+200 |         textView.insertText("乙", replacementRange: textView.selectedRange())
+201 |         XCTAssertEqual(textView.string, "> 乙甲")
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:224:24: warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+222 |     @MainActor
+223 |     func testSnappingDoesNotTouchAttributes() throws {
+224 |         let (textView, window, _) = makeEditor("## 甲\n- [ ] 乙\n- 丙")
+    |                        `- warning: immutable value 'window' was never used; consider replacing with '_' or removing it [#NoUsage]
+225 |         let before = attributeSignature(of: textView)
+226 |         _ = try click(atCharacter: 8, in: textView)
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/Issue61PrefixEditTests.swift:226:13: warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+224 |         let (textView, window, _) = makeEditor("## 甲\n- [ ] 乙\n- 丙")
+225 |         let before = attributeSignature(of: textView)
+226 |         _ = try click(atCharacter: 8, in: textView)
+    |             `- warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+227 |         XCTAssertEqual(attributeSignature(of: textView), before, "吸附不许改排版属性")
+228 |     }
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalBackdateTests.swift:349:24: warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+347 |         XCTAssertEqual(other.id, first.id, "id 只由日期决定，同步后仍是同一篇")
+348 |         XCTAssertEqual(otherVault.fileURL(first.id).lastPathComponent, "j20261124.md")
+349 |         XCTAssertEqual(try otherRepo.journalDays(), Set([today]))
+    |                        `- warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+350 |     }
+351 | 
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/JournalBackdateTests.swift:483:23: warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+481 |         XCTAssertNotNil(app.backdateError)
+482 |         XCTAssertTrue(journalFileNames(in: vault).isEmpty, "不能落文件：\(journalFileNames(in: vault))")
+483 |         XCTAssertTrue(try repo.journalDays().isEmpty)
+    |                       `- warning: no calls to throwing functions occur within 'try' expression [#UnnecessaryEffectMarker]
+484 |     }
+485 | 
+
+[#NoUsage]: <https://docs.swift.org/compiler/documentation/diagnostics/no-usage>
+[#UnnecessaryEffectMarker]: <https://docs.swift.org/compiler/documentation/diagnostics/unnecessary-effect-marker>
+SwiftDriverJobDiscovery normal arm64 Emitting module for SilvicsTests (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftDriver\ Compilation\ Requirements SilvicsTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-Swift-Compilation-Requirements -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name SilvicsTests -Onone @/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftFileList -DDEBUG -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include/module.modulemap -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-macos14.0 -g -module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 5 -I /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -j8 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -sdk-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests_const_extract_protocols.json -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-generated-files.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-own-target-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics-47d1cf2e8e30bf59f455cfdee60e08ca-VFS/all-product-headers.yaml -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-project-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources-normal/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-Swift.h -working-directory /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience -experimental-emit-module-separately -disable-cmo
+
+SwiftDriverJobDiscovery normal arm64 Compiling JournalMergeTests.swift, JournalSurfaceTests.swift, JournalSyntaxMarkerTests.swift, JournalTemplateManagementTests.swift, JournalTests.swift, LineDiffTests.swift, LineMergeTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 Compiling\ AITests.swift,\ AppearanceTests.swift,\ ClipAITests.swift,\ ClipAttachmentTests.swift,\ ClipFoundationTests.swift,\ ClipPDFTests.swift,\ ClipStoreTests.swift,\ ClipSyncTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/AITests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/AppearanceTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipAITests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipAttachmentTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipFoundationTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipPDFTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipStoreTests.swift /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipSyncTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/AITests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile AITests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/AppearanceTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile AppearanceTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipAITests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ClipAITests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipAttachmentTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ClipAttachmentTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipFoundationTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ClipFoundationTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipPDFTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ClipPDFTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipStoreTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ClipStoreTests.swift
+
+SwiftCompile normal arm64 /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipSyncTests.swift (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-SwiftPerFileCompile ClipSyncTests.swift
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipSyncTests.swift:170:13: warning: result of call to 'makeClipAndNote()' is unused [#NoUsage]
+168 | 
+169 |     func testVerifyIgnoresClipFilesWhenDisabled() throws {
+170 |         try makeClipAndNote()
+    |             `- warning: result of call to 'makeClipAndNote()' is unused [#NoUsage]
+171 |         let sync = VaultSync(repo: repo, settings: settings(syncClips: false))
+172 |         _ = try sync.exportAll()
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipSyncTests.swift:289:13: warning: result of call to 'makeClipAndNote()' is unused [#NoUsage]
+287 | 
+288 |     func testVerifyRightAfterDisablingClipsDoesNotReportCountMismatch() throws {
+289 |         try makeClipAndNote()
+    |             `- warning: result of call to 'makeClipAndNote()' is unused [#NoUsage]
+290 |         // 先在开启状态导出一次，manifest 里含剪藏。
+291 |         _ = try VaultSync(repo: repo, settings: settings(syncClips: true)).exportAll()
+
+/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/Tests/SilvicsTests/ClipSyncTests.swift:357:13: warning: result of call to 'makeClipAndNote()' is unused [#NoUsage]
+355 | 
+356 |     func testExportAllWritesOneFilePerClip() throws {
+357 |         try makeClipAndNote()
+    |             `- warning: result of call to 'makeClipAndNote()' is unused [#NoUsage]
+358 |         let dir = vault.url.appendingPathComponent("export", isDirectory: true)
+359 |         let count = try VaultSync(repo: repo, settings: settings(syncClips: true)).exportAll()
+
+[#NoUsage]: <https://docs.swift.org/compiler/documentation/diagnostics/no-usage>
+Copy /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/SilvicsTests.swiftmodule/arm64-apple-macos.swiftmodule /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftmodule (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftmodule /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/SilvicsTests.swiftmodule/arm64-apple-macos.swiftmodule
+
+SwiftDriverJobDiscovery normal arm64 Compiling ProviderLocalTests.swift, ProviderTests.swift, SyncSettingsTests.swift, TableRenderingTests.swift, TagAndListTests.swift, TempVault.swift, VaultTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+Copy /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/SilvicsTests.swiftmodule/arm64-apple-macos.swiftdoc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftdoc (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftdoc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/SilvicsTests.swiftmodule/arm64-apple-macos.swiftdoc
+
+Copy /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/SilvicsTests.swiftmodule/arm64-apple-macos.abi.json /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.abi.json (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.abi.json /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/SilvicsTests.swiftmodule/arm64-apple-macos.abi.json
+
+Copy /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/SilvicsTests.swiftmodule/Project/arm64-apple-macos.swiftsourceinfo /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftsourceinfo (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks -rename /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftsourceinfo /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/SilvicsTests.swiftmodule/Project/arm64-apple-macos.swiftsourceinfo
+
+SwiftDriverJobDiscovery normal arm64 Compiling InlineImageRenderTests.swift, Issue50Tests.swift, Issue58AIConversationLinkTests.swift, Issue58ImageStyleTests.swift, Issue58InlineMarkRevealTests.swift, Issue58LinkInsertTests.swift, Issue58ListMarkerColumnTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftDriverJobDiscovery normal arm64 Compiling CodeLexerTests.swift, ConflictTests.swift, EditorClipTests.swift, EditorComposeRenderTests.swift, EditorIMETests.swift, EditorIndentTests.swift, EditorKitTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftDriverJobDiscovery normal arm64 Compiling EditorTyporaModeTests.swift, EditorUXTests.swift, EditorUndoTests.swift, FontFixtureBuilder.swift, FontInstallScriptTests.swift, FontInstallationTests.swift, GitSyncTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftDriverJobDiscovery normal arm64 Compiling ListRenderingTests.swift, MentionDatabaseTests.swift, MentionTests.swift, NavigationTests.swift, NoteTypeTests.swift, NoteWriterTests.swift, OffscreenCaptureTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftDriverJobDiscovery normal arm64 Compiling ContextPanelView.swift, DebugCapture.swift, DebugOffscreen.swift, DemoSeeder.swift (in target 'Silvics' from project 'Silvics')
+
+SwiftDriver\ Compilation Silvics normal arm64 com.apple.xcode.tools.swift.compiler (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-Swift-Compilation -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name Silvics -Onone @/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.SwiftFileList -DDEBUG -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include/module.modulemap -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-macos14.0 -g -module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 5 -I /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -c -j8 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -sdk-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics_const_extract_protocols.json -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-generated-files.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-own-target-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics-47d1cf2e8e30bf59f455cfdee60e08ca-VFS/all-product-headers.yaml -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-project-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/DerivedSources-normal/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/DerivedSources/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics-Swift.h -working-directory /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience -experimental-emit-module-separately -disable-cmo
+
+Ld /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics.debug.dylib normal (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Xlinker -reproducible -target arm64-apple-macos14.0 -dynamiclib -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -O0 -Xlinker -no_warn_duplicate_libraries -L/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/EagerLinkingTBDs/Debug -L/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/EagerLinkingTBDs/Debug -F/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -filelist /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.LinkFileList -install_name @rpath/Silvics.debug.dylib -Xlinker -rpath -Xlinker /usr/lib/swift -Xlinker -rpath -Xlinker @loader_path -Xlinker -rpath -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -Xlinker -rpath -Xlinker @executable_path/../Frameworks -Xlinker -dead_strip -Xlinker -object_path_lto -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics_lto.o -rdynamic -Xlinker -no_deduplicate -Xlinker -dependency_info -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics_dependency_info.dat -fobjc-link-runtime -L/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx -L/usr/lib/swift -Xlinker -add_ast_path -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.swiftmodule -Xlinker -alias -Xlinker _main -Xlinker ___debug_main_executable_dylib_entry_point -o /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics.debug.dylib
+
+SwiftDriverJobDiscovery normal arm64 Compiling Issue58ListRowHeightTests.swift, Issue58SelectionQuoteTests.swift, Issue58WikiTypingTests.swift, Issue61ElementMatrixTests.swift, Issue61PrefixEditTests.swift, Issue62ClipEditTests.swift, JournalBackdateTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+ConstructStubExecutorLinkFileList /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-ExecutorLinkFileList-normal-arm64.txt (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    construct-stub-executor-link-file-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics.debug.dylib /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib/libPreviewsJITStubExecutor_no_swift_entry_point.a /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib/libPreviewsJITStubExecutor.a --output /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-ExecutorLinkFileList-normal-arm64.txt
+note: Using stub executor library with Swift entry point. (in target 'Silvics' from project 'Silvics')
+
+Ld /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics normal (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Xlinker -reproducible -target arm64-apple-macos14.0 -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -O0 -Xlinker -no_warn_duplicate_libraries -L/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -Xlinker -rpath -Xlinker @executable_path -Xlinker -rpath -Xlinker @loader_path -Xlinker -rpath -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -Xlinker -rpath -Xlinker @executable_path/../Frameworks -rdynamic -Xlinker -no_deduplicate -e ___debug_blank_executor_main -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __debug_dylib -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-DebugDylibPath-normal-arm64.txt -Xlinker -sectcreate -Xlinker __TEXT -Xlinker __debug_instlnm -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-DebugDylibInstallName-normal-arm64.txt -Xlinker -filelist -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics-ExecutorLinkFileList-normal-arm64.txt /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics.debug.dylib -o /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics
+
+CopySwiftLibs /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-swiftStdLibTool --copy --verbose --scan-executable /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics.debug.dylib --scan-folder /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Frameworks --scan-folder /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns --scan-folder /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Library/SystemExtensions --scan-folder /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Extensions --platform macosx --toolchain /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --destination /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Frameworks --strip-bitcode --strip-bitcode-tool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/bitcode_strip --emit-dependency-info /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/SwiftStdLibToolInputDependencies.dep --filter-for-swift-os --back-deploy-swift-span
+Ignoring --strip-bitcode because --sign was not passed
+
+ExtractAppIntentsMetadata (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor --toolchain-dir /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --module-name Silvics --sdk-root /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk --xcode-version 27B52 --platform-family macOS --deployment-target 14.0 --bundle-identifier com.silvics.app --output /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/Resources --target-triple arm64-apple-macos14.0 --binary-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics --dependency-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics_dependency_info.dat --stringsdata-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/ExtractedAppShortcutsMetadata.stringsdata --source-file-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.SwiftFileList --metadata-file-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics.DependencyMetadataFileList --static-metadata-file-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Silvics.DependencyStaticMetadataFileList --swift-const-vals-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics.build/Objects-normal/arm64/Silvics.SwiftConstValuesFileList --compile-time-extraction --deployment-aware-processing --no-app-shortcuts-localization
+2026-12-01 15:52:11.660 appintentsmetadataprocessor[75104:39378025] Starting App Intents metadata extraction
+2026-12-01 15:52:11.671 appintentsmetadataprocessor[75104:39378025] warning: Metadata extraction skipped, no AppIntents.framework dependency found
+
+Copy /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Resources/GRDB_GRDB.bundle /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/GRDB_GRDB.bundle (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-copy -exclude .DS_Store -exclude CVS -exclude .svn -exclude .git -exclude .hg -resolve-src-symlinks /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/GRDB_GRDB.bundle /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Resources
+
+ProcessInfoPlistFile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Info.plist /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/empty-SilvicsTests.plist (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-infoPlistUtility /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/empty-SilvicsTests.plist -producttype com.apple.product-type.bundle.unit-test -expandbuildsettings -platform macosx -scanforprivacyfile /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Resources/GRDB_GRDB.bundle -o /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Info.plist
+
+SwiftDriverJobDiscovery normal arm64 Compiling AITests.swift, AppearanceTests.swift, ClipAITests.swift, ClipAttachmentTests.swift, ClipFoundationTests.swift, ClipPDFTests.swift, ClipStoreTests.swift, ClipSyncTests.swift (in target 'SilvicsTests' from project 'Silvics')
+
+SwiftDriver\ Compilation SilvicsTests normal arm64 com.apple.xcode.tools.swift.compiler (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-Swift-Compilation -- /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/swiftc -module-name SilvicsTests -Onone @/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftFileList -DDEBUG -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/GRDB.swift/Sources/GRDBSQLite/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include/module.modulemap -Xcc -fmodule-map-file\=/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include/module.modulemap -plugin-path /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/host/plugins/testing -enable-bare-slash-regex -enable-experimental-feature DebugDescriptionMacro -sdk /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -target arm64-apple-macos14.0 -g -module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -Xfrontend -serialize-debugging-options -enable-testing -index-store-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/Index.noindex/DataStore -Xcc -D_LIBCPP_HARDENING_MODE\=_LIBCPP_HARDENING_MODE_DEBUG -swift-version 5 -I /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -Isystem /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -F /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -c -j8 -enable-batch-mode -incremental -Xcc -ivfsstatcache -Xcc /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKStatCaches.noindex/macosx27.2-26B118-a7ff82d74745d5ef33555b35c4238456.sdkstatcache -output-file-map /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-OutputFileMap.json -save-temps -no-color-diagnostics -explicit-module-build -module-cache-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules -clang-scanner-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex -sdk-module-cache-path /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKExplicitPrecompiledModules -emit-dependencies -emit-module -emit-module-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftmodule -serialize-diagnostics -dependency-scan-serialize-diagnostics-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-dependency-scan.dia -validate-clang-modules-once -clang-build-session-file /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/ModuleCache.noindex/Session.modulevalidation -Xcc -fmodules-prune-interval\=86400 -Xcc -fmodules-prune-after\=345600 -emit-const-values -const-gather-protocols-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests_const_extract_protocols.json -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-generated-files.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-own-target-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-all-non-framework-target-headers.hmap -Xcc -ivfsoverlay -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/Silvics-47d1cf2e8e30bf59f455cfdee60e08ca-VFS/all-product-headers.yaml -Xcc -iquote -Xcc /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests-project-headers.hmap -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/src/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-cmark/extensions/include -Xcc -I/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SourcePackages/checkouts/swift-markdown/Sources/CAtomic/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/include -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources-normal/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources/arm64 -Xcc -I/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/DerivedSources -Xcc -DDEBUG\=1 -emit-objc-header -emit-objc-header-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests-Swift.h -working-directory /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience -experimental-emit-module-separately -disable-cmo
+
+Ld /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/MacOS/SilvicsTests normal (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/clang -Xlinker -reproducible -target arm64-apple-macos14.0 -bundle -isysroot /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk -O0 -Xlinker -no_warn_duplicate_libraries -L/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/EagerLinkingTBDs/Debug -L/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -L/Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib -F/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/EagerLinkingTBDs/Debug -F/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -F/Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug -iframework /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/Library/Frameworks -filelist /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.LinkFileList -Xlinker -rpath -Xlinker /usr/lib/swift -Xlinker -rpath -Xlinker @loader_path -Xlinker -rpath -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/PackageFrameworks -Xlinker -rpath -Xlinker @loader_path/../Frameworks -Xlinker -rpath -Xlinker @executable_path/../Frameworks -Xlinker -dead_strip -bundle_loader /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics -Xlinker -object_path_lto -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests_lto.o -rdynamic -Xlinker -no_deduplicate -Xlinker -dependency_info -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests_dependency_info.dat -fobjc-link-runtime -L/Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/lib/swift/macosx -L/usr/lib/swift -Xlinker -add_ast_path -Xlinker /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.swiftmodule -Xlinker -needed_framework -Xlinker XCTest -framework XCTest -Xlinker -needed-lXCTestSwiftSupport -lXCTestSwiftSupport /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/MacOS/Silvics.debug.dylib -o /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/MacOS/SilvicsTests
+
+CopySwiftLibs /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-swiftStdLibTool --copy --verbose --scan-executable /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/MacOS/SilvicsTests --scan-folder /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Frameworks --scan-folder /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/PlugIns --scan-folder /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Library/SystemExtensions --scan-folder /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Extensions --platform macosx --toolchain /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --destination /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Frameworks --strip-bitcode --scan-executable /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/usr/lib/libXCTestSwiftSupport.dylib --strip-bitcode-tool /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/bitcode_strip --emit-dependency-info /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SwiftStdLibToolInputDependencies.dep --filter-for-swift-os --back-deploy-swift-span
+Ignoring --strip-bitcode because --sign was not passed
+
+ExtractAppIntentsMetadata (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain/usr/bin/appintentsmetadataprocessor --toolchain-dir /Applications/Xcode.app/Contents/Developer/Toolchains/XcodeDefault.xctoolchain --module-name SilvicsTests --sdk-root /Applications/Xcode.app/Contents/Developer/Platforms/MacOSX.platform/Developer/SDKs/MacOSX27.2.sdk --xcode-version 27B52 --platform-family macOS --deployment-target 14.0 --bundle-identifier com.silvics.SilvicsTests --output /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/Resources --target-triple arm64-apple-macos14.0 --binary-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest/Contents/MacOS/SilvicsTests --dependency-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests_dependency_info.dat --stringsdata-file /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/ExtractedAppShortcutsMetadata.stringsdata --source-file-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftFileList --metadata-file-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests.DependencyMetadataFileList --static-metadata-file-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/SilvicsTests.DependencyStaticMetadataFileList --swift-const-vals-list /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/Silvics.build/Debug/SilvicsTests.build/Objects-normal/arm64/SilvicsTests.SwiftConstValuesFileList --compile-time-extraction --deployment-aware-processing --no-app-shortcuts-localization
+2026-12-01 15:52:12.704 appintentsmetadataprocessor[75132:39378179] Starting App Intents metadata extraction
+2026-12-01 15:52:12.705 appintentsmetadataprocessor[75132:39378179] warning: Metadata extraction skipped, no AppIntents.framework dependency found
+
+RegisterExecutionPolicyException /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-RegisterExecutionPolicyException /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest
+
+Touch /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest (in target 'SilvicsTests' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    /usr/bin/touch -c /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app/Contents/PlugIns/SilvicsTests.xctest
+
+Validate /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-validationUtility /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app -no-validate-extension -infoplist-subpath Contents/Info.plist
+
+RegisterWithLaunchServices /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app (in target 'Silvics' from project 'Silvics')
+    cd /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience
+    builtin-lsregisterurl --record-path /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/XCBuildData/registered-launchservices.txt -- /System/Library/Frameworks/CoreServices.framework/Versions/Current/Frameworks/LaunchServices.framework/Versions/Current/Support/lsregister -f -R -trusted /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Products/Debug/Silvics.app
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/SwiftExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/tmp/Xcode/Build/Intermediates.noindex/ExplicitPrecompiledModules
+
+PruneExplicitPrecompiledModules /Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/SDKExplicitPrecompiledModules
+
+2026-12-01 15:52:14.447503+0800 Silvics[75166:39378451] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 15:52:14.447923+0800 Silvics[75166:39378451] [Application] Error registering app with AppIntents framework: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 15:52:15.516976+0800 Silvics[75166:39378450] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 15:52:15.517062+0800 Silvics[75166:39378450] [Connection] Unable to re-register with Process Instance Registry, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 15:52:16.902205+0800 Silvics[75166:39378331] ApplePersistenceIgnoreState: Existing state will not be touched. New state will be written to /var/folders/hk/fczf4j257n7c141222v5fhg00000gn/T/com.silvics.app.savedState
+2026-12-01 15:52:17.521596+0800 Silvics[75166:39378868] [Connection] Unable to get remoteObjectProxy, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 15:52:17.521682+0800 Silvics[75166:39378868] [Connection] Unable to re-register with Process Instance Registry, error: Error Domain=NSCocoaErrorDomain Code=4097 "connection to service named com.apple.linkd.autoShortcut" UserInfo={NSDebugDescription=connection to service named com.apple.linkd.autoShortcut}
+2026-12-01 15:52:17.990738+0800 Silvics[75166:39378869] [Common] Unable to obtain a task name port right for pid 421: (os/kern) failure (0x5)
+Test Suite 'Selected tests' started at 2026-12-01 15:52:18.201.
+Test Suite 'SilvicsTests.xctest' started at 2026-12-01 15:52:18.201.
+Test Suite 'FontInstallationTests' started at 2026-12-01 15:52:18.202.
+Test Case '-[SilvicsTests.FontInstallationTests testCheckClearsItsOwnPreviousFailure]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testCheckClearsItsOwnPreviousFailure]' passed (0.006 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testCheckCommandUsesSystemBashAndKeepsInheritedEnvironment]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testCheckCommandUsesSystemBashAndKeepsInheritedEnvironment]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testCheckStoresReportWithoutNotifyingOnFirstRun]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testCheckStoresReportWithoutNotifyingOnFirstRun]' passed (0.004 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testFileCommandPassesSelectedPath]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testFileCommandPassesSelectedPath]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testFontBookAndHanyiLinks]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testFontBookAndHanyiLinks]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testInstalledFamilyOffersNoDownloadAction]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testInstalledFamilyOffersNoDownloadAction]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFailureCarriesStderrIntoMessage]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFailureCarriesStderrIntoMessage]' passed (0.002 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFailureSurvivesTheCheckThatFollowsIt]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFailureSurvivesTheCheckThatFollowsIt]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFailureUsesScriptMessageWhenAvailable]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFailureUsesScriptMessageWhenAvailable]' passed (0.003 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFromFileForWrongFamilyExplainsWhy]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFromFileForWrongFamilyExplainsWhy]' passed (0.014 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFromFileSucceedsForMatchingFamily]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testInstallFromFileSucceedsForMatchingFamily]' passed (0.002 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testMissingFamilyOffersInstallActions]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testMissingFamilyOffersInstallActions]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testMissingScriptFailsWithoutRunningAnything]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testMissingScriptFailsWithoutRunningAnything]' passed (0.048 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testProcessRegistrarIgnoresMissingFile]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testProcessRegistrarIgnoresMissingFile]' passed (0.003 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testReportBuildsInstalledFontNamesForTheme]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testReportBuildsInstalledFontNamesForTheme]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testReportDecodesScriptJSONAndCollectsInstalledPaths]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testReportDecodesScriptJSONAndCollectsInstalledPaths]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testReportToleratesNonJSONOutput]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testReportToleratesNonJSONOutput]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testScriptAndSwiftAgreeOnSameFixture]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testScriptAndSwiftAgreeOnSameFixture]' passed (0.236 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testScriptResolverFindsBundledOrRepositoryCopy]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testScriptResolverFindsBundledOrRepositoryCopy]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testSuccessfulInstallRegistersFontAndNotifiesAvailability]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testSuccessfulInstallRegistersFontAndNotifiesAvailability]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testThemeResolvesFontFromReportedNamesOnly]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testThemeResolvesFontFromReportedNamesOnly]' passed (0.006 seconds).
+Test Case '-[SilvicsTests.FontInstallationTests testWenKaiCommandUsesDownloadAction]' started.
+Test Case '-[SilvicsTests.FontInstallationTests testWenKaiCommandUsesDownloadAction]' passed (0.000 seconds).
+Test Suite 'FontInstallationTests' passed at 2026-12-01 15:52:18.558.
+	 Executed 22 tests, with 0 failures (0 unexpected) in 0.331 (0.357) seconds
+Test Suite 'SilvicsTests.xctest' passed at 2026-12-01 15:52:18.559.
+	 Executed 22 tests, with 0 failures (0 unexpected) in 0.331 (0.357) seconds
+Test Suite 'Selected tests' passed at 2026-12-01 15:52:18.559.
+	 Executed 22 tests, with 0 failures (0 unexpected) in 0.331 (0.358) seconds
+2026-12-01 15:52:18.886 xcodebuild[74384:39375609] [MT] IDETestOperationsObserverDebug: 5.368 elapsed -- Testing started completed.
+2026-12-01 15:52:18.886 xcodebuild[74384:39375609] [MT] IDETestOperationsObserverDebug: 0.001 sec, +0.001 sec -- start
+2026-12-01 15:52:18.886 xcodebuild[74384:39375609] [MT] IDETestOperationsObserverDebug: 5.368 sec, +5.367 sec -- end
+
+Test session results, code coverage, and logs:
+	/Volumes/WD_BLACK_2T/work/dev/Silvics-60-experience/.build/Logs/Test/Test-Silvics-2026.12.01_15-51-52-+0800.xcresult
+
+** TEST SUCCEEDED **
+
+Testing started
