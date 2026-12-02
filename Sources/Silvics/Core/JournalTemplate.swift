@@ -43,6 +43,10 @@ enum JournalTemplates {
         case duplicateName(String)
         /// order 不是整数。
         case orderNotNumber(String)
+        /// `template:` 段的写法不认识（列表、更深缩进）。只换 order 那一行会把段写坏。
+        case templateSectionUnreadable(String)
+        /// 这一份的 order 没改成：文件读不出来、frontmatter 不完整、目录写不进去。
+        case rewriteFailed(String, String)
 
         var errorDescription: String? {
             switch self {
@@ -54,6 +58,10 @@ enum JournalTemplates {
                 return "已经有名为「\(name)」的模板了，换个名字。"
             case .orderNotNumber(let raw):
                 return "order 要填整数，现在填的是「\(raw)」。"
+            case .templateSectionUnreadable(let path):
+                return "「\(path)」的 template: 段写法不认识（只支持 name/order 这样的键值行），先手改好再排序。"
+            case .rewriteFailed(let path, let reason):
+                return "「\(path)」的 order 没改成：\(reason)"
             }
         }
     }
@@ -275,5 +283,152 @@ enum JournalTemplates {
         let url = vaultURL.appendingPathComponent(template.path)
         guard FileManager.default.fileExists(atPath: url.path) else { return }
         try FileManager.default.removeItem(at: url)
+    }
+
+    // MARK: - 拖动排序
+
+    /// 面板里的拖动排序：按 `ordered` 把每份模板的 `template.order` 重写成 1..n，返回落盘后的顺序。
+    ///
+    /// 一条路径只改一行（`rewritingOrder`）：frontmatter 里用户手写的键、正文的空行都不动。
+    /// 中途失败直接抛给面板：已经写过的文件停在新值上，面板重读磁盘就是真实顺序。
+    @discardableResult
+    static func reorder(_ ordered: [JournalTemplate], in vaultURL: URL) throws -> [JournalTemplate] {
+        var written: [JournalTemplate] = []
+        written.reserveCapacity(ordered.count)
+        for (index, template) in ordered.enumerated() {
+            let order = index + 1
+            let url = vaultURL.appendingPathComponent(template.path)
+            do {
+                let text = try String(contentsOf: url, encoding: .utf8)
+                try VaultFormat.writeAtomic(
+                    Data(try rewritingOrder(in: text, to: order, path: template.path).utf8),
+                    to: url
+                )
+            } catch let error as TemplateError {
+                throw error
+            } catch {
+                // 带上路径：面板里要能看出是哪一份没改成，而不是一句系统原文。
+                throw TemplateError.rewriteFailed(template.path, error.localizedDescription)
+            }
+            written.append(JournalTemplate(
+                name: template.name,
+                order: order,
+                path: template.path,
+                body: template.body
+            ))
+        }
+        return written
+    }
+
+    /// 只把文件内容里的 `template.order` 换成 `order`，其余字节原样保留。
+    ///
+    /// 为什么按行改而不是整份重编码：模板文件也会被人手改，frontmatter 里可能有本版本不认识的键
+    /// （`color:`、别的段），整份重编码会按本版本的排序与引号规则重排它们。只动那一行最省事，
+    /// 也让 git diff 只剩一行的改动。
+    ///
+    /// `template:` 段里出现列表项或更深缩进时（`parseBlock` 判成 raw 的写法）拒绝改写：
+    /// 那种文件读出来的 order 本来就不可信，插一行进去会把整段写坏。
+    ///
+    /// 没有 frontmatter 的文件按现有格式补一段（名字继续取文件名），正文原样接在后面：
+    /// 补齐之后 `load` 就能读它了，不会因为拖了一下就少一份。
+    static func rewritingOrder(in text: String, to order: Int, path: String) throws -> String {
+        var lines = text.components(separatedBy: "\n")
+        guard lines.first == "---", let end = lines.dropFirst().firstIndex(of: "---") else {
+            let header = ["---", "template:", "  order: \(order)", "---"]
+            return (header + lines).joined(separator: "\n")
+        }
+
+        // 找顶格的 `template:`。标量形式（`template: 工作`）读不出 order，改写成段。
+        var templateLine: Int?
+        var templateHasValue = false
+        for index in 1..<end {
+            let line = lines[index]
+            guard line.first?.isWhitespace != true, let colon = line.firstIndex(of: ":") else { continue }
+            let key = String(line[line.startIndex..<colon]).trimmingCharacters(in: .whitespaces)
+            guard key == "template" else { continue }
+            templateLine = index
+            templateHasValue = !String(line[line.index(after: colon)...])
+                .trimmingCharacters(in: .whitespaces).isEmpty
+            break
+        }
+
+        guard let templateLine else {
+            // 没有 template 段：在 frontmatter 末尾补一段，名字继续取文件名。
+            lines.insert(contentsOf: ["template:", "  order: \(order)"], at: end)
+            return lines.joined(separator: "\n")
+        }
+        if templateHasValue {
+            lines[templateLine] = "template:"
+            lines.insert("  order: \(order)", at: templateLine + 1)
+            return lines.joined(separator: "\n")
+        }
+
+        // 段的块：到下一个顶格行或 frontmatter 结束为止。
+        var blockEnd = templateLine + 1
+        while blockEnd < end {
+            let line = lines[blockEnd]
+            guard line.trimmingCharacters(in: .whitespaces).isEmpty || line.first?.isWhitespace == true else { break }
+            blockEnd += 1
+        }
+        let blockLines = Array((templateLine + 1)..<blockEnd)
+        let indent = blockLines
+            .map { lines[$0] }
+            .filter { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
+            .map { $0.prefix { $0 == " " || $0 == "\t" }.count }
+            .min() ?? 2
+
+        var orderLine: Int?
+        for index in blockLines {
+            let line = lines[index]
+            let trimmed = line.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty, line.prefix { $0 == " " || $0 == "\t" }.count <= indent else {
+                throw TemplateError.templateSectionUnreadable(path)
+            }
+            guard !trimmed.hasPrefix("- "), let colon = trimmed.firstIndex(of: ":") else {
+                throw TemplateError.templateSectionUnreadable(path)
+            }
+            let key = String(trimmed[trimmed.startIndex..<colon]).trimmingCharacters(in: .whitespaces)
+            guard !key.isEmpty else { throw TemplateError.templateSectionUnreadable(path) }
+            if key == "order" { orderLine = index }
+        }
+
+        let orderText = String(repeating: " ", count: indent) + "order: \(order)"
+        if let orderLine {
+            lines[orderLine] = orderText
+        } else {
+            lines.insert(orderText, at: templateLine + 1)
+        }
+        return lines.joined(separator: "\n")
+    }
+
+    /// `List.onMove` 的下标语义：先把要移的项摘掉，再插到 `destination` 之前。
+    ///
+    /// `destination` 是「摘掉之前」的插入位置，所以往后移一格要给 `下标 + 2`。
+    static func moved(
+        _ templates: [JournalTemplate],
+        from source: IndexSet,
+        to destination: Int
+    ) -> [JournalTemplate] {
+        let valid = source.filter { templates.indices.contains($0) }
+        guard !valid.isEmpty else { return templates }
+        let moving = valid.map { templates[$0] }
+        var rest = templates
+        for index in valid.sorted(by: >) { rest.remove(at: index) }
+        let insertAt = min(max(destination - valid.filter { $0 < destination }.count, 0), rest.count)
+        rest.insert(contentsOf: moving, at: insertAt)
+        return rest
+    }
+
+    /// 勾选记忆按 `ordered` 的新顺序重排；认不出来的名字（模板已删）留在末尾，保持原有相对顺序。
+    static func reorderedMemory(_ remembered: [String], by ordered: [JournalTemplate]) -> [String] {
+        var rank: [String: Int] = [:]
+        for (index, template) in ordered.enumerated() where rank[template.name] == nil {
+            rank[template.name] = index
+        }
+        return remembered.enumerated().sorted { left, right in
+            let a = rank[left.element] ?? Int.max
+            let b = rank[right.element] ?? Int.max
+            return a != b ? a < b : left.offset < right.offset
+        }.map(\.element)
     }
 }
