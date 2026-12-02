@@ -61,9 +61,9 @@ struct RootView: View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             ModuleNavView()
                 .navigationSplitViewColumnWidth(
-                    min: app.isNavCollapsed ? 46 : 140,
-                    ideal: app.isNavCollapsed ? 46 : 156,
-                    max: app.isNavCollapsed ? 46 : 200
+                    min: navColumnWidth.min,
+                    ideal: navColumnWidth.ideal,
+                    max: navColumnWidth.max
                 )
         } detail: {
             GeometryReader { geometry in
@@ -119,6 +119,22 @@ struct RootView: View {
                     .frame(minWidth: contextWidth.min, idealWidth: contextWidth.ideal, maxWidth: contextWidth.max)
             }
         }
+    }
+
+    /// 模块栏宽度。展开态 140–200 pt，收起态固定一列图标。
+    ///
+    /// DEBUG 下 `SILVICS_NAV_WIDTH=140` 把三档钉在同一个值，只用于取证：
+    /// 复现「拖到最窄」时的排版，不参与真实布局。
+    private var navColumnWidth: (min: CGFloat, ideal: CGFloat, max: CGFloat) {
+        #if DEBUG
+        if let raw = ProcessInfo.processInfo.environment["SILVICS_NAV_WIDTH"],
+           let width = Double(raw), width > 0 {
+            let pinned = CGFloat(width)
+            return (pinned, pinned, pinned)
+        }
+        #endif
+        if app.isNavCollapsed { return (46, 46, 46) }
+        return (140, 156, 200)
     }
 
     /// 右栏优先采用适合窗口的初始宽度，有空间时仍可拖宽。

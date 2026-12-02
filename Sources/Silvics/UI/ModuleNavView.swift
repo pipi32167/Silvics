@@ -63,10 +63,17 @@ struct ModuleNavView: View {
     // MARK: - 展开态
 
     private var fullList: some View {
+        // 模块栏可以拖到 140 pt，一行放不下全部元素：按实际列宽收紧内边距、撤快捷键。
+        GeometryReader { proxy in
+            navList(style: ModuleNavRowMetrics.style(listWidth: proxy.size.width))
+        }
+    }
+
+    private func navList(style: ModuleNavRowMetrics.RowStyle) -> some View {
         List {
             Section {
                 ForEach(AppModule.allCases) { module in
-                    moduleRow(module)
+                    moduleRow(module, style: style)
                 }
             } header: {
                 sectionHeader("模块")
@@ -74,7 +81,7 @@ struct ModuleNavView: View {
 
             Section {
                 ForEach(scopes, id: \.title) { row in
-                    scopeRow(row)
+                    scopeRow(row, style: style)
                 }
             } header: {
                 sectionHeader("范围")
@@ -88,7 +95,7 @@ struct ModuleNavView: View {
                             symbol: "number",
                             count: tag.count,
                             scope: navScope(for: tag.name)
-                        ))
+                        ), style: style)
                     }
                 } header: {
                     sectionHeader("标签")
@@ -103,36 +110,41 @@ struct ModuleNavView: View {
 
     // MARK: - 行
 
-    private func moduleRow(_ module: AppModule) -> some View {
+    private func moduleRow(_ module: AppModule, style: ModuleNavRowMetrics.RowStyle) -> some View {
         let active = app.nav.active == module
         return Button {
             app.selectModule(module)
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: Tokens.Space.sm) {
                 navIcon(moduleSymbol(module), active: active)
                 Text(module.title)
                     .font(.system(size: 11.5, weight: active ? .medium : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
+                    .truncationMode(.tail)
                     // 标题优先占位：模块栏压到 132 px 时先保住标题，不先退化成省略号。
                     .layoutPriority(1)
-                Spacer(minLength: 2)
-                // 条数与快捷键当成一个不压缩的尾巴，中间留 6 px，避免读成「22⌘1」。
-                HStack(spacing: 6) {
+                Spacer(minLength: Tokens.Space.xxs)
+                // 条数（与窄态下的快捷键）当成一个不压缩的尾巴，中间留 6 pt，避免读成「22⌘1」。
+                HStack(spacing: Tokens.Space.sm) {
                     Text("\(moduleCount(module))")
-                    Text(module.shortcutLabel)
-                        .accessibilityIdentifier("module-shortcut-\(module.rawValue)")
+                    // 窄到放不下四字标题时只留条数：快捷键提示在 `.help` 里仍然看得到。
+                    if style.showsShortcut {
+                        Text(module.shortcutLabel)
+                            .accessibilityIdentifier("module-shortcut-\(module.rawValue)")
+                    }
                 }
-                .font(.system(size: 10).monospacedDigit())
+                .font(.system(size: Tokens.TypeScale.meta.size).monospacedDigit())
                 .foregroundStyle(active ? Tokens.ink : Tokens.ink2)
                 .fixedSize()
             }
             .padding(.vertical, 3)
-            .padding(.horizontal, Tokens.Space.sm)
+            .padding(.horizontal, style.horizontalPadding)
             .background(selectionBackground(active))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help("\(module.title)（\(module.shortcutLabel)）")
         .accessibilityAddTraits(active ? .isSelected : [])
         .listRowSeparator(.hidden)
     }
@@ -143,24 +155,28 @@ struct ModuleNavView: View {
             .fill(active ? Tokens.selectedFill : Color.clear)
     }
 
-    private func scopeRow(_ row: ScopeRow) -> some View {
+    private func scopeRow(_ row: ScopeRow, style: ModuleNavRowMetrics.RowStyle) -> some View {
         let active = app.nav.scope == row.scope
         return Button {
             app.applyScope(row.scope)
         } label: {
-            HStack(spacing: 6) {
+            HStack(spacing: Tokens.Space.sm) {
                 navIcon(row.symbol, active: active)
                 Text(row.title)
                     .font(.system(size: 11.5, weight: active ? .medium : .regular))
                     .foregroundStyle(.primary)
                     .lineLimit(1)
-                Spacer(minLength: 4)
+                    // 标签名本来就长：窄了只允许尾部省略号，不允许压掉条数。
+                    .truncationMode(.tail)
+                    .layoutPriority(1)
+                Spacer(minLength: Tokens.Space.xs)
                 Text("\(row.count)")
-                    .font(.system(size: 10).monospacedDigit())
+                    .font(.system(size: Tokens.TypeScale.meta.size).monospacedDigit())
                     .foregroundStyle(active ? Tokens.ink : Tokens.ink2)
+                    .fixedSize()
             }
             .padding(.vertical, 3)
-            .padding(.horizontal, Tokens.Space.sm)
+            .padding(.horizontal, style.horizontalPadding)
             .background(selectionBackground(active))
             .contentShape(Rectangle())
         }
@@ -247,5 +263,53 @@ struct ModuleNavView: View {
         case .journal: return app.journalEntries.count
         case .clips: return app.clipTotalCount
         }
+    }
+}
+
+// MARK: - 行的宽度取舍
+
+/// 模块栏一行放不下时先丢什么。
+///
+/// 侧栏 List 给每行左右各 16 pt，滚动条还会从右侧吃掉一条（系统「始终显示」
+/// 时实测 17 pt：模块栏 140 pt 里行的右缘从 124 pt 退到 106.5 pt）。
+/// 剩下的宽度要放图标槽、标题、计数和快捷键。
+///
+/// 实测（140 pt 模块栏、2× 渲染、苔绿浅色）：行内容 96 pt（无滚动条）/
+/// 78.5 pt（有滚动条）；标题 11.5 pt 下「笔记」22 pt、「孤儿笔记」46 pt，
+/// 计数两位 11 pt，`⌘1` 12 pt。140 pt 有滚动条时四个字的范围名会被截成「孤…」。
+///
+/// 取舍：窄的时候先把行内边距从 6 pt 收到 2 pt，再撤掉快捷键提示 ——
+/// 它已经在 `.help` 里，把宽度让给标题。标签名本来就长，仍然允许尾部省略号。
+enum ModuleNavRowMetrics {
+
+    struct RowStyle: Equatable {
+        let horizontalPadding: CGFloat
+        let showsShortcut: Bool
+    }
+
+    /// 滚动条占位：系统「始终显示滚动条」时的实测值。
+    static let scrollbarReserve: CGFloat = 17
+    /// 侧栏 List 给每行左右各 16 pt。
+    static let listInset: CGFloat = 32
+    /// 图标槽 16 pt 加图标与标题之间的 6 pt。
+    static let iconChrome: CGFloat = 22
+    /// 尾巴：三位计数（9.5 pt 等宽数字）约 16 pt。
+    static let countChrome: CGFloat = 16
+    /// 计数与快捷键之间 6 pt，`⌘1` 约 12 pt。
+    static let shortcutChrome: CGFloat = 18
+    /// 标题至少要留的宽度：四字范围名（孤儿笔记 / 全部日记 / 待办总览）实测 46 pt。
+    static let minimumTitleWidth: CGFloat = 46
+
+    static func style(listWidth: CGFloat) -> RowStyle {
+        let compact = titleWidth(listWidth: listWidth, rowPadding: Tokens.Space.sm, showsShortcut: true) < minimumTitleWidth
+        let padding = compact ? Tokens.Space.xxs : Tokens.Space.sm
+        let showsShortcut = titleWidth(listWidth: listWidth, rowPadding: padding, showsShortcut: true) >= minimumTitleWidth
+        return RowStyle(horizontalPadding: padding, showsShortcut: showsShortcut)
+    }
+
+    /// 按最窄的一档（有滚动条）算标题拿得到的宽度。
+    static func titleWidth(listWidth: CGFloat, rowPadding: CGFloat, showsShortcut: Bool) -> CGFloat {
+        let tail = showsShortcut ? countChrome + shortcutChrome : countChrome
+        return listWidth - scrollbarReserve - listInset - 2 * rowPadding - iconChrome - tail
     }
 }

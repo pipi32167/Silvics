@@ -63,13 +63,19 @@ struct ListPaneView: View {
                 Section {
                     listRows
                 } header: {
-                    HStack {
+                    HStack(spacing: 0) {
                         Text(headTitle)
-                        Spacer()
-                        Text("\(headCount)").monospacedDigit()
+                        Spacer(minLength: Tokens.Space.sm)
+                        Text("\(headCount)")
+                            .monospacedDigit()
+                            // 计数是次级信息：比标题低一档，跟模块栏的计数同一个 token。
+                            .font(.system(size: Tokens.TypeScale.meta.size))
                     }
                     .font(.system(size: Tokens.TypeScale.label.size, weight: .medium))
                     .foregroundStyle(Tokens.ink2)
+                    // 侧栏 List 给 Section 头的尾边距比行小得多：不加这一段，计数会贴到
+                    // 面板右缘、落进滚动条盖住的那一条，也不与行内容的右缘共线。
+                    .padding(.trailing, Tokens.Space.md)
                 }
             }
             .listStyle(.sidebar)
