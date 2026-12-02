@@ -60,7 +60,9 @@ final class Issue66QuoteDeselectTests: XCTestCase {
 
     func testMessageWithQuoteDecodesWhenSourceMissing() throws {
         // 整条消息（而不只是引用）也要能读旧行：`AIMessage` 里的 `quote` 走的是同一个解码器。
-        let json = #"{"id":"m1","at":1,"role":"user","content":"问","#
+        // `evidences` 在 `AIMessage` 里非可选：老会话文件里每条都有这个键（编码总会写），
+        // 夹具照真实格式给空数组。
+        let json = #"{"id":"m1","at":1,"role":"user","content":"问","evidences":[],"#
             + #""quote":{"noteID":"n1","noteTitle":"标题","text":"正文"}}"#
         let message = try JSONDecoder().decode(AIMessage.self, from: Data(json.utf8))
         XCTAssertEqual(message.quote?.source, .explicit)
@@ -165,6 +167,12 @@ final class Issue66QuoteDeselectTests: XCTestCase {
         )
         let coordinator = parent.makeCoordinator()
         coordinator.wire(textView: textView)
+        // `attach` 才把 textView 挂到协调器上（`scheduleQuoteReport` 读的就是它）。
+        // 滚动视图只作为 attach 的入参，不进窗口、不显示：没有显示就不会有滚动条动画。
+        coordinator.attach(
+            textView: textView,
+            scrollView: NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 320))
+        )
         return (textView, coordinator)
     }
 
@@ -224,11 +232,14 @@ final class Issue66QuoteDeselectTests: XCTestCase {
         let (textView, coordinator) = makeEditor(text) { app.captureAutoQuote($0) }
         let ns = text as NSString
 
+        // 真顺序：先选中（自动引用）→ 按 ⌘⇧Q 把它改写成显式引用 → 点回正文让选区塌陷。
+        select(ns.range(of: "第一段"), in: textView, coordinator: coordinator)
+        settle()
+        XCTAssertEqual(app.aiQuote?.source, .selection, "选中先产生自动引用")
+
         app.aiQuote = AIQuote(
             noteID: note.id, noteTitle: note.title, text: "用户点名的这一段", source: .explicit
         )
-        select(ns.range(of: "第一段"), in: textView, coordinator: coordinator)
-        settle()
         select(NSRange(location: 0, length: 0), in: textView, coordinator: coordinator)
         settle()
 
