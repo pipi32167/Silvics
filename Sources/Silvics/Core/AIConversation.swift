@@ -2,9 +2,43 @@ import Foundation
 
 /// 用户附到提问里的一段正文。
 struct AIQuote: Codable, Equatable {
+
+    /// 这段引用是怎么来的。两种来源的存活规则不同（issue #66）。
+    enum Source: String, Codable {
+        /// 自动引用：选中即引用（`AppState.captureAutoQuote`）。
+        /// 选区一消失就跟着清掉。
+        case selection
+        /// 显式引用：`⌘⇧Q`（`AppState.captureQuoteFromEditor`），以及从历史会话里读回来的。
+        /// 点正文、按方向键让选区塌陷都不会清掉，只能手动点 ✕。
+        case explicit
+    }
+
     var noteID: String
     var noteTitle: String
     var text: String
+    /// 来源。见 `Source`。
+    var source: Source
+
+    init(noteID: String, noteTitle: String, text: String, source: Source = .explicit) {
+        self.noteID = noteID
+        self.noteTitle = noteTitle
+        self.text = text
+        self.source = source
+    }
+
+    private enum CodingKeys: String, CodingKey { case noteID, noteTitle, text, source }
+
+    /// 旧会话里没有 `source` 这个键，一律读成 `.explicit`。
+    ///
+    /// 不能读成 `.selection`：历史里那些引用是用户当时提交的，谁也再没有「取消选中」
+    /// 那一拍去清它们，当自动引用只会让老会话里的引用显示成会自己消失的那种。
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        noteID = try container.decode(String.self, forKey: .noteID)
+        noteTitle = try container.decode(String.self, forKey: .noteTitle)
+        text = try container.decode(String.self, forKey: .text)
+        source = try container.decodeIfPresent(Source.self, forKey: .source) ?? .explicit
+    }
 
     /// 这段是不是被截过。
     ///

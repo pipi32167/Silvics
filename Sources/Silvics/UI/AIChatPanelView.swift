@@ -363,11 +363,21 @@ struct AIChatPanelView: View {
     /// 截断标记在正文中间、卡片只看得到头几行，所以这条提示是唯一的信号；
     /// 而笔记标题往往比面板还宽，把它塞进同一串文字会被 `lineLimit(1)` 从尾巴截掉 ——
     /// 越长的选区越看不到它（issue #58 R4）。
-    private func quoteHeader(_ quote: AIQuote) -> some View {
+    ///
+    /// `showsSource` 只给正在用的那张卡片开（issue #66）：显式引用标 `⌘⇧Q`，
+    /// 因为两种引用的存活规则不同 —— 点回正文时显式那张还在、自动那张会没。
+    /// 历史气泡不开：旧会话里的引用读回来一律是显式来源，标出来只会误导读者的当时操作。
+    private func quoteHeader(_ quote: AIQuote, showsSource: Bool = false) -> some View {
         HStack(spacing: 4) {
             Text("引用 · \(quote.noteTitle)")
                 .lineLimit(1)
                 .truncationMode(.tail)
+            if showsSource, quote.source == .explicit {
+                Text("· ⌘⇧Q")
+                    .fixedSize()
+                    .foregroundStyle(Tokens.ink2)
+                    .help("⌘⇧Q 显式引用：点到正文里也不会去掉，只能点 ✕")
+            }
             if quote.wasTruncated {
                 Text("· 已截断到 \(AISettings.evidenceLimit) 字")
                     .fixedSize()
@@ -384,7 +394,7 @@ struct AIChatPanelView: View {
                 .foregroundStyle(Tokens.ink)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
-                quoteHeader(quote)
+                quoteHeader(quote, showsSource: true)
                 Text(quote.text)
                     .font(PanelFont.label())
                     .foregroundStyle(Tokens.ink)

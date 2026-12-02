@@ -1542,8 +1542,9 @@ struct NoteEditorView: NSViewRepresentable {
     var autoHeight: Bool = false
     /// 选区停下来后回报选中的文字（防抖见 `QuoteSelection`）。
     ///
-    /// 只在「非空选区」时回报：点一下取消选择不调。不接这个回调的视图（AI 气泡）不报。
-    var onTextSelection: ((String) -> Void)?
+    /// 参数是 `nil` 就是「选区没了」：点别处、按方向键让选区塌陷都算（issue #66）。
+    /// 不接这个回调的视图（AI 气泡）不报。
+    var onTextSelection: ((String?) -> Void)?
     var outlineJump: EditorOutlineJump?
 
     func makeCoordinator() -> Coordinator {
@@ -2107,8 +2108,8 @@ struct NoteEditorView: NSViewRepresentable {
         /// 选区停下来后把选中的文字交给外部（AI 面板自动引用，issue #58 R4）。
         ///
         /// 每次选区变化都重排一次定时器，只有最后一次真的报出去，这就是防抖。
-        /// 空选区、纯空白、输入法组字期间一律不报（见 `QuoteSelection.shouldReport`），
-        /// 所以「点一下取消选择」不会把已有的引用清掉。
+        /// 判什么由 `QuoteSelection.change` 答：选中一段报文字，选区没了报 `nil`
+        /// （issue #66：取消选中要连自动引用一起取消），组字与纯空白一律不报。
         private func scheduleQuoteReport() {
             quoteWork?.cancel()
             quoteWork = nil
@@ -2116,12 +2117,14 @@ struct NoteEditorView: NSViewRepresentable {
             guard !textView.isComposingText, !textView.hasMarkedText() else { return }
             let work = DispatchWorkItem { [weak self] in
                 guard let self, let textView = self.textView else { return }
-                let selection = textView.selectedRange()
                 let composing = textView.isComposingText || textView.hasMarkedText()
-                guard QuoteSelection.shouldReport(
-                    selection: selection, text: textView.string, composing: composing
-                ) else { return }
-                report((textView.string as NSString).substring(with: selection))
+                switch QuoteSelection.change(
+                    selection: textView.selectedRange(), text: textView.string, composing: composing
+                ) {
+                case .ignore: return
+                case .quote(let text): report(text)
+                case .cleared: report(nil)
+                }
             }
             quoteWork = work
             DispatchQueue.main.asyncAfter(deadline: .now() + QuoteSelection.debounce, execute: work)

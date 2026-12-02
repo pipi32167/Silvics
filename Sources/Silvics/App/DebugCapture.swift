@@ -261,7 +261,10 @@ enum DebugCapture {
                 app.aiQuote = AIQuote(
                     noteID: app.current?.id ?? "n-demo",
                     noteTitle: app.current?.title ?? "剪藏标题",
-                    text: "稀疏重复优于集中突击：同样的总时长拆成多次，每次之间留出遗忘，回忆本身就在加固记忆。"
+                    text: "稀疏重复优于集中突击：同样的总时长拆成多次，每次之间留出遗忘，回忆本身就在加固记忆。",
+                    // 这张图摆的是「选中就自动带上」那张卡片（issue #58 R4），
+                    // 显式引用（⌘⇧Q）在卡片头上多一个快捷键标记（issue #66）。
+                    source: .selection
                 )
             case "ai-sending":
                 seedAIConversation(app)
@@ -1402,6 +1405,7 @@ enum DebugCapture {
         case "undo-spaced": runUndoSpacedSelfTest(app)
         case "link": runLinkInsertSelfTest(app)
         case "quote": runSelectionQuoteSelfTest(app)
+        case "quote-deselect": runQuoteDeselectSelfTest(app)
         case "ai-link": runAIConversationLinkSelfTest(app)
         case "image-source": runImageSourceSelfTest(app)
         case "prefix-edit": runPrefixEditSelfTest(app)
@@ -2241,6 +2245,146 @@ enum DebugCapture {
             NSApp.activate(ignoringOtherApps: true)
             capture("quote")
         }
+    }
+
+    /// `SILVICS_SELFTEST=quote-deselect`：选中 → 引用出现 → 取消选中 → 引用消失（issue #66）。
+    ///
+    /// 每一步都走真链路，不直接写 `app.aiQuote`：
+    /// - 选中：`setSelectedRange` → `textViewDidChangeSelection` → 防抖 → `captureAutoQuote`；
+    /// - 取消选中：合成一次真 `→` 的 `keyDown`，让 AppKit 自己把选区塌陷。真人按方向键、
+    ///   点别处取消选中，走的都是同一个 `textViewDidChangeSelection`；
+    /// - 显式引用：再把选区选回来，走菜单里 `⌘⇧Q` 的按键等值（`performKeyEquivalent`），
+    ///   然后再按一次 `→`，这次引用必须还在。
+    ///
+    /// 三张图：`-before`（有引用）、`-after`（取消选中后无引用）、`-explicit`（显式引用仍在）。
+    @MainActor
+    private static func runQuoteDeselectSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[quote-deselect] \(line)") }
+        @MainActor func describe() -> String {
+            guard let quote = app.aiQuote else { return "nil" }
+            return "《\(quote.noteTitle)》\(quote.text.count) 字 来源=\(quote.source.rawValue)"
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            let settle = UInt64((QuoteSelection.debounce + 0.45) * 1_000_000_000)
+            let env = ProcessInfo.processInfo.environment
+            let needle = env["SILVICS_QUOTE_TEXT"] ?? "同样的总时长"
+            let ns = editor.string as NSString
+            var range = ns.range(of: needle)
+            if range.location == NSNotFound {
+                range = ns.paragraphRange(for: NSRange(location: 0, length: 0))
+                log("找不到「\(needle)」，改选第一段")
+            }
+            window.makeFirstResponder(editor)
+
+            // 一、选中一段：自动引用出现。
+            editor.setSelectedRange(range)
+            try? await Task.sleep(nanoseconds: settle)
+            log("选中 \(NSStringFromRange(range)) 后 aiQuote=\(describe())")
+            NSApp.activate(ignoringOtherApps: true)
+            capture("quote-deselect-before")
+            try? await Task.sleep(nanoseconds: 400_000_000)
+
+            // 二、`→` 让选区塌陷：自动引用跟着消失。
+            log(sendArrowRight(editor, window: window) ? "已发送 →" : "合成 → 失败")
+            try? await Task.sleep(nanoseconds: settle)
+            log("按 → 取消选中后 aiQuote=\(describe())")
+            capture("quote-deselect-after")
+            try? await Task.sleep(nanoseconds: 400_000_000)
+
+            // 三、`⌘⇧Q` 显式引用 → 再按 `→`：引用必须还在。
+            editor.setSelectedRange(range)
+            try? await Task.sleep(nanoseconds: settle)
+            log("重新选中后 aiQuote=\(describe())")
+            if await performQuoteMenuAction() {
+                log("已跑菜单项「引用选中内容提问」")
+            } else {
+                log("找不到菜单项，改调 captureQuoteFromEditor")
+                _ = app.captureQuoteFromEditor()
+            }
+            log("⌘⇧Q 后 aiQuote=\(describe())")
+            _ = sendArrowRight(editor, window: window)
+            try? await Task.sleep(nanoseconds: settle)
+            log("显式引用取消选中后 aiQuote=\(describe())")
+            capture("quote-deselect-explicit")
+        }
+    }
+
+    /// 合成一次真 `→`（keyCode 124）。AppKit 自己把选区塌陷，走的是真人按方向键同一条路。
+    @MainActor
+    private static func sendArrowRight(_ editor: EditorTextView, window: NSWindow) -> Bool {
+        let characters = String(utf16CodeUnits: [unichar(NSRightArrowFunctionKey)], count: 1)
+        return sendKey(to: editor, window: window, characters: characters, keyCode: 124, flags: [])
+    }
+
+    /// 跑一次菜单里「引用选中内容提问」（`⌘⇧Q`）的 action。
+    ///
+    /// 不走按键匹配：合成出来的 `⌘⇧Q` 会在 `NSMenu.performKeyEquivalent` 里被 `⌘Q` 抢走
+    /// （真键盘不会，因为按键等价走的是窗口事件而不是菜单直搜）。这里找到菜单项跑它的 action，
+    /// 按快捷键打到的就是这一段。
+    ///
+    /// 菜单是 SwiftUI 在启动后建的，偶发还没挂上：重试 1 秒再放弃，免得同一条演练时而走菜单、
+    /// 时而走兜底。
+    @MainActor
+    private static func performQuoteMenuAction() async -> Bool {
+        for _ in 0..<10 {
+            if let menu = NSApp.mainMenu,
+               let item = findMenuItem(menu, title: "引用选中内容提问"),
+               let action = item.action {
+                return NSApp.sendAction(action, to: item.target, from: item)
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return false
+    }
+
+    private static func findMenuItem(_ menu: NSMenu, title: String) -> NSMenuItem? {
+        for item in menu.items {
+            if item.title == title { return item }
+            if let submenu = item.submenu, let found = findMenuItem(submenu, title: title) { return found }
+        }
+        return nil
+    }
+
+    @MainActor
+    private static func sendKey(
+        to editor: EditorTextView,
+        window: NSWindow,
+        characters: String,
+        keyCode: UInt16,
+        flags: NSEvent.ModifierFlags
+    ) -> Bool {
+        guard let event = keyEvent(
+            window: window, characters: characters, keyCode: keyCode, flags: flags
+        ) else { return false }
+        editor.keyDown(with: event)
+        return true
+    }
+
+    @MainActor
+    private static func keyEvent(
+        window: NSWindow,
+        characters: String,
+        keyCode: UInt16,
+        flags: NSEvent.ModifierFlags
+    ) -> NSEvent? {
+        NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: flags,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters.lowercased(),
+            isARepeat: false,
+            keyCode: keyCode
+        )
     }
 
     /// `SILVICS_SELFTEST=ai-link`：在 AI 气泡里点一下 `[[ ]]`，看主区域是否换到目标笔记（issue #58 R3）。

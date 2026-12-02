@@ -106,7 +106,7 @@ extension AppState {
             statusMessage = "选中的是空白。"
             return false
         }
-        aiQuote = AIQuote(noteID: note.id, noteTitle: note.title, text: text)
+        aiQuote = AIQuote(noteID: note.id, noteTitle: note.title, text: text, source: .explicit)
         setAIPanel(.ai)
         statusMessage = "已把选中的 \(text.count) 字带到提问里。"
         return true
@@ -119,23 +119,39 @@ extension AppState {
     /// 编辑器里选中一段就自动带上，不用再按 `⌘⇧Q`（issue #58 R4）。
     ///
     /// 三条规则：
-    /// - 只覆盖、不清空：空选区编辑器根本不回报（见 `QuoteSelection.shouldReport`），
-    ///   所以「刚选中就被撤销」不会发生；清空只发生在换笔记（`loadAIConversation`）与显式移除。
+    /// - 只覆盖自动引用：报上来的文字非空就换成这一段（来源记 `.selection`）。
+    /// - 选区没了就清掉：`selection` 为 `nil`（或只有空白）就是「取消选中」——
+    ///   点别处、按方向键让选区塌陷都走这里（`QuoteSelection.Change.cleared`，issue #66）。
+    ///   清的前提是当前这条是自动引用：显式引用（`⌘⇧Q`、从历史会话恢复）留着，
+    ///   在正文里点一下不是「不要这段引用了」，见 `clearAutoQuote`。
     /// - 长度按会话证据上限（`AISettings.evidenceLimit`）截断：会话要随 vault 同步，
     ///   一条引用把整个选区塞进去会把 `ai/*.jsonl` 撞到 200 KB 的闸上。
     ///   截断用的就是发请求时同一个 `truncateEvidence`，不另造数字。
     /// - 同一个选区重复报（拖选回来）不再发一次 `@Published`，右栏不重画。
     @discardableResult
-    func captureAutoQuote(_ selection: String) -> Bool {
-        let trimmed = selection.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let note = current else { return false }
+    func captureAutoQuote(_ selection: String?) -> Bool {
+        let trimmed = (selection ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return clearAutoQuote() }
+        guard let note = current else { return false }
         let quote = AIQuote(
             noteID: note.id,
             noteTitle: note.title,
-            text: AIContextBuilder.truncateEvidence(trimmed)
+            text: AIContextBuilder.truncateEvidence(trimmed),
+            source: .selection
         )
         guard aiQuote != quote else { return false }
         aiQuote = quote
+        return true
+    }
+
+    /// 选区消失：只清自动引用（issue #66）。
+    ///
+    /// 显式引用不动：用户按过 `⌘⇧Q`，或者这条是从历史会话里读回来的，
+    /// 在正文里点一下、按个方向键都不是「不要这段引用了」，只能手动移除。
+    @discardableResult
+    func clearAutoQuote() -> Bool {
+        guard aiQuote?.source == .selection else { return false }
+        aiQuote = nil
         return true
     }
 
