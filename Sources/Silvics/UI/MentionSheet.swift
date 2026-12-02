@@ -18,6 +18,7 @@ struct MentionSheet: View {
     @State private var selectedTargets: Set<String> = []
     @State private var previews: [NoteConversion] = []
     @State private var converted = 0
+    @State private var conversionError: String?
 
     private var groups: [MentionGroup] { app.mentionGroups }
 
@@ -26,7 +27,7 @@ struct MentionSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Tokens.Space.lg) {
             header
 
             Divider()
@@ -37,11 +38,16 @@ struct MentionSheet: View {
             case .done: doneView
             }
 
+            if let conversionError {
+                FormFeedback(text: conversionError, kind: .warning)
+            }
             Divider()
             footer
         }
-        .padding(20)
-        .frame(width: 680, height: 560)
+        .padding(Tokens.Space.xl)
+        .frame(width: 680)
+        .frame(minHeight: 280, idealHeight: 520, maxHeight: 520)
+        .background(Tokens.panel)
         .onAppear {
             app.refreshMentionGroups()
             #if DEBUG
@@ -57,12 +63,13 @@ struct MentionSheet: View {
     // MARK: - 头尾
 
     private var header: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.md) {
             Text("未链接提及")
-                .font(.system(size: 15, weight: .semibold))
+                .font(FormTypography.title)
+                .accessibilityAddTraits(.isHeader)
             Text("\(groups.reduce(0) { $0 + $1.count }) 处 / \(groups.count) 个目标")
-                .font(.system(size: 11).monospacedDigit())
-                .foregroundStyle(.secondary)
+                .font(FormTypography.detail.monospacedDigit())
+                .foregroundStyle(Tokens.ink2)
             Spacer()
             if phase == .select, !groups.isEmpty {
                 Button("全选") { selectedTargets = Set(groups.map(\.targetId)) }
@@ -74,24 +81,28 @@ struct MentionSheet: View {
     }
 
     private var footer: some View {
-        HStack {
+        SheetActions {
             if phase == .select {
                 Button("全部转换…") {
                     selectedTargets = Set(groups.map(\.targetId))
                     makePreview()
                 }
                 .buttonStyle(.link)
+                .disabled(groups.isEmpty)
             }
-            Spacer()
             switch phase {
             case .select:
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("下一步：看 diff") { makePreview() }
+                Button("预览改动") { makePreview() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(selectedOccurrenceIds.isEmpty)
             case .preview:
-                Button("返回") { phase = .select }
+                Button("返回") {
+                    conversionError = nil
+                    phase = .select
+                }
+                .keyboardShortcut(.cancelAction)
                 Button("确认转换") { commit() }
                     .keyboardShortcut(.defaultAction)
             case .done:
@@ -104,6 +115,7 @@ struct MentionSheet: View {
                 }
                 Button("完成") { dismiss() }
                     .keyboardShortcut(.defaultAction)
+                    .onExitCommand { dismiss() }
             }
         }
     }
@@ -116,7 +128,7 @@ struct MentionSheet: View {
                 emptyState("没有未链接提及。正文里写到已有标题时，这里会出现。")
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 8) {
+                    LazyVStack(alignment: .leading, spacing: Tokens.Space.md) {
                         ForEach(groups) { group in
                             groupRow(group)
                         }
@@ -132,59 +144,60 @@ struct MentionSheet: View {
         return Button {
             if isOn { selectedTargets.remove(group.targetId) } else { selectedTargets.insert(group.targetId) }
         } label: {
-            HStack(alignment: .top, spacing: 8) {
+            HStack(alignment: .top, spacing: Tokens.Space.md) {
                 Image(systemName: isOn ? "checkmark.square.fill" : "square")
                     .font(.system(size: 12))
                     .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 4) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: Tokens.Space.sm) {
                         Text(group.targetTitle)
-                            .font(.system(size: 12.5, weight: .medium))
+                            .font(PanelFont.text(.medium))
                             .lineLimit(1)
                         Text("\(group.count) 处 · \(group.noteCount) 篇")
-                            .font(.system(size: 10).monospacedDigit())
-                            .foregroundStyle(.secondary)
+                            .font(FormTypography.detail.monospacedDigit())
+                            .foregroundStyle(Tokens.ink2)
                         if group.occurrences.contains(where: { $0.kind == .partial }) {
                             Text("模糊匹配")
-                                .font(.system(size: 9))
-                                .foregroundStyle(.orange)
+                                .font(FormTypography.detail)
+                                .foregroundStyle(Tokens.ink2)
                         }
                         Spacer()
                     }
                     ForEach(group.occurrences.prefix(2)) { occurrence in
                         Text(occurrence.snippet)
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
+                            .font(PanelFont.label())
+                            .foregroundStyle(Tokens.ink2)
                             .lineLimit(2)
                     }
                 }
             }
-            .padding(9)
+            .padding(Tokens.Space.md)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
-                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
                     .fill(Color.primary.opacity(isOn ? 0.075 : 0.04))
             )
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(isOn ? .isSelected : [])
     }
 
     // MARK: - Diff
 
     private var previewList: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
             Text("转换会插入 \(previews.reduce(0) { $0 + $1.insertedCount }) 个引用，改动 \(previews.count) 篇笔记的正文。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
 
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 12) {
+                LazyVStack(alignment: .leading, spacing: Tokens.Space.lg) {
                     ForEach(previews) { conversion in
                         VStack(alignment: .leading, spacing: 5) {
                             Text(conversion.note.title)
-                                .font(.system(size: 11.5, weight: .semibold))
+                                .font(FormTypography.label)
                             ForEach(Array(LineDiff.changes(old: conversion.previousBody, new: conversion.note.body).enumerated()), id: \.offset) { _, change in
                                 VStack(alignment: .leading, spacing: 2) {
                                     if let old = change.oldLine {
@@ -196,10 +209,10 @@ struct MentionSheet: View {
                                 }
                             }
                         }
-                        .padding(9)
+                        .padding(Tokens.Space.md)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                            RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
                                 .fill(Color.primary.opacity(0.04))
                         )
                     }
@@ -211,7 +224,7 @@ struct MentionSheet: View {
     private enum DiffTone { case added, removed }
 
     private func diffLine(_ text: String, tone: DiffTone) -> some View {
-        HStack(alignment: .top, spacing: 6) {
+        HStack(alignment: .top, spacing: Tokens.Space.sm) {
             Text(tone == .added ? "+" : "−")
                 .font(.system(size: 10, design: .monospaced))
                 .foregroundStyle(tone == .added ? Color.green : Color.red)
@@ -235,12 +248,12 @@ struct MentionSheet: View {
         VStack(spacing: 10) {
             Image(systemName: "checkmark.circle")
                 .font(.system(size: 30, weight: .light))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Tokens.ink2)
             Text("已转换 \(converted) 处提及。")
-                .font(.system(size: 12.5))
+                .font(PanelFont.text())
             Text("需要还原可按「撤销这次转换」，或用菜单「编辑 → 撤销上次批量转换」。")
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
@@ -251,6 +264,7 @@ struct MentionSheet: View {
         let ids = selectedOccurrenceIds
         guard !ids.isEmpty else { return }
         previews = app.previewMentionConversion(ids: ids)
+        conversionError = previews.isEmpty ? "所选提及已发生变化。请重新选择后再预览。" : nil
         phase = previews.isEmpty ? .select : .preview
     }
 
@@ -260,17 +274,19 @@ struct MentionSheet: View {
             converted = inserted
             phase = .done
             app.refreshMentionGroups()
+        } else {
+            conversionError = "转换未完成。请返回并重新预览改动。"
         }
     }
 
     private func emptyState(_ text: String) -> some View {
-        VStack(spacing: 8) {
+        VStack(spacing: Tokens.Space.md) {
             Image(systemName: "link.badge.plus")
                 .font(.system(size: 26, weight: .light))
                 .foregroundStyle(.quaternary)
             Text(text)
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
+                .font(PanelFont.text())
+                .foregroundStyle(Tokens.ink2)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

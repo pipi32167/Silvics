@@ -24,7 +24,8 @@ struct AppearanceSettingsPane: View {
                 LabeledContent("正文字号") {
                     HStack(spacing: 12) {
                         Slider(value: $draft.bodySize, in: AppearanceSettings.bodySizeRange, step: 0.5)
-                            .frame(width: 190)
+                            .frame(maxWidth: 190)
+                            .accessibilityLabel("正文字号")
                         Text(String(format: "%.1f pt", draft.bodySize))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -35,7 +36,8 @@ struct AppearanceSettingsPane: View {
                 LabeledContent("代码字号") {
                     HStack(spacing: 12) {
                         Slider(value: $draft.codeSize, in: AppearanceSettings.codeSizeRange, step: 0.5)
-                            .frame(width: 190)
+                            .frame(maxWidth: 190)
+                            .accessibilityLabel("代码字号")
                         Text(String(format: "%.1f pt", draft.codeSize))
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -46,7 +48,8 @@ struct AppearanceSettingsPane: View {
                 LabeledContent("行距") {
                     HStack(spacing: 12) {
                         Slider(value: $draft.lineSpacing, in: AppearanceSettings.lineSpacingRange, step: 1)
-                            .frame(width: 190)
+                            .frame(maxWidth: 190)
+                            .accessibilityLabel("行距")
                         Text("\(Int(draft.lineSpacing)) pt")
                             .monospacedDigit()
                             .foregroundStyle(.secondary)
@@ -57,7 +60,8 @@ struct AppearanceSettingsPane: View {
                 LabeledContent("面板字号") {
                     HStack(spacing: 12) {
                         Slider(value: $draft.panelSize, in: AppearanceSettings.panelSizeRange, step: 0.5)
-                            .frame(width: 190)
+                            .frame(maxWidth: 190)
+                            .accessibilityLabel("面板字号")
                             .accessibilityIdentifier("panel-size-slider")
                         Text(String(format: "%.1f pt", draft.panelSize))
                             .monospacedDigit()
@@ -70,8 +74,8 @@ struct AppearanceSettingsPane: View {
                     Toggle("限制正文行宽", isOn: $draft.lineWidthEnabled)
                         .accessibilityIdentifier("line-width-toggle")
                     Text(AppearanceSettings.lineWidthHint)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
                 }
 
                 Picker("大纲位置", selection: $draft.outlineSide) {
@@ -85,8 +89,8 @@ struct AppearanceSettingsPane: View {
                 Text("文字")
             } footer: {
                 Text("标题字号按正文比例缩放：正文 15 时一级标题 26。面板字号作用于右栏（详情 / AI）与弹窗预览。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             }
 
             Section {
@@ -108,19 +112,21 @@ struct AppearanceSettingsPane: View {
                         }
                         .buttonStyle(.plain)
                         .help(color.title)
+                        .accessibilityLabel(color.title)
+                        .accessibilityAddTraits(draft.themeColor == color ? .isSelected : [])
                         .accessibilityIdentifier("theme-color-\(color.rawValue)")
                     }
                     Text(draft.themeColor.title)
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
                     Spacer()
                 }
             } header: {
                 Text("主题色")
             } footer: {
                 Text("每个主题色各有一套浅色与深色值，切换后侧栏、纸面、选中态一起变。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             }
 
             Section("字体") {
@@ -147,16 +153,12 @@ struct AppearanceSettingsPane: View {
                     Spacer()
 
                     Text(draft.isDefault ? "当前为默认值" : "改动已保存")
-                        .font(.caption)
-                        .foregroundStyle(.tertiary)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
                 }
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Tokens.paper)
-        .scrollContentBackground(.hidden)
-        .contentMargins(.top, 8, for: .scrollContent)
+        .settingsFormStyle()
         .onAppear {
             if !isLoaded {
                 draft = app.appearance
@@ -186,8 +188,8 @@ struct AppearanceSettingsPane: View {
         VStack(alignment: .leading, spacing: 8) {
             if installed, let names = app.installedFontNames(for: family) {
                 Label("已安装：\(names.displayName)", systemImage: "checkmark.seal")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
                     .accessibilityIdentifier("font-install-state")
                 if names.weights.count > 1 {
                     Text("可用字重：\(names.weights.joined(separator: "、"))")
@@ -197,8 +199,8 @@ struct AppearanceSettingsPane: View {
                 }
             } else {
                 Text("系统里还没有安装\(family.title)。目前以系统衬线字体显示，装好后预览与编辑区立即改用这个字体。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("font-install-state")
             }
@@ -219,12 +221,12 @@ struct AppearanceSettingsPane: View {
                 } else {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("汉仪空山楷是专有字体，应用不能替你下载。个人非商用可在汉仪字库注册后免费获取（授权期 3 年），商用需购买授权。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(FormTypography.detail)
+                            .foregroundStyle(Tokens.ink2)
                             .fixedSize(horizontal: false, vertical: true)
                         Text("「获取并安装…」会打开官方页面并盯下载目录：你把文件下下来，脚本校字体名后装好；已经下好了也可以用 .ttf / .otf / .ttc / .zip 从文件导入。")
-                            .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .font(FormTypography.detail)
+                            .foregroundStyle(Tokens.ink2)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                     .accessibilityIdentifier("font-install-hanyi-note")
@@ -298,14 +300,14 @@ struct AppearanceSettingsPane: View {
                 ProgressView()
                     .controlSize(.small)
                 Text(text)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             }
             .accessibilityIdentifier("font-install-status")
         case .succeeded(let text):
             Label(text, systemImage: "checkmark.circle")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
                 .accessibilityIdentifier("font-install-status")
         case .failed(let text):
             Label(text, systemImage: "exclamationmark.triangle")
@@ -374,26 +376,22 @@ struct AppearanceSettingsPane: View {
                     .font(PanelFont.font(draft.headingSize(level: 3), .semibold, family: draft.fontFamily))
 
                 (Text("集中突击可以短期记住更多，但")
-                    + Text("[[遗忘曲线]]").foregroundStyle(Color.accentColor)
+                    + Text("[[遗忘曲线]]").foregroundStyle(Tokens.accent)
                     + Text("决定了长期留存。写完记得打上 ")
-                    + Text("#记忆").foregroundStyle(.secondary))
+                    + Text("#记忆").foregroundStyle(Tokens.ink2))
                     .font(PanelFont.font(draft.bodySize, family: draft.fontFamily))
                     .lineSpacing(draft.lineSpacing)
 
                 Text("let pattern = \"间隔重复\"")
                     .font(.system(size: draft.codeSize, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Tokens.ink2)
 
                 Text("右栏与弹窗预览按这一档显示：模型名、摘要、标签。")
                     .font(PanelFont.font(draft.panelSize, family: draft.fontFamily))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Tokens.ink2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(14)
-            .background(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .fill(Color.primary.opacity(0.045))
-            )
+            .padding(Tokens.Space.lg)
         } header: {
             Text("预览")
         }

@@ -51,8 +51,10 @@ struct AIChatPanelView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            sessionHeader
-            Divider()
+            if !app.aiVisibleMessages.isEmpty || app.aiBadLineCount > 0 {
+                sessionHeader
+                Divider()
+            }
             messageList
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
             Divider()
@@ -76,37 +78,34 @@ struct AIChatPanelView: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Text(app.current?.title ?? "全局提问")
-                    .font(PanelFont.label(.semibold))
+                    .font(PanelFont.control(.semibold))
+                    .foregroundStyle(Tokens.ink)
                     .lineLimit(1)
                     .truncationMode(.middle)
+                    .help(app.current?.title ?? "全局提问")
                 Spacer(minLength: 0)
                 if !app.aiVisibleMessages.isEmpty {
                     Button {
                         app.clearAIConversation()
                     } label: {
                         Image(systemName: "trash")
-                            .font(PanelFont.label())
+                            .font(PanelFont.control())
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("清空当前会话")
                     .help("清空当前会话的上下文。写一条清空标记，随同步带走。")
                     .accessibilityIdentifier("ai-clear")
                 }
             }
             HStack(spacing: 4) {
-                if app.current == nil {
-                    Text("没有选中笔记，正文上下文为空")
-                        .font(PanelFont.meta())
-                        .foregroundStyle(.tertiary)
-                } else {
-                    Text("\(app.aiVisibleMessages.count) 条消息")
-                        .font(PanelFont.meta())
-                        .foregroundStyle(.tertiary)
-                }
+                Text(app.current == nil ? "没有选中笔记，正文上下文为空" : "\(app.aiVisibleMessages.count) 条消息")
+                    .font(PanelFont.meta())
+                    .foregroundStyle(Tokens.ink2)
                 Spacer(minLength: 0)
                 if app.aiBadLineCount > 0 {
-                    Text("\(app.aiBadLineCount) 行无法解析")
+                    Label("\(app.aiBadLineCount) 行无法解析", systemImage: "exclamationmark.triangle")
                         .font(PanelFont.meta())
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Tokens.ink)
                 }
             }
         }
@@ -153,16 +152,32 @@ struct AIChatPanelView: View {
     }
 
     private var emptyHint: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(app.current == nil ? "全局提问" : "就这一篇提问")
-                .font(PanelFont.label(.medium))
-                .foregroundStyle(.secondary)
-            Text("正文会自动带上。在编辑器里选中一段按 ⌘⇧Q 可以只追问那一段。")
-                .font(PanelFont.label())
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
+        VStack(alignment: .leading, spacing: 5) {
+            if let note = app.current {
+                Label(bodyContextHint(for: note), systemImage: "doc.text")
+                    .font(PanelFont.control(.semibold))
+                    .foregroundStyle(Tokens.ink)
+                Text("选中文字可引用该段，快捷键 ⌘⇧Q。")
+                    .font(PanelFont.control())
+                    .foregroundStyle(Tokens.ink2)
+            } else {
+                Label("全局提问", systemImage: "bubble.left")
+                    .font(PanelFont.control(.semibold))
+                    .foregroundStyle(Tokens.ink)
+                Text("当前没有选中笔记。")
+                    .font(PanelFont.control())
+                    .foregroundStyle(Tokens.ink2)
+            }
         }
-        .padding(.top, 8)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.horizontal, Tokens.Space.xs)
+        .padding(.top, Tokens.Space.xs)
+    }
+
+    private func bodyContextHint(for note: Note) -> String {
+        if app.aiSettings.bodyLimit == 0 { return "正文上下文已关闭" }
+        if note.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "这篇笔记没有正文" }
+        return "提问时会附上正文"
     }
 
     @ViewBuilder
@@ -171,12 +186,12 @@ struct AIChatPanelView: View {
             HStack(spacing: 4) {
                 Text(message.isUser ? "你" : "AI")
                     .font(PanelFont.meta(.semibold))
-                    .foregroundStyle(message.isUser ? Tokens.ink2 : Tokens.accent)
+                    .foregroundStyle(message.isUser ? Tokens.ink2 : Tokens.selectedInk)
                 Spacer(minLength: 0)
                 if let model = message.model, !model.isEmpty {
                     Text(model)
                         .font(PanelFont.meta())
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(message.isUser ? Tokens.ink2 : Tokens.ink)
                         .lineLimit(1)
                 }
             }
@@ -203,7 +218,7 @@ struct AIChatPanelView: View {
             quoteHeader(quote)
             Text(quote.text)
                 .font(PanelFont.label())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Tokens.ink2)
                 .lineLimit(4)
         }
         .padding(6)
@@ -218,11 +233,11 @@ struct AIChatPanelView: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(evidence.title.isEmpty ? evidence.url : evidence.title)
                 .font(PanelFont.meta())
-                .foregroundStyle(.secondary)
+                .foregroundStyle(Tokens.ink)
                 .lineLimit(1)
             Text(evidence.url)
                 .font(PanelFont.meta())
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Tokens.ink)
                 .lineLimit(1)
                 .truncationMode(.middle)
         }
@@ -237,17 +252,18 @@ struct AIChatPanelView: View {
     private func errorBanner(_ text: String) -> some View {
         HStack(alignment: .top, spacing: 6) {
             Image(systemName: "exclamationmark.triangle.fill")
-                .font(PanelFont.meta())
-                .foregroundStyle(.orange)
+                .font(PanelFont.control())
+                .foregroundStyle(Tokens.ink)
+                .accessibilityHidden(true)
             Text(text)
-                .font(PanelFont.label())
-                .foregroundStyle(.secondary)
+                .font(PanelFont.control())
+                .foregroundStyle(Tokens.ink)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 0)
             if app.aiVisibleMessages.last?.isUser == true {
                 Button("重试") { app.retryAILastQuestion() }
                     .buttonStyle(.borderless)
-                    .font(PanelFont.label())
+                    .font(PanelFont.control())
             }
         }
         .padding(8)
@@ -261,12 +277,12 @@ struct AIChatPanelView: View {
         HStack(spacing: 6) {
             ProgressView().controlSize(.mini)
             Text("正在生成…")
-                .font(PanelFont.label())
-                .foregroundStyle(.secondary)
+                .font(PanelFont.control())
+                .foregroundStyle(Tokens.ink2)
             Spacer(minLength: 0)
             Button("停止") { app.cancelAIRequest() }
                 .buttonStyle(.borderless)
-                .font(PanelFont.label())
+                .font(PanelFont.control())
         }
         .padding(.vertical, 4)
     }
@@ -294,14 +310,12 @@ struct AIChatPanelView: View {
                 .scrollContentBackground(.hidden)
                 .frame(height: 64)
                 .padding(5)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Tokens.rail)
-                )
-                .overlay(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .strokeBorder(Tokens.hair, lineWidth: 1)
-                )
+                .background(Tokens.rail, in: RoundedRectangle(cornerRadius: Tokens.Radius.row))
+                .overlay {
+                    RoundedRectangle(cornerRadius: Tokens.Radius.row)
+                        .strokeBorder(isComposerFocused ? Tokens.accent : Tokens.hair, lineWidth: isComposerFocused ? 2 : 1)
+                        .allowsHitTesting(false)
+                }
                 .accessibilityIdentifier("ai-input")
 
             HStack(spacing: 6) {
@@ -309,9 +323,10 @@ struct AIChatPanelView: View {
                     isShowingEvidenceField.toggle()
                 } label: {
                     Image(systemName: "globe")
-                        .font(PanelFont.label())
+                        .font(PanelFont.control())
                 }
                 .buttonStyle(.borderless)
+                .accessibilityLabel("网页材料")
                 .help("抓一个网页作为本轮材料")
                 .accessibilityIdentifier("ai-evidence-toggle")
 
@@ -323,10 +338,10 @@ struct AIChatPanelView: View {
 
                 if app.aiIsSending {
                     Button("停止") { app.cancelAIRequest() }
-                        .font(PanelFont.label())
+                        .font(PanelFont.control())
                 } else {
                     Button("发送") { app.sendAIQuestion() }
-                        .font(PanelFont.label())
+                        .font(PanelFont.control())
                         .help("发送 ⌘↩")
                         .disabled(!app.aiCanSend)
                         .accessibilityIdentifier("ai-send")
@@ -359,19 +374,20 @@ struct AIChatPanelView: View {
             }
         }
         .font(PanelFont.meta())
-        .foregroundStyle(.tertiary)
+        .foregroundStyle(Tokens.ink)
     }
 
     private func activeQuoteCard(_ quote: AIQuote) -> some View {
         HStack(alignment: .top, spacing: 5) {
             Image(systemName: "text.quote")
-                .font(PanelFont.meta())
-                .foregroundStyle(.tertiary)
+                .font(PanelFont.control())
+                .foregroundStyle(Tokens.ink)
+                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 1) {
                 quoteHeader(quote)
                 Text(quote.text)
                     .font(PanelFont.label())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(Tokens.ink)
                     .lineLimit(2)
             }
             Spacer(minLength: 0)
@@ -379,10 +395,11 @@ struct AIChatPanelView: View {
                 app.removeAIQuote()
             } label: {
                 Image(systemName: "xmark")
-                    .font(PanelFont.meta())
-                    .foregroundStyle(.tertiary)
+                    .font(PanelFont.control())
+                    .foregroundStyle(Tokens.ink)
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("去掉引用")
             .help("去掉引用")
         }
         .padding(6)
@@ -397,21 +414,23 @@ struct AIChatPanelView: View {
             ForEach(Array(app.aiEvidences.enumerated()), id: \.offset) { index, evidence in
                 HStack(alignment: .top, spacing: 5) {
                     Image(systemName: "globe")
-                        .font(PanelFont.meta())
-                        .foregroundStyle(.orange)
+                        .font(PanelFont.control())
+                        .foregroundStyle(Tokens.ink)
+                        .accessibilityHidden(true)
                     Text(evidence.title.isEmpty ? evidence.url : evidence.title)
                         .font(PanelFont.label())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Tokens.ink)
                         .lineLimit(1)
                     Spacer(minLength: 0)
                     Button {
                         app.removeAIEvidence(at: index)
                     } label: {
                         Image(systemName: "xmark")
-                            .font(PanelFont.meta())
-                            .foregroundStyle(.tertiary)
+                            .font(PanelFont.control())
+                            .foregroundStyle(Tokens.ink)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("去掉网页材料")
                 }
             }
         }
@@ -425,11 +444,12 @@ struct AIChatPanelView: View {
     private var providerHint: some View {
         HStack(alignment: .top, spacing: 5) {
             Image(systemName: "sparkles")
-                .font(PanelFont.meta())
-                .foregroundStyle(.secondary)
+                .font(PanelFont.control())
+                .foregroundStyle(Tokens.ink2)
+                .accessibilityHidden(true)
             Text("还没有可用的对话模型：\(app.aiUnavailableReason ?? "未配置")")
-                .font(PanelFont.label())
-                .foregroundStyle(.secondary)
+                .font(PanelFont.control())
+                .foregroundStyle(Tokens.ink2)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(6)
@@ -451,7 +471,7 @@ struct AIChatPanelView: View {
             }
         } label: {
             Label("提示词", systemImage: "text.badge.plus")
-                .font(PanelFont.label())
+                .font(PanelFont.control())
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
@@ -466,7 +486,7 @@ struct AIChatPanelView: View {
                 .font(PanelFont.label())
                 .onSubmit { loadEvidence() }
             Button("抓取") { loadEvidence() }
-                .font(PanelFont.label())
+                .font(PanelFont.control())
                 .disabled(evidenceURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                           || app.aiEvidenceLoading)
         }

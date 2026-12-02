@@ -23,8 +23,8 @@ struct AISettingsPane: View {
                         )
                         .accessibilityIdentifier("ai-system-prompt")
                     Text("每次请求都带上。正文与网页内容会附在后面，并标明是不可信数据。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
                 }
             } header: {
                 Text("提示词")
@@ -44,8 +44,8 @@ struct AISettingsPane: View {
                 Text("常用提示词")
             } footer: {
                 Text("内置 4 条可改正文，不能删除。恢复默认只还原内置项，自定义项会清空。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             }
 
             Section {
@@ -66,8 +66,8 @@ struct AISettingsPane: View {
                 Text("上下文")
             } footer: {
                 Text("超限时先丢最早的历史，再截正文。引用与当前正文不会被丢掉。一轮等于一问一答。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             }
 
             Section {
@@ -79,8 +79,8 @@ struct AISettingsPane: View {
                         .foregroundStyle(.secondary)
                 }
                 Text("会话跟着 vault 同步。vault 推到公开仓库时，提问与回答也会一起公开。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             } header: {
                 Text("同步")
             }
@@ -96,14 +96,11 @@ struct AISettingsPane: View {
                 Text("重置")
             } footer: {
                 Text("只重置这一页的设置，不动已存的会话。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             }
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Tokens.paper)
-        .padding(.top, 8)
+        .settingsFormStyle()
     }
 
     @ViewBuilder

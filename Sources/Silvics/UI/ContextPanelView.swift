@@ -33,9 +33,8 @@ struct ContextPanelView: View {
             RoundedRectangle(cornerRadius: Tokens.Radius.panel, style: .continuous)
                 .strokeBorder(Tokens.hair, lineWidth: 1)
         )
-        .shadow(color: .black.opacity(Tokens.isDark ? 0.28 : 0.05), radius: 9, y: 3)
-        .padding(.vertical, 10)
-        .padding(.trailing, 10)
+        .padding(.vertical, Tokens.Space.md)
+        .padding(.trailing, Tokens.Space.md)
 
         .onChange(of: app.current?.id) { _, _ in
             summaryDraft = clipNote?.metaFields[ClipFields.summary] ?? ""
@@ -67,11 +66,11 @@ struct ContextPanelView: View {
                 Button {
                     app.setAIPanel(tab)
                 } label: {
-                    Text(tab == .details ? "详情" : "AI")
-                        .font(PanelFont.label(selected ? .semibold : .regular))
-                        .foregroundStyle(selected ? Tokens.ink : Tokens.ink3)
+                    Label(tab == .details ? "详情" : "AI", systemImage: tab == .details ? "list.bullet" : "sparkles")
+                        .font(PanelFont.control(selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Tokens.selectedInk : Tokens.ink2)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 4)
+                        .padding(.vertical, 5)
                         .background(
                             RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
                                 .fill(selected ? Tokens.selectedFill : Color.clear)
@@ -79,12 +78,13 @@ struct ContextPanelView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
                 .help(tab == .details ? "来源与连接" : "向 AI 提问")
                 .accessibilityIdentifier("context-tab-\(tab.rawValue)")
             }
         }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.horizontal, Tokens.Space.md)
+        .padding(.vertical, Tokens.Space.sm)
     }
 
     private var detailsBody: some View {
@@ -144,7 +144,7 @@ struct ContextPanelView: View {
                 if let raw = meta[ClipFields.url], !raw.isEmpty, let url = URL(string: raw) {
                     Link(destination: url) {
                         Label("打开原文", systemImage: "arrow.up.right.square")
-                            .font(PanelFont.label())
+                            .font(PanelFont.control())
                     }
                 }
                 if let model = meta[ClipFields.aiModel], !model.isEmpty {
@@ -163,7 +163,7 @@ struct ContextPanelView: View {
                         .padding(.horizontal, 5)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(Color.orange.opacity(0.15)))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Tokens.ink)
                 }
                 Spacer()
                 Button {
@@ -178,7 +178,7 @@ struct ContextPanelView: View {
                     if isSummarizing {
                         ProgressView().controlSize(.mini)
                     } else {
-                        Text("重新整理").font(PanelFont.label())
+                        Text("重新整理").font(PanelFont.control())
                     }
                 }
                 .buttonStyle(.borderless)
@@ -226,7 +226,7 @@ struct ContextPanelView: View {
                     .onSubmit { addTag(to: clip) }
                 Button("添加") { addTag(to: clip) }
                     .buttonStyle(.borderless)
-                    .font(PanelFont.label())
+                    .font(PanelFont.control())
                     .disabled(ClipTagPolicy.sanitize(tagInput) == nil)
             }
         }
@@ -280,7 +280,7 @@ struct ContextPanelView: View {
                     isConfirmingDelete = true
                 }
             }
-            .font(PanelFont.label())
+            .font(PanelFont.control())
             .buttonStyle(.borderless)
         }
     }
@@ -311,11 +311,11 @@ struct ContextPanelView: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     Text(label)
                         .font(PanelFont.meta())
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Tokens.ink2)
                         .frame(width: 56, alignment: .leading)
                     Text(value)
                         .font(PanelFont.label())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Tokens.ink)
                         .textSelection(.enabled)
                         .lineLimit(2)
                 }
@@ -419,7 +419,7 @@ struct ContextPanelView: View {
                     .foregroundStyle(.secondary)
                 Text("\(app.mentions.count)")
                     .font(PanelFont.label(.semibold).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Tokens.ink2)
                 Spacer()
                 if !app.mentions.isEmpty {
                     Button("整理") {
@@ -427,7 +427,7 @@ struct ContextPanelView: View {
                         app.isShowingMentionsSheet = true
                     }
                     .buttonStyle(.link)
-                    .font(PanelFont.label())
+                    .font(PanelFont.control())
                 }
             }
 
@@ -444,7 +444,7 @@ struct ContextPanelView: View {
                         .font(PanelFont.label())
                         .foregroundStyle(.secondary)
                 }
-                .font(PanelFont.label())
+                .font(PanelFont.control())
             }
 
             if app.mentions.isEmpty {
@@ -482,6 +482,7 @@ struct ContextPanelView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("回到这篇笔记")
                             .help("回到这篇笔记")
 
                             Button {
@@ -492,6 +493,7 @@ struct ContextPanelView: View {
                                     .foregroundStyle(.secondary)
                             }
                             .buttonStyle(.plain)
+                            .accessibilityLabel("忽略这条提及")
                             .help("忽略这条提及")
                         }
                         .padding(.vertical, 3)
@@ -581,7 +583,7 @@ struct ContextPanelView: View {
                 .foregroundStyle(.secondary)
             Text("\(count)")
                 .font(PanelFont.label(.semibold).monospacedDigit())
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(Tokens.ink2)
             Spacer()
         }
     }
@@ -589,7 +591,7 @@ struct ContextPanelView: View {
     private func hint(_ text: String) -> some View {
         Text(text)
             .font(PanelFont.label())
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(Tokens.ink2)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -612,10 +614,11 @@ private struct FlowTags: View {
                         onRemove(tag)
                     } label: {
                         Image(systemName: "xmark")
-                            .font(PanelFont.meta())
-                            .foregroundStyle(.tertiary)
+                            .font(PanelFont.control())
+                            .foregroundStyle(Tokens.ink2)
                     }
                     .buttonStyle(.plain)
+                    .accessibilityLabel("移除标签 \(tag)")
                     .help("移除标签")
                     Spacer(minLength: 0)
                 }

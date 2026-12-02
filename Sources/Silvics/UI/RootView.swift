@@ -56,8 +56,7 @@ struct RootView: View {
 
     /// 四栏骨架：模块导航 | 列表 | 内容 | 右栏。
     ///
-    /// 系统 `NavigationSplitView` 只支持三列，所以第一列交给它管，
-    /// 后三列放进 `HSplitView`，列表栏收起只是把那一列拿掉。
+    /// 系统分栏承载模块导航，内容侧包含笔记列表及原生可拖动的编辑区和右栏。
     private var split: some View {
         NavigationSplitView(columnVisibility: $columnVisibility) {
             ModuleNavView()
@@ -67,23 +66,8 @@ struct RootView: View {
                     max: app.isNavCollapsed ? 46 : 200
                 )
         } detail: {
-            HStack(spacing: 0) {
-                if app.isListPaneVisible {
-                    ListPaneView()
-                        .frame(width: app.listPaneWidth)
-                    ListPaneResizeHandle()
-                }
-                HSplitView {
-                    ContentPane()
-                        .frame(minWidth: 320, idealWidth: 680, maxWidth: .infinity)
-                    ContextPanelView()
-                        .background(Tokens.paper)
-                        .frame(
-                            minWidth: contextPanelWidth.min,
-                            idealWidth: contextPanelWidth.ideal,
-                            maxWidth: contextPanelWidth.max
-                        )
-                }
+            GeometryReader { geometry in
+                detailPanes(availableWidth: geometry.size.width)
             }
         }
         .toolbar {
@@ -93,28 +77,63 @@ struct RootView: View {
                 } label: {
                     Image(systemName: app.isNavCollapsed ? "sidebar.right" : "sidebar.left")
                 }
+                .accessibilityLabel(app.isNavCollapsed ? "展开模块栏" : "收起模块栏")
                 .help(app.isNavCollapsed ? "展开模块栏 ⌘⌥S" : "收成图标栏 ⌘⌥S")
             }
             ToolbarItem(placement: .navigation) {
                 Button {
                     app.toggleListPane()
                 } label: {
-                    Image(systemName: app.isListPaneVisible ? "sidebar.left" : "sidebar.right")
+                    Image(systemName: "list.bullet.rectangle")
                 }
+                .accessibilityLabel(app.isListPaneVisible ? "隐藏列表栏" : "显示列表栏")
+                .accessibilityIdentifier("toggle-list-pane")
                 .help(app.isListPaneVisible ? "隐藏列表栏 ⌘⌥L" : "显示列表栏 ⌘⌥L")
             }
         }
     }
 
-    /// 右栏宽度。取证时可用 `SILVICS_CONTEXT_WIDTH=200` 压到最窄，验证窄栏布局。
-    private var contextPanelWidth: (min: CGFloat, ideal: CGFloat, max: CGFloat) {
+    private func detailPanes(availableWidth: CGFloat) -> some View {
+        let editorMinimum: CGFloat = 320
+        let contextMinimum: CGFloat = 200
+        let listDivider: CGFloat = app.isListPaneVisible ? 1 : 0
+        let splitDivider: CGFloat = 1
+        let paneBudget = availableWidth - listDivider - splitDivider - editorMinimum
+        // 只限制当前显示宽度，拉宽窗口或收起模块栏后恢复列表栏偏好。
+        let maximumListWidth = max(0, paneBudget - contextMinimum)
+        let listWidth = app.isListPaneVisible ? min(app.listPaneWidth, maximumListWidth) : 0
+        let contextWidth = contextPanelWidth(minimum: contextMinimum, availableWidth: paneBudget - listWidth)
+
+        return HStack(spacing: 0) {
+            if app.isListPaneVisible {
+                ListPaneView()
+                    .frame(width: listWidth)
+                ListPaneResizeHandle(displayedWidth: listWidth, maximumWidth: maximumListWidth)
+            }
+            HSplitView {
+                ContentPane()
+                    .frame(minWidth: editorMinimum, idealWidth: 680, maxWidth: .infinity)
+                    .layoutPriority(app.isNarrowWindow ? 1 : 0)
+                ContextPanelView()
+                    .background(Tokens.paper)
+                    .frame(minWidth: contextWidth.min, idealWidth: contextWidth.ideal, maxWidth: contextWidth.max)
+            }
+        }
+    }
+
+    /// 右栏优先采用适合窗口的初始宽度，有空间时仍可拖宽。
+    private func contextPanelWidth(minimum: CGFloat, availableWidth: CGFloat) -> (min: CGFloat, ideal: CGFloat, max: CGFloat) {
         #if DEBUG
         if let raw = ProcessInfo.processInfo.environment["SILVICS_CONTEXT_WIDTH"],
            let width = Double(raw), width > 0 {
             return (width, width, width)
         }
         #endif
-        return (200, 292, 380)
+        let maximum = min(380, max(minimum, availableWidth))
+        let ideal = min(292, max(minimum, app.windowWidth * 0.26), maximum)
+        // 窄窗的分栏优先满足编辑区，右栏从下限起排。列表隐藏时留出约四分之一窗宽给右栏。
+        let floor = app.isNarrowWindow && !app.isListPaneVisible ? ideal : minimum
+        return (floor, ideal, maximum)
     }
 
     #if DEBUG
@@ -180,10 +199,12 @@ private struct StatusBanner: View {
 
 // MARK: - 列表栏分隔条
 
-/// 拖动改列表栏宽度，松手落盘。宽度有上下限，见 `ListPaneSettings`。
+/// 拖动更新列表栏宽度偏好，范围见 `ListPaneSettings`。
 private struct ListPaneResizeHandle: View {
     @EnvironmentObject private var app: AppState
     @State private var dragStart: CGFloat?
+    let displayedWidth: CGFloat
+    let maximumWidth: CGFloat
 
     var body: some View {
         Rectangle()
@@ -201,14 +222,18 @@ private struct ListPaneResizeHandle: View {
                         }
                     }
                     .gesture(
-                        DragGesture(minimumDistance: 1)
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
                             .onChanged { value in
-                                let start = dragStart ?? app.listPaneWidth
+                                let start = dragStart ?? displayedWidth
                                 if dragStart == nil { dragStart = start }
-                                app.setListPaneWidth(start + value.translation.width)
+                                let width = min(start + value.translation.width, maximumWidth)
+                                guard abs(width - displayedWidth) > 0.5 else { return }
+                                app.setListPaneWidth(width)
                             }
                             .onEnded { _ in dragStart = nil }
                     )
+                    // 窄窗如果连列表首选的最小宽度都放不下，分隔线暂时不能拖动。
+                    .allowsHitTesting(maximumWidth > 200)
             )
     }
 }
@@ -297,7 +322,8 @@ private struct EditorPane: View {
                             .lineLimit(1)
                         Image(systemName: "pencil")
                             .font(.system(size: 9))
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(Tokens.ink2)
+                            .accessibilityHidden(true)
                     }
                     .contentShape(Rectangle())
                 }
@@ -328,7 +354,7 @@ private struct EditorPane: View {
 
                 Text("\(note.body.count) 字")
                     .font(.system(size: 11).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Tokens.ink2)
                     .fixedSize()
 
                 Toggle("大纲", systemImage: "list.bullet.indent", isOn: $isOutlineVisible)

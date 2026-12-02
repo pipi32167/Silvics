@@ -23,25 +23,20 @@ struct ModuleNavView: View {
     private var iconRail: some View {
         VStack(spacing: 8) {
             ForEach(AppModule.allCases) { module in
+                let active = app.nav.active == module
                 Button {
                     app.selectModule(module)
                 } label: {
-                    Text(module.icon)
-                        .font(.system(size: 15))
+                    Image(systemName: moduleSymbol(module))
+                        .font(.system(size: 14, weight: active ? .semibold : .medium))
+                        .foregroundStyle(active ? Tokens.accent : Tokens.ink2)
                         .frame(width: 30, height: 30)
-                        .background(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .fill(app.nav.active == module ? Tokens.selectedFill : Color.clear)
-                        )
-                        .overlay(
-                            RoundedRectangle(cornerRadius: 7, style: .continuous)
-                                .strokeBorder(
-                                    app.nav.active == module ? Tokens.accent.opacity(0.5) : Color.clear,
-                                    lineWidth: 1
-                                )
-                        )
+                        .background(selectionBackground(active))
+                        .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel(module.title)
+                .accessibilityAddTraits(active ? .isSelected : [])
                 .help("\(module.title)（\(module.shortcutLabel)）")
             }
 
@@ -56,6 +51,7 @@ struct ModuleNavView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .accessibilityLabel("展开模块栏")
             .help("展开模块栏 ⌘⌥S")
 
             Spacer(minLength: 0)
@@ -113,9 +109,7 @@ struct ModuleNavView: View {
             app.selectModule(module)
         } label: {
             HStack(spacing: 6) {
-                Text(module.icon)
-                    .font(.system(size: 12))
-                    .frame(width: 16)
+                navIcon(moduleSymbol(module), active: active)
                 Text(module.title)
                     .font(.system(size: 11.5, weight: active ? .medium : .regular))
                     .foregroundStyle(.primary)
@@ -126,26 +120,26 @@ struct ModuleNavView: View {
                 // 条数与快捷键当成一个不压缩的尾巴，中间留 6 px，避免读成「22⌘1」。
                 HStack(spacing: 6) {
                     Text("\(moduleCount(module))")
-                        .foregroundStyle(.tertiary)
                     Text(module.shortcutLabel)
-                        .foregroundStyle(active ? Tokens.accent : Tokens.ink3)
                         .accessibilityIdentifier("module-shortcut-\(module.rawValue)")
                 }
                 .font(.system(size: 10).monospacedDigit())
+                .foregroundStyle(active ? Tokens.ink : Tokens.ink2)
                 .fixedSize()
             }
             .padding(.vertical, 3)
-            .padding(.horizontal, 5)
+            .padding(.horizontal, Tokens.Space.sm)
             .background(selectionBackground(active))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .listRowSeparator(.hidden)
     }
 
-    /// 选中行的底色。模块行与范围行共用，收起态的图标栏也用同一套色阶。
+    /// 模块与范围按钮共用的选中态底色。
     private func selectionBackground(_ active: Bool) -> some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
+        RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
             .fill(active ? Tokens.selectedFill : Color.clear)
     }
 
@@ -155,9 +149,7 @@ struct ModuleNavView: View {
             app.applyScope(row.scope)
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: row.symbol)
-                    .font(.system(size: 10))
-                    .foregroundStyle(active ? Tokens.accent : Tokens.ink2)
+                navIcon(row.symbol, active: active)
                 Text(row.title)
                     .font(.system(size: 11.5, weight: active ? .medium : .regular))
                     .foregroundStyle(.primary)
@@ -165,21 +157,38 @@ struct ModuleNavView: View {
                 Spacer(minLength: 4)
                 Text("\(row.count)")
                     .font(.system(size: 10).monospacedDigit())
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(active ? Tokens.ink : Tokens.ink2)
             }
             .padding(.vertical, 3)
-            .padding(.horizontal, 6)
+            .padding(.horizontal, Tokens.Space.sm)
             .background(selectionBackground(active))
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .listRowSeparator(.hidden)
+    }
+
+    private func navIcon(_ symbol: String, active: Bool) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 11, weight: .medium))
+            .foregroundStyle(active ? Tokens.accent : Tokens.ink2)
+            .frame(width: 16)
+            .accessibilityHidden(true)
+    }
+
+    private func moduleSymbol(_ module: AppModule) -> String {
+        switch module {
+        case .notes: return "note.text"
+        case .journal: return "calendar"
+        case .clips: return "bookmark"
+        }
     }
 
     private func sectionHeader(_ text: String) -> some View {
         Text(text)
             .font(.system(size: Tokens.TypeScale.meta.size, weight: .medium))
-            .foregroundStyle(Tokens.ink3)
+            .foregroundStyle(Tokens.ink2)
     }
 
     // MARK: - 数据

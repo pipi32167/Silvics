@@ -31,30 +31,28 @@ struct ClipReaderView: View {
     // MARK: - 来源行
 
     private var metaBar: some View {
-        HStack(spacing: 8) {
-            if !site.isEmpty {
-                Text(site)
-                    .font(.system(size: Tokens.TypeScale.label.size, weight: .medium))
+        let source = [site, author].filter { !$0.isEmpty }.joined(separator: " · ")
+        return HStack(spacing: Tokens.Space.md) {
+            if !source.isEmpty {
+                Text(source)
                     .foregroundStyle(Tokens.ink2)
-            }
-            if !author.isEmpty {
-                Text(author)
-                    .font(.system(size: Tokens.TypeScale.label.size))
-                    .foregroundStyle(Tokens.ink3)
+                    .lineLimit(1)
+                    .help(source)
             }
             if !published.isEmpty {
                 Text(published)
-                    .font(.system(size: Tokens.TypeScale.label.size))
-                    .foregroundStyle(Tokens.ink3)
+                    .foregroundStyle(Tokens.ink2)
+                    .lineLimit(1)
+                    .help(published)
             }
+            Spacer(minLength: 0)
             if !url.isEmpty, let link = URL(string: url) {
                 Link(destination: link) {
                     Label("原文", systemImage: "arrow.up.right.square")
-                        .font(.system(size: Tokens.TypeScale.label.size))
                         .foregroundStyle(Tokens.accent)
                 }
+                .fixedSize()
             }
-            Spacer()
             Button {
                 if app.isEditingClipBody {
                     app.endClipBodyEdit()
@@ -66,15 +64,15 @@ struct ClipReaderView: View {
                     app.isEditingClipBody ? "完成编辑" : "编辑正文",
                     systemImage: app.isEditingClipBody ? "checkmark" : "pencil"
                 )
-                    .font(.system(size: Tokens.TypeScale.label.size))
-                    .foregroundStyle(Tokens.ink2)
+                .foregroundStyle(Tokens.ink2)
             }
             .buttonStyle(.borderless)
+            .fixedSize()
             .help("剪藏正文默认只读。修正抽取错误时才需要打开编辑。")
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 6)
-        .frame(height: 30)
+        .font(.system(size: Tokens.TypeScale.label.size))
+        .padding(.horizontal, Tokens.Space.lg)
+        .padding(.vertical, Tokens.Space.sm)
         .background(Tokens.paper)
     }
 

@@ -89,8 +89,8 @@ struct AboutSettingsPane: View {
                 Link("GitHub 仓库", destination: URL(string: "https://github.com/pipi32167/Silvics")!)
                 Link("最新版本", destination: URL(string: "https://github.com/pipi32167/Silvics/releases/latest")!)
                 Text("Markdown 纯文本 + [[引用]] + 自动生成连接。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             }
 
             Section {
@@ -109,8 +109,8 @@ struct AboutSettingsPane: View {
                 }
 
                 Text("外观默认只改字号、行距与字体。恢复全部设置会清空服务商与钥匙串里的密钥。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             } header: {
                 Text("重置")
             }
@@ -121,10 +121,6 @@ struct AboutSettingsPane: View {
         } message: {
             Text("会清空外观设置、全部服务商与钥匙串里的密钥。笔记不受影响。")
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Tokens.paper)
-        .scrollContentBackground(.hidden)
-        .contentMargins(.top, 8, for: .scrollContent)
+        .settingsFormStyle()
     }
 }

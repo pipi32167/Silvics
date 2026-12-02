@@ -7,9 +7,6 @@ import SwiftUI
 struct ListPaneView: View {
     @EnvironmentObject private var app: AppState
 
-    /// 底部新建行的悬停态。按钮才有按下反馈，行高亮得自己画。
-    @State private var isNewRowHovering = false
-
     private var query: String {
         app.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
     }
@@ -72,26 +69,21 @@ struct ListPaneView: View {
                         Text("\(headCount)").monospacedDigit()
                     }
                     .font(.system(size: Tokens.TypeScale.label.size, weight: .medium))
-                    .foregroundStyle(Tokens.ink3)
+                    .foregroundStyle(Tokens.ink2)
                 }
             }
             .listStyle(.sidebar)
             .scrollContentBackground(.hidden)
             .tint(Tokens.accent)
-            .environment(\.defaultMinListRowHeight, 30)
+            .environment(\.defaultMinListRowHeight, 34)
 
             if showsNewRow {
-                // 条带与列表同为侧栏材质，分隔靠这条 1 px 细线，不靠色差。
-                // 线画在材质之上：画在材质下面会被窗口底色冲淡到看不见。
+                Divider()
                 newRow
                     .background(Tokens.rail)
-                    .overlay(alignment: .top) {
-                        Rectangle()
-                            .fill(Tokens.hair)
-                            .frame(height: 1)
-                    }
             }
         }
+        .background(Tokens.rail)
     }
 
     // MARK: - 底部新建
@@ -123,7 +115,7 @@ struct ListPaneView: View {
             Button {
                 app.newInActiveModule()
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: Tokens.Space.sm) {
                     Image(systemName: "plus")
                         .font(.system(size: 10, weight: .semibold))
                     Text(newRowTitle)
@@ -131,10 +123,8 @@ struct ListPaneView: View {
                     Spacer(minLength: 0)
                 }
                 .foregroundStyle(Tokens.ink2)
-                // 左缘对齐列表里的图标列，右缘留 12：看起来是列表的续行，不是另一块控件。
-                .padding(.leading, 20)
-                .padding(.trailing, 12)
-                .padding(.vertical, 8)
+                .padding(.horizontal, Tokens.Space.md)
+                .padding(.vertical, Tokens.Space.sm)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
@@ -154,19 +144,22 @@ struct ListPaneView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("补记日记")
                 .help("补记日记（⇧⌘D）")
                 .accessibilityIdentifier("list-backdate")
             }
         }
-        .background(isNewRowHovering ? Color.primary.opacity(0.06) : Color.clear)
-        .onHover { isNewRowHovering = $0 }
+        .padding(.horizontal, Tokens.Space.md)
+        .padding(.vertical, Tokens.Space.xxs)
     }
 
     // MARK: - 列表内容
 
     @ViewBuilder
     private var listRows: some View {
-        if !query.isEmpty {
+        if app.nav.active == .clips {
+            clipRows
+        } else if !query.isEmpty {
             if rows.isEmpty {
                 emptyRow
             } else {
@@ -177,8 +170,6 @@ struct ListPaneView: View {
                     journalHitRow(hit)
                 }
             }
-        } else if app.nav.active == .clips {
-            clipRows
         } else if app.nav.active == .journal {
             journalRowsOrHint
         } else if rows.isEmpty {
@@ -196,7 +187,9 @@ struct ListPaneView: View {
             emptyRow
         } else {
             ForEach(app.visibleClips) { clip in
-                ClipRow(clip: clip, isSelected: app.selection == clip.id)
+                let isSelected = app.selection == clip.id
+                ClipRow(clip: clip, isSelected: isSelected)
+                    .listRowBackground(selectionBackground(isSelected))
                     .tag(clip.id)
                     .contextMenu {
                         Button(clip.status == .archived ? "取消归档" : "归档") {
@@ -230,125 +223,103 @@ struct ListPaneView: View {
     }
 
     private func noteListRow(_ note: NoteSummary) -> some View {
-        NoteRow(summary: note, isSelected: note.id == app.selection)
-            .tag(note.id)
+        let isSelected = note.id == app.selection
+        return BrowsingRow(
+            title: note.title,
+            detail: note.snippet,
+            symbol: note.status.symbolName,
+            isSelected: isSelected,
+            emphasizesSymbol: note.status == .evergreen
+        )
+        .listRowBackground(selectionBackground(isSelected))
+        .help(note.title)
+        .tag(note.id)
+        .contextMenu {
+            Button("删除笔记", role: .destructive) {
+                app.deleteNote(id: note.id)
+            }
+        }
+    }
+
+    private func journalRow(_ entry: JournalEntry) -> some View {
+        journalRow(
+            id: entry.id, title: entry.date,
+            detail: "\(entry.weekday) · 未完成 \(entry.openTodoCount) 条"
+        )
+    }
+
+    private func journalHitRow(_ hit: NoteSummary) -> some View {
+        journalRow(
+            id: hit.id, title: hit.title,
+            detail: hit.snippet.isEmpty ? "命中正文" : hit.snippet
+        )
+    }
+
+    private func journalRow(id: String, title: String, detail: String) -> some View {
+        let isSelected = app.selection == id
+        return BrowsingRow(title: title, detail: detail, symbol: "calendar", isSelected: isSelected)
+            .listRowBackground(selectionBackground(isSelected))
+            .tag(id)
             .contextMenu {
-                Button("删除笔记", role: .destructive) {
-                    app.deleteNote(id: note.id)
+                Button("删除日记", role: .destructive) {
+                    app.deleteNote(id: id)
                 }
             }
     }
 
-    /// 日记范围：日期 + 星期 + 未完成待办条数。
-    private func journalRow(_ entry: JournalEntry) -> some View {
-        HStack(spacing: 6) {
-            Image(systemName: "calendar")
-                .font(.system(size: 9))
-                .foregroundStyle(app.selection == entry.id ? Color.accentColor : Color.secondary)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(entry.date)
-                    .font(.system(size: 12.5))
-                    .lineLimit(1)
-                Text("\(entry.weekday) · 未完成 \(entry.openTodoCount) 条")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(entry.openTodoCount == 0 ? .tertiary : .secondary)
-                    .lineLimit(1)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
-        .tag(entry.id)
-        .contextMenu {
-            Button("删除日记", role: .destructive) {
-                app.deleteNote(id: entry.id)
-            }
-        }
-    }
-
-    /// 搜索命中里的日记：日期 + 正文片段。
-    private func journalHitRow(_ hit: NoteSummary) -> some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                Image(systemName: "calendar")
-                    .font(.system(size: 9))
-                    .foregroundStyle(Color.secondary)
-                Text(hit.title)
-                    .font(.system(size: 12.5))
-                    .lineLimit(1)
-            }
-            Text(hit.snippet.isEmpty ? "日记 · 命中正文" : "日记 · \(hit.snippet)")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-        }
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
-        .tag(hit.id)
-        .contextMenu {
-            Button("删除日记", role: .destructive) {
-                app.deleteNote(id: hit.id)
-            }
-        }
+    private func selectionBackground(_ isSelected: Bool) -> some View {
+        RoundedRectangle(cornerRadius: Tokens.Radius.row)
+            .fill(isSelected ? Tokens.selectedFill : .clear)
+            .padding(.horizontal, Tokens.Space.md)
+            .padding(.vertical, Tokens.Space.xxs)
     }
 
     // MARK: - 搜索框
 
     private var searchField: some View {
-        HStack(spacing: 6) {
+        HStack(spacing: Tokens.Space.sm) {
             Image(systemName: "magnifyingglass")
-                .font(.system(size: 11))
-                .foregroundStyle(.tertiary)
+                .font(.system(size: Tokens.TypeScale.label.size))
+                .foregroundStyle(Tokens.ink2)
+                .accessibilityHidden(true)
             TextField("搜索\(app.nav.active.title)", text: Binding(
                 get: { app.searchQuery },
                 set: { app.searchQuery = $0 }
             ))
             .textFieldStyle(.plain)
-            .font(.system(size: 12))
+            .font(.system(size: Tokens.TypeScale.body.size))
+            .accessibilityIdentifier("list-search")
             if !app.searchQuery.isEmpty {
                 Button {
                     app.searchQuery = ""
                 } label: {
                     Image(systemName: "xmark.circle.fill")
-                        .font(.system(size: 11))
-                        .foregroundStyle(.tertiary)
+                        .font(.system(size: Tokens.TypeScale.label.size))
+                        .foregroundStyle(Tokens.ink2)
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("清除搜索")
             }
         }
-        .padding(.horizontal, 8)
-        .padding(.vertical, 6)
-        .background(
-            RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(Tokens.rail)
-        )
-        .padding(.horizontal, 10)
-        .padding(.top, 8)
-        .padding(.bottom, 4)
+        .padding(.horizontal, Tokens.Space.md)
+        .padding(.vertical, Tokens.Space.sm)
+        .background(Tokens.panel, in: RoundedRectangle(cornerRadius: Tokens.Radius.row))
+        .padding(Tokens.Space.md)
     }
 
     // MARK: - 空态
 
     private func hintRow(_ text: String) -> some View {
-        HStack {
-            Text(text)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .padding(.vertical, 6)
+        Text(text)
+            .font(.system(size: Tokens.TypeScale.body.size))
+            .foregroundStyle(Tokens.ink2)
+            .lineLimit(nil)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.vertical, Tokens.Space.sm)
     }
 
-    private var emptyRow: some View {
-        HStack {
-            Text(emptyText)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            Spacer()
-        }
-        .padding(.vertical, 6)
-    }
+    private var emptyRow: some View { hintRow(emptyText) }
 
     private var emptyText: String {
         if !query.isEmpty { return "没有命中" }
@@ -370,32 +341,51 @@ struct ListPaneView: View {
 
 // MARK: - 行
 
-private struct NoteRow: View {
-    let summary: NoteSummary
+/// 模块列表与快速打开共用标题、辅助行、图标列及选中标记。
+struct BrowsingRow: View {
+    let title: String
+    let detail: String
+    let symbol: String
     let isSelected: Bool
+    var emphasizesSymbol = false
+    var titleLines = 1
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                Image(systemName: summary.status.symbolName)
-                    .font(.system(size: 9))
-                    .foregroundStyle(summary.status == .evergreen ? Color.accentColor : Color.secondary)
-                Text(summary.title)
-                    .font(Tokens.serif(Tokens.TypeScale.listTitle.size))
-                    .foregroundStyle(Tokens.ink)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
+        HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+            Image(systemName: symbol)
+                .font(.system(size: Tokens.TypeScale.label.size))
+                .foregroundStyle(foreground(emphasizesSymbol ? Tokens.accent : Tokens.ink2))
+                .frame(width: 16)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Tokens.Space.xxs) {
+                Text(title)
+                    .font(Tokens.serif(Tokens.TypeScale.listTitle.size, isSelected ? .semibold : .regular))
+                    .foregroundStyle(foreground(Tokens.ink))
+                    .lineLimit(titleLines)
+                    .multilineTextAlignment(.leading)
+                    .layoutPriority(1)
+                if !detail.isEmpty {
+                    Text(detail)
+                        .font(.system(size: Tokens.TypeScale.label.size))
+                        .foregroundStyle(foreground(Tokens.ink2))
+                        .lineLimit(1)
+                }
             }
-            if !summary.snippet.isEmpty {
-                Text(summary.snippet)
-                    .font(.system(size: 11))
-                    .foregroundStyle(Tokens.ink2)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "checkmark")
+                .font(.system(size: Tokens.TypeScale.label.size, weight: .semibold))
+                .foregroundStyle(.primary)
+                .opacity(isSelected ? 1 : 0)
+                .accessibilityHidden(true)
         }
-        .padding(.vertical, 3)
+        .padding(.vertical, Tokens.Space.xs)
+        .frame(minHeight: 34)
         .contentShape(Rectangle())
+    }
+
+    private func foreground(_ color: Color) -> AnyShapeStyle {
+        // 选中项用系统主要文字色，原生列表高亮时会随背景反转。
+        isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(color)
     }
 }
 
@@ -403,45 +393,39 @@ private struct ClipRow: View {
     let clip: ClipSummary
     let isSelected: Bool
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            HStack(spacing: 5) {
-                Circle()
-                    .fill(clip.status == .unread ? Color.accentColor : Color.secondary.opacity(0.35))
-                    .frame(width: 5, height: 5)
-                Text(clip.title)
-                    .font(.system(size: 12.5))
-                    .foregroundStyle(clip.status == .archived ? .secondary : .primary)
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                if clip.aiState != .done {
-                    Image(systemName: "sparkles")
-                        .font(.system(size: 9))
-                        .foregroundStyle(.tertiary)
-                        .help(clip.aiState.label)
-                }
-            }
-            HStack(spacing: 5) {
-                if !clip.site.isEmpty {
-                    Text(clip.site)
-                        .lineLimit(1)
-                }
-                Text(Self.dateText(clip.createdAt))
-                if !clip.tags.isEmpty {
-                    Text(clip.tags.prefix(2).joined(separator: " · "))
-                        .lineLimit(1)
-                }
-            }
-            .font(.system(size: 10.5))
-            .foregroundStyle(.tertiary)
+    private var symbol: String {
+        switch clip.status {
+        case .unread: return "circle.fill"
+        case .read: return "circle"
+        case .archived: return "archivebox"
         }
-        .padding(.vertical, 3)
-        .contentShape(Rectangle())
     }
 
-    private static func dateText(_ ms: Int64) -> String {
+    private var detail: String {
+        let date = Self.dateFormatter.string(from: Date(timeIntervalSince1970: Double(clip.createdAt) / 1000))
+        let queue = clip.aiState == .done ? [] : [clip.aiState.label]
+        return ([date] + queue + [clip.site] + Array(clip.tags.prefix(2)))
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
+    private static let dateFormatter: DateFormatter = {
         let formatter = DateFormatter()
         formatter.dateFormat = "MM-dd"
-        return formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
+        return formatter
+    }()
+
+    var body: some View {
+        BrowsingRow(
+            title: clip.title,
+            detail: detail,
+            symbol: symbol,
+            isSelected: isSelected,
+            emphasizesSymbol: clip.status == .unread
+        )
+        .accessibilityRepresentation {
+            Text("\(clip.title) · \(clip.status.label) · \(detail)")
+        }
+        .help([clip.title, clip.status.label, detail].joined(separator: "\n"))
     }
 }

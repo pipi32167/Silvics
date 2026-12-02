@@ -18,31 +18,31 @@ struct BackdateJournalSheet: View {
     private var confirmTitle: String { (preview?.exists ?? false) ? "打开" : "补记" }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: Tokens.Space.lg) {
             Text("补记日记")
-                .font(.system(size: 15, weight: .semibold))
+                .font(FormTypography.title)
+                .accessibilityAddTraits(.isHeader)
 
-            HStack(spacing: 10) {
-                DatePicker("", selection: $selection, in: ...Date(), displayedComponents: .date)
-                    .labelsHidden()
-                    .fixedSize()
-                    .accessibilityIdentifier("backdate-date")
-                Text(JournalDate.weekday(day))
-                    .font(.system(size: 12))
-                    .foregroundStyle(.secondary)
-                Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                Text("日期").font(FormTypography.label).accessibilityHidden(true)
+                HStack(spacing: Tokens.Space.md) {
+                    DatePicker("日期", selection: $selection, in: ...Date(), displayedComponents: .date)
+                        .labelsHidden()
+                        .fixedSize()
+                        .accessibilityIdentifier("backdate-date")
+                    Text(JournalDate.weekday(day))
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
+                }
+                if let error = app.backdateError {
+                    FormFeedback(text: error, kind: .warning)
+                }
             }
-
-            Divider()
 
             conclusion
+            Divider()
 
-            if let error = app.backdateError {
-                label(error, warning: true)
-            }
-
-            HStack {
-                Spacer()
+            SheetActions {
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button(confirmTitle) { commit() }
@@ -50,8 +50,9 @@ struct BackdateJournalSheet: View {
                     .accessibilityIdentifier("backdate-confirm")
             }
         }
-        .padding(20)
+        .padding(Tokens.Space.xl)
         .frame(width: 420)
+        .background(Tokens.panel)
         .onAppear { start() }
         .onChange(of: selection) { _, _ in refresh() }
     }
@@ -61,18 +62,18 @@ struct BackdateJournalSheet: View {
     @ViewBuilder
     private var conclusion: some View {
         if let preview {
-            VStack(alignment: .leading, spacing: 5) {
+            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
                 Text(conclusionText(preview))
-                    .font(.system(size: 11.5))
+                    .font(PanelFont.text())
                     .foregroundStyle(.primary)
                     .fixedSize(horizontal: false, vertical: true)
                 // 已有日记时只说「打开」：这时提「下一篇存在」「就是今天」都是噪声。
                 if !preview.exists {
                     if let next = preview.nextDay {
-                        label("\(JournalTodo.short(next)) 的日记已存在，不会改动它。", warning: false)
+                        FormFeedback(text: "\(JournalTodo.short(next)) 的日记已存在，不会改动它。")
                     }
                     if preview.isToday {
-                        label("就是今天。等同 ⌘⇧J。", warning: false)
+                        FormFeedback(text: "所选日期是今天，也可以用 ⌘⇧J 打开。")
                     }
                 }
             }
@@ -108,19 +109,6 @@ struct BackdateJournalSheet: View {
             return "上一篇的未完成待办已经在骨架里了。"
         }
         return "没有更早的日记可带入。"
-    }
-
-    private func label(_ text: String, warning: Bool) -> some View {
-        HStack(alignment: .top, spacing: 4) {
-            Image(systemName: warning ? "exclamationmark.triangle.fill" : "info.circle")
-                .font(.system(size: 9))
-                .foregroundStyle(warning ? Color.orange : Color.secondary)
-                .padding(.top, 2)
-            Text(text)
-                .font(.system(size: 10.5))
-                .foregroundStyle(warning ? Color.orange : Color.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
     }
 
     // MARK: - 动作

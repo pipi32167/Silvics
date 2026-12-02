@@ -41,29 +41,31 @@ private struct EditorOutlineView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("大纲")
-                .font(PanelFont.label(.semibold))
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
+                .font(PanelFont.control(.semibold))
+                .foregroundStyle(Tokens.ink)
+                .padding(Tokens.Space.md)
                 .accessibilityAddTraits(.isHeader)
             Divider()
             if headings.isEmpty {
                 Text("暂无 Markdown 标题")
                     .font(PanelFont.label())
-                    .foregroundStyle(.secondary)
-                    .padding(12)
+                    .foregroundStyle(Tokens.ink2)
+                    .padding(Tokens.Space.md)
                 Spacer(minLength: 0)
             } else {
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 2) {
+                    LazyVStack(alignment: .leading, spacing: Tokens.Space.xxs) {
                         ForEach(headings) { heading in
                             Button {
                                 jump(heading)
                             } label: {
                                 Text(heading.title)
                                     .font(PanelFont.label(heading.level == 1 ? .semibold : .regular))
+                                    .foregroundStyle(heading.level == 1 ? Tokens.ink : Tokens.ink2)
                                     .lineLimit(2)
-                                    .padding(.vertical, 5)
-                                    .padding(.leading, CGFloat(heading.level - 1) * 8)
+                                    .multilineTextAlignment(.leading)
+                                    .padding(.vertical, Tokens.Space.xs)
+                                    .padding(.leading, CGFloat(heading.level - 1) * Tokens.Space.sm)
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     .contentShape(Rectangle())
                             }
@@ -72,7 +74,7 @@ private struct EditorOutlineView: View {
                             .accessibilityLabel("\(heading.level) 级标题：\(heading.title)")
                         }
                     }
-                    .padding(10)
+                    .padding(Tokens.Space.md)
                 }
             }
         }

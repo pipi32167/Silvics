@@ -13,9 +13,84 @@ struct RenameSheet: View {
         title.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
-    private var impact: [RenameImpact] { app.renameImpact(newTitle: trimmed) }
+    var body: some View {
+        let impact = canSubmit ? app.renameImpact(newTitle: trimmed) : []
+        let occurrenceCount = impact.reduce(0) { $0 + $1.occurrences }
 
-    private var occurrenceCount: Int { impact.reduce(0) { $0 + $1.occurrences } }
+        return VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            Text("重命名")
+                .font(FormTypography.title)
+                .accessibilityAddTraits(.isHeader)
+
+            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                Text("新标题").font(FormTypography.label).accessibilityHidden(true)
+                TextField("新标题", text: $title)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("新标题")
+                    .font(FormTypography.field)
+                    .focused($fieldFocused)
+                    .onSubmit { commit() }
+                    .onChange(of: title) { _, _ in errorMessage = nil }
+                messageLine
+            }
+
+            if !impact.isEmpty {
+                VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                    Text("正文会跟着改：\(occurrenceCount) 处引用，\(impact.count) 篇笔记")
+                        .font(FormTypography.label)
+
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+                            ForEach(impact) { row in
+                                HStack(spacing: Tokens.Space.sm) {
+                                    Text(row.noteTitle)
+                                        .font(PanelFont.text())
+                                        .lineLimit(1)
+                                        .help(row.noteTitle)
+                                    Spacer()
+                                    Text("\(row.occurrences) 处")
+                                        .font(FormTypography.detail.monospacedDigit())
+                                        .foregroundStyle(Tokens.ink2)
+                                }
+                                .padding(.vertical, Tokens.Space.xs)
+                                .padding(.horizontal, Tokens.Space.md)
+                                .background(
+                                    RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
+                                        .fill(Color.primary.opacity(0.04))
+                                )
+                            }
+                        }
+                    }
+                    .frame(maxHeight: 180)
+                }
+            }
+
+            Text("旧标题会自动成为别名，别处写旧标题仍然能连到这条笔记。")
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
+                .fixedSize(horizontal: false, vertical: true)
+
+            Divider()
+
+            SheetActions {
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("重命名") { commit() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canSubmit)
+            }
+        }
+        .padding(Tokens.Space.xl)
+        .frame(width: 520)
+        .background(Tokens.panel)
+        .onAppear {
+            title = app.current?.title ?? ""
+            #if DEBUG
+            if let preset = ProcessInfo.processInfo.environment["SILVICS_RENAME_TO"] { title = preset }
+            #endif
+            fieldFocused = true
+        }
+    }
 
     /// 概念笔记套断言校验；剪藏按剪藏的规则（4–60 字，允许日期式标题）。
     private var titleProblem: String? {
@@ -34,106 +109,14 @@ struct RenameSheet: View {
             && !app.duplicateTitleExists(trimmed)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("重命名")
-                .font(.system(size: 15, weight: .semibold))
-
-            TextField("新的标题", text: $title)
-                .textFieldStyle(.roundedBorder)
-                .font(.system(size: 13))
-                .focused($fieldFocused)
-                .onSubmit { commit() }
-
-            messageLine
-
-            if !impact.isEmpty {
-                VStack(alignment: .leading, spacing: 5) {
-                    Text("正文会跟着改：\(occurrenceCount) 处引用，\(impact.count) 篇笔记")
-                        .font(.system(size: 10, weight: .semibold))
-                        .textCase(.uppercase)
-                        .foregroundStyle(.secondary)
-
-                    ScrollView {
-                        VStack(alignment: .leading, spacing: 3) {
-                            ForEach(impact) { row in
-                                HStack(spacing: 6) {
-                                    Text(row.noteTitle)
-                                        .font(.system(size: 11.5))
-                                        .lineLimit(1)
-                                    Spacer()
-                                    Text("\(row.occurrences) 处")
-                                        .font(.system(size: 10).monospacedDigit())
-                                        .foregroundStyle(.secondary)
-                                }
-                                .padding(.vertical, 3)
-                                .padding(.horizontal, 7)
-                                .background(
-                                    RoundedRectangle(cornerRadius: 5, style: .continuous)
-                                        .fill(Color.primary.opacity(0.04))
-                                )
-                            }
-                        }
-                    }
-                    .frame(maxHeight: 180)
-                }
-            }
-
-            Text("旧标题会自动成为别名，别处写旧标题仍然能连到这条笔记。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
-                .fixedSize(horizontal: false, vertical: true)
-
-            Spacer(minLength: 0)
-
-            HStack {
-                Spacer()
-                Button("取消") { dismiss() }
-                    .keyboardShortcut(.cancelAction)
-                Button("重命名") { commit() }
-                    .keyboardShortcut(.defaultAction)
-                    .disabled(!canSubmit)
-            }
-        }
-        .padding(20)
-        .frame(width: 520, height: 440)
-        .onAppear {
-            title = app.current?.title ?? ""
-            #if DEBUG
-            if let preset = ProcessInfo.processInfo.environment["SILVICS_RENAME_TO"] { title = preset }
-            #endif
-            fieldFocused = true
-        }
-    }
-
     @ViewBuilder
     private var messageLine: some View {
         if app.duplicateTitleExists(trimmed), trimmed != (app.current?.title ?? "") {
-            label("已有同名笔记，不能改成这个标题。", warning: true)
-        } else if let validation = titleProblem {
-            label(validation, warning: true)
-        } else if let errorMessage {
-            label(errorMessage, warning: true)
-        } else {
-            label(
-                app.current?.type == NoteTypes.clipID
-                    ? "剪藏标题变了，引用它的笔记会一起改写。"
-                    : "标题变了，正文里的旧引用会一起改写。",
-                warning: false
-            )
-        }
-    }
-
-    private func label(_ text: String, warning: Bool) -> some View {
-        HStack(alignment: .top, spacing: 4) {
-            Image(systemName: warning ? "exclamationmark.triangle.fill" : "info.circle")
-                .font(.system(size: 9))
-                .foregroundStyle(warning ? Color.orange : Color.secondary)
-                .padding(.top, 2)
-            Text(text)
-                .font(.system(size: 10.5))
-                .foregroundStyle(warning ? Color.orange : Color.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            FormFeedback(text: "已有同名笔记，不能改成这个标题。", kind: .warning)
+        } else if let problem = titleProblem ?? errorMessage {
+            FormFeedback(text: problem, kind: .warning)
+        } else if trimmed == app.current?.title {
+            FormFeedback(text: "输入不同的标题后即可重命名。")
         }
     }
 

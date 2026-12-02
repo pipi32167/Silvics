@@ -11,6 +11,11 @@ Silvics：单人用的 macOS 原生笔记应用。笔记正文是 Markdown 纯�
 - `docs/笔记类型与元数据.md` —— 类型注册表、frontmatter 分层、未知键保留、sqlite 定位
 - `docs/日记编辑器边界用例.md` —— 日记编辑器的边界用例（页内 77 条 + 端到端 28 条），实现时按编号写 XCTest
 
+## UI 设计
+
+- 新增或修改界面、布局、交互、组件、控件文案、视觉变量或主题前，必须先读 [Silvics UI 设计技能](.agents/skills/silvics-ui-design/SKILL.md)。评审原型或截图时也使用这份技能。
+- 开发前按技能记录主要内容、关键状态和通过条件。实现时参考 [视觉规范](docs/设计-视觉规范.md)。验收按本文件的「界面取证」与「发版与验收」执行。
+
 ## 工作流：一个 issue 一个 worktree
 
 **每个新 issue 开工前先开独立 worktree，不在主工作区动手。**

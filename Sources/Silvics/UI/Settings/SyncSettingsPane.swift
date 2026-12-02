@@ -23,11 +23,7 @@ struct SyncSettingsPane: View {
             authorSection
             actionSection
         }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .background(Tokens.paper)
-        .scrollContentBackground(.hidden)
-        .contentMargins(.top, 8, for: .scrollContent)
+        .settingsFormStyle()
         .onAppear {
             guard !loaded else { return }
             draft = app.syncSettings
@@ -42,6 +38,8 @@ struct SyncSettingsPane: View {
                 await MainActor.run { persist(newValue) }
             }
         }
+        .onChange(of: draft.remoteURL) { _, _ in probe = nil }
+        .onChange(of: draft.sshKeyPath) { _, _ in probe = nil }
         .onDisappear { persist(draft) }
     }
 
@@ -49,7 +47,7 @@ struct SyncSettingsPane: View {
 
     private var statusSection: some View {
         Section {
-            LabeledContent("状态") {
+            LabeledContent("配置") {
                 HStack(spacing: 6) {
                     Circle()
                         .fill(draft.isReadyToSync ? Color.green : Color.secondary.opacity(0.4))
@@ -79,8 +77,8 @@ struct SyncSettingsPane: View {
             Text("状态")
         } footer: {
             Text("这些设置只存在本机。同步是你主动触发的：定时、失焦、或点按钮；不会因为改一个字就推送。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
         }
     }
 
@@ -100,7 +98,8 @@ struct SyncSettingsPane: View {
         Section {
             LabeledContent("位置") {
                 HStack(spacing: 8) {
-                    TextField("~/Documents/Silvics Vault", text: $draft.vaultPath)
+                    TextField("位置", text: $draft.vaultPath, prompt: Text("~/Documents/Silvics Vault"))
+                        .labelsHidden()
                         .lineLimit(1)
                         .frame(maxWidth: .infinity)
                     Button("选择…") { pickVaultDirectory() }
@@ -114,8 +113,8 @@ struct SyncSettingsPane: View {
             Text("vault 目录")
         } footer: {
             Text("笔记以 Markdown 纯文本写进这个目录。备份 = 这份目录本身。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
         }
     }
 
@@ -124,31 +123,30 @@ struct SyncSettingsPane: View {
     private var remoteSection: some View {
         Section {
             VStack(alignment: .leading, spacing: 4) {
-                TextField("git@github.com:you/vault.git", text: $draft.remoteURL)
+                Text("远端地址").font(FormTypography.label).accessibilityHidden(true)
+                TextField("远端地址", text: $draft.remoteURL, prompt: Text(verbatim: "git@github.com:you/vault.git"))
+                    .labelsHidden()
                     .font(.system(size: 12, design: .monospaced))
                     .lineLimit(1)
                     .frame(maxWidth: .infinity)
                 if let problem = draft.remoteURLProblem {
-                    Label(problem, systemImage: "exclamationmark.triangle.fill")
-                        .font(.caption)
-                        .foregroundStyle(.orange)
+                    FormFeedback(text: problem, kind: .warning)
                 }
             }
 
             LabeledContent("分支") {
-                TextField("", text: $draft.branch)
+                TextField("分支", text: $draft.branch)
                     .labelsHidden()
                     .multilineTextAlignment(.trailing)
                     .frame(width: 160)
             }
             if let problem = draft.branchProblem {
-                Label(problem, systemImage: "exclamationmark.triangle.fill")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
+                FormFeedback(text: problem, kind: .warning)
             }
 
             LabeledContent("SSH 私钥") {
-                TextField("~/.ssh/id_ed25519", text: $draft.sshKeyPath)
+                TextField("SSH 私钥", text: $draft.sshKeyPath, prompt: Text("~/.ssh/id_ed25519"))
+                    .labelsHidden()
                     .font(.system(size: 12, design: .monospaced))
                     .multilineTextAlignment(.trailing)
                     .lineLimit(1)
@@ -158,33 +156,25 @@ struct SyncSettingsPane: View {
             HStack(spacing: 8) {
                 Button("测试连接") { runProbe() }
                     .controlSize(.small)
-                    .disabled(isProbing || draft.remoteURL.isEmpty)
-                if isProbing { ProgressView().controlSize(.small) }
-                if let probe {
-                    Label {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(probe.message)
-                            if !probe.detail.isEmpty {
-                                Text(probe.detail)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
-                                    .lineLimit(2)
-                            }
-                        }
-                    } icon: {
-                        Image(systemName: probe.ok ? "checkmark.circle.fill" : "xmark.octagon.fill")
-                    }
-                    .font(.caption)
-                    .foregroundStyle(probe.ok ? Color.green : Color.orange)
-                }
+                    .disabled(isProbing || draft.remoteURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || draft.remoteURLProblem != nil)
+                if isProbing { ProgressView("正在连接…").controlSize(.small) }
                 Spacer()
+            }
+            if let probe {
+                FormFeedback(text: probe.message, kind: probe.ok ? .success : .warning)
+                if !probe.detail.isEmpty {
+                    Text(probe.detail)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
         } header: {
             Text("git 远端")
         } footer: {
             Text("远端要先是空仓库。可以在 GitHub 新建一个 private 仓库，再把地址粘到这里。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
         }
     }
 
@@ -196,8 +186,8 @@ struct SyncSettingsPane: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("同步剪藏")
                     Text("关掉后导出跳过 clips/，导入也不拉剪藏。已有文件保留在 vault 里。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
                 }
             }
             LabeledContent("剪藏") {
@@ -215,8 +205,8 @@ struct SyncSettingsPane: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text("定时同步")
                     Text("按间隔做一次「拉 + 合并 + 推」。冲突时自动暂停，等你处理。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
                 }
             }
             .toggleStyle(.switch)
@@ -236,8 +226,8 @@ struct SyncSettingsPane: View {
             Text("同步时机")
         } footer: {
             Text("除此之外还会：启动 10 秒后拉一次；切到别的 App 后，若距上次超过 5 分钟再同步一次；退出前不做网络操作。失败后按 5 / 15 / 60 分钟退避。")
-                .font(.caption)
-                .foregroundStyle(.secondary)
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
         }
     }
 
@@ -274,11 +264,12 @@ struct SyncSettingsPane: View {
                 Button("校验") { runVerify() }
                     .controlSize(.small)
                     .disabled(busy)
-                if busy { ProgressView().controlSize(.small) }
                 Spacer()
                 Button("打开目录") { openVault() }
                     .controlSize(.small)
             }
+
+            if busy { ProgressView("正在处理…").controlSize(.small) }
 
             if !log.isEmpty {
                 VStack(alignment: .leading, spacing: 3) {
@@ -291,11 +282,10 @@ struct SyncSettingsPane: View {
                     }
                 }
                 .padding(8)
-                .background(
-                    RoundedRectangle(cornerRadius: 7, style: .continuous)
-                        .fill(Color.primary.opacity(0.04))
-                )
+                .background(Color.primary.opacity(0.04), in: RoundedRectangle(cornerRadius: Tokens.Radius.row))
             }
+        } header: {
+            Text("同步与备份操作")
         }
     }
 
@@ -350,6 +340,7 @@ struct SyncSettingsPane: View {
     }
 
     private func runProbe() {
+        guard !isProbing else { return }
         persist(draft)
         isProbing = true
         probe = nil
@@ -361,7 +352,9 @@ struct SyncSettingsPane: View {
             )
             await MainActor.run {
                 isProbing = false
-                probe = outcome
+                if draft.remoteURL == settings.remoteURL, draft.sshKeyPath == settings.sshKeyPath {
+                    probe = outcome
+                }
             }
         }
     }

@@ -29,7 +29,7 @@ enum SettingsTab: String, CaseIterable, Identifiable {
         case .appearance: return "textformat.size"
         case .clips: return "bookmark"
         case .ai: return "sparkles"
-        case .providers: return "sparkles"
+        case .providers: return "server.rack"
         case .sync: return "arrow.triangle.2.circlepath"
         case .about: return "info.circle"
         }
@@ -67,7 +67,6 @@ struct SettingsView: View {
     @State private var navigation = SettingsNavigation.shared
     @State private var history: [SettingsTab] = [.appearance]
     @State private var historyIndex = 0
-    @State private var isHistoryJump = false
 
     private var activeTab: SettingsTab { navigation.selectedTab ?? .appearance }
 
@@ -90,13 +89,19 @@ struct SettingsView: View {
                 }
                 .disabled(historyIndex <= 0)
                 .help("后退")
+                .accessibilityLabel("后退")
 
                 Button { go(1) } label: {
                     Image(systemName: "chevron.right")
                 }
                 .disabled(historyIndex >= history.count - 1)
                 .help("前进")
+                .accessibilityLabel("前进")
             }
+        }
+        .onAppear {
+            history = [activeTab]
+            historyIndex = 0
         }
         .onChange(of: navigation.selectedTab) { _, _ in record() }
     }
@@ -129,15 +134,12 @@ struct SettingsView: View {
     private func go(_ delta: Int) {
         let target = historyIndex + delta
         guard history.indices.contains(target) else { return }
-        isHistoryJump = true
         historyIndex = target
         navigation.selectedTab = history[target]
-        DispatchQueue.main.async { isHistoryJump = false }
     }
 
     private func record() {
-        guard !isHistoryJump, let tab = navigation.selectedTab else { return }
-        guard history.last != tab else { return }
+        guard let tab = navigation.selectedTab, tab != history[historyIndex] else { return }
         if historyIndex < history.count - 1 {
             history = Array(history.prefix(historyIndex + 1))
         }
@@ -154,22 +156,22 @@ private struct SettingsSidebar: View {
     var body: some View {
         // 不用 List(.sidebar)：系统侧栏材质的底色不受我们控制，取 token 自绘才和主窗一致。
         VStack(alignment: .leading, spacing: 0) {
-            VStack(spacing: 2) {
+            VStack(spacing: Tokens.Space.xxs) {
                 ForEach(SettingsTab.allCases) { tab in
                     row(tab)
                 }
             }
-            .padding(.horizontal, 8)
-            .padding(.top, 10)
+            .padding(.horizontal, Tokens.Space.md)
+            .padding(.top, Tokens.Space.md)
 
             Spacer(minLength: 0)
 
             Text(AppVersion.display)
-                .font(.footnote)
+                .font(FormTypography.detail)
                 .fontDesign(.monospaced)
-                .foregroundStyle(Tokens.ink3)
-                .padding(.horizontal, 14)
-                .padding(.bottom, 10)
+                .foregroundStyle(Tokens.ink2)
+                .padding(.horizontal, Tokens.Space.lg)
+                .padding(.bottom, Tokens.Space.md)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(Tokens.rail)
@@ -181,18 +183,24 @@ private struct SettingsSidebar: View {
         return Button {
             selectedTab = tab
         } label: {
-            HStack(spacing: 8) {
+            HStack(spacing: Tokens.Space.sm) {
                 Image(systemName: tab.systemImage)
-                    .font(.system(size: 11))
+                    .font(FormTypography.detail)
                     .frame(width: 16)
-                    .foregroundStyle(selected ? Tokens.accent : Tokens.ink3)
+                    .foregroundStyle(selected ? Tokens.selectedInk : Tokens.ink2)
                 Text(tab.title)
-                    .font(.system(size: Tokens.TypeScale.body.size))
-                    .foregroundStyle(selected ? Tokens.accent : Tokens.ink)
+                    .font(.system(size: Tokens.TypeScale.body.size, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(selected ? Tokens.selectedInk : Tokens.ink)
                 Spacer(minLength: 0)
+                if selected {
+                    Image(systemName: "checkmark")
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.selectedInk)
+                        .accessibilityHidden(true)
+                }
             }
-            .padding(.horizontal, 8)
-            .padding(.vertical, 5)
+            .padding(.horizontal, Tokens.Space.md)
+            .padding(.vertical, Tokens.Space.sm)
             .background(
                 RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
                     .fill(selected ? Tokens.selectedFill : Color.clear)
@@ -200,12 +208,19 @@ private struct SettingsSidebar: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
 // MARK: - macOS 26 可用性
 
 extension View {
+    func settingsFormStyle() -> some View {
+        formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            .contentMargins(.top, Tokens.Space.md, for: .scrollContent)
+    }
+
     /// 滚动边缘的渐进模糊，只有 macOS 26 有。
     @ViewBuilder
     func scrollEdgeEffectSoftIfAvailable() -> some View {

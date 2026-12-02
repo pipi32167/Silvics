@@ -66,9 +66,17 @@ enum Tokens {
     static var ink3: Color { Color(nsColor: theme.palette.ink3(isDark)) }
     static var hair: Color { Color(nsColor: theme.palette.hair(isDark)) }
 
-    /// 选中态底色：主色 13%（深色 16%）。比 `accent.opacity` 稳，深浅两套都读过对比度。
+    /// 选中态底色：浅色用主色 13%，深色用 18%。
     static var selectedFill: Color {
         accent.opacity(isDark ? 0.18 : 0.13)
+    }
+
+    /// 叠加选中底色后，页签和 AI 角色标签仍需保持文字对比度。
+    static var selectedInk: Color {
+        let palette = theme.palette
+        let dark = isDark
+        let ink = palette.ink(dark)
+        return Color(nsColor: palette.accent(dark).blended(withFraction: 0.12, of: ink) ?? ink)
     }
 
     // MARK: - 字体
@@ -151,7 +159,7 @@ extension AppearanceSettings.ThemeColor {
         case .indigo:
             return Tokens.Palette(
                 lightPaper: Tokens.hex(0xF9FAFD), lightRail: Tokens.hex(0xEFF2F9), lightPanel: Tokens.hex(0xFFFFFF),
-                lightAccent: Tokens.hex(0x2C5FD1), lightInk: Tokens.hex(0x1F2430), lightInk2: Tokens.hex(0x68708A),
+                lightAccent: Tokens.hex(0x2C5FD1), lightInk: Tokens.hex(0x1F2430), lightInk2: Tokens.hex(0x626A83),
                 lightInk3: Tokens.hex(0x838790), lightHair: Tokens.hex(0xDDE2EE),
                 darkPaper: Tokens.hex(0x121620), darkRail: Tokens.hex(0x181D29), darkPanel: Tokens.hex(0x1A1F2C),
                 darkAccent: Tokens.hex(0x8AA8F0), darkInk: Tokens.hex(0xE6E9F2), darkInk2: Tokens.hex(0xA3AABE),
@@ -160,7 +168,7 @@ extension AppearanceSettings.ThemeColor {
         case .lilac:
             return Tokens.Palette(
                 lightPaper: Tokens.hex(0xFBF9FD), lightRail: Tokens.hex(0xF3EFFA), lightPanel: Tokens.hex(0xFFFFFF),
-                lightAccent: Tokens.hex(0x6B5ACF), lightInk: Tokens.hex(0x262233), lightInk2: Tokens.hex(0x706A86),
+                lightAccent: Tokens.hex(0x6B5ACF), lightInk: Tokens.hex(0x262233), lightInk2: Tokens.hex(0x6B6581),
                 lightInk3: Tokens.hex(0x888493), lightHair: Tokens.hex(0xE4DEF0),
                 darkPaper: Tokens.hex(0x16131E), darkRail: Tokens.hex(0x1C1826), darkPanel: Tokens.hex(0x1F1A2A),
                 darkAccent: Tokens.hex(0xB3A6F0), darkInk: Tokens.hex(0xE9E5F2), darkInk2: Tokens.hex(0xABA4BE),
@@ -178,7 +186,7 @@ extension AppearanceSettings.ThemeColor {
         case .graphite:
             return Tokens.Palette(
                 lightPaper: Tokens.hex(0xF8F8F7), lightRail: Tokens.hex(0xF0F0EF), lightPanel: Tokens.hex(0xFFFFFF),
-                lightAccent: Tokens.hex(0x3F4A56), lightInk: Tokens.hex(0x1F2226), lightInk2: Tokens.hex(0x6B7076),
+                lightAccent: Tokens.hex(0x3F4A56), lightInk: Tokens.hex(0x1F2226), lightInk2: Tokens.hex(0x656A70),
                 lightInk3: Tokens.hex(0x858788), lightHair: Tokens.hex(0xE2E2E1),
                 darkPaper: Tokens.hex(0x141517), darkRail: Tokens.hex(0x1A1B1D), darkPanel: Tokens.hex(0x1D1E21),
                 darkAccent: Tokens.hex(0x9FB0C0), darkInk: Tokens.hex(0xE7E8EA), darkInk2: Tokens.hex(0xA6A9AE),

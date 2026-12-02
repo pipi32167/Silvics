@@ -7,7 +7,7 @@ struct NewNoteSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     @State private var title: String = ""
-    @State private var validationMessage: String?
+    @State private var creationError: String?
     @FocusState private var titleFocused: Bool
 
     private var trimmed: String {
@@ -18,67 +18,72 @@ struct NewNoteSheet: View {
         app.similarNotes(for: trimmed)
     }
 
-    private var canCreate: Bool {
-        !trimmed.isEmpty && validationMessage == nil && !app.duplicateTitleExists(trimmed)
+    private var duplicate: Bool { !trimmed.isEmpty && app.duplicateTitleExists(trimmed) }
+
+    private var titleProblem: String? {
+        trimmed.isEmpty ? nil : TextNormalizer.validateTitle(trimmed)
     }
 
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            Text("新笔记")
-                .font(.system(size: 15, weight: .semibold))
+    private var canCreate: Bool { !trimmed.isEmpty && titleProblem == nil && !duplicate }
 
-            VStack(alignment: .leading, spacing: 6) {
-                TextField("写成一句断言，例如「稀疏重复优于集中突击」", text: $title)
+    var body: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            Text("新笔记")
+                .font(FormTypography.title)
+                .accessibilityAddTraits(.isHeader)
+
+            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                Text("标题").font(FormTypography.label).accessibilityHidden(true)
+                TextField("标题", text: $title, prompt: Text("稀疏重复优于集中突击"))
                     .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 13))
+                    .accessibilityLabel("标题")
+                    .font(FormTypography.field)
                     .focused($titleFocused)
                     .onSubmit { commit() }
-                    .onChange(of: title) { _, _ in validate() }
+                    .onChange(of: title) { _, _ in creationError = nil }
 
                 messageLine
             }
 
             if !similar.isEmpty {
-                VStack(alignment: .leading, spacing: 6) {
+                VStack(alignment: .leading, spacing: Tokens.Space.sm) {
                     Text("相似笔记（避免重复）")
-                        .font(.system(size: 10, weight: .semibold))
-                        .textCase(.uppercase)
-                        .foregroundStyle(.secondary)
+                        .font(FormTypography.label)
 
                     ForEach(similar, id: \.summary.id) { item in
                         Button {
                             app.select(item.summary.id)
                             dismiss()
                         } label: {
-                            HStack(spacing: 6) {
+                            HStack(spacing: Tokens.Space.sm) {
                                 Image(systemName: item.summary.status.symbolName)
-                                    .font(.system(size: 9))
+                                    .font(FormTypography.detail)
                                     .foregroundStyle(.secondary)
                                 Text(item.summary.title)
-                                    .font(.system(size: 12))
+                                    .font(PanelFont.text())
                                     .lineLimit(1)
                                 Spacer()
                                 Text(String(format: "%.2f", item.score))
-                                    .font(.system(size: 10).monospacedDigit())
-                                    .foregroundStyle(.tertiary)
+                                    .font(FormTypography.detail.monospacedDigit())
+                                    .foregroundStyle(Tokens.ink2)
                             }
-                            .padding(.vertical, 4)
-                            .padding(.horizontal, 8)
+                            .padding(.vertical, Tokens.Space.xs)
+                            .padding(.horizontal, Tokens.Space.md)
                             .frame(maxWidth: .infinity, alignment: .leading)
                             .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
                                     .fill(Color.primary.opacity(0.045))
                             )
                         }
                         .buttonStyle(.plain)
+                        .help(item.summary.title)
                     }
                 }
             }
 
-            Spacer(minLength: 0)
+            Divider()
 
-            HStack {
-                Spacer()
+            SheetActions {
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
                 Button("创建笔记") { commit() }
@@ -86,47 +91,31 @@ struct NewNoteSheet: View {
                     .disabled(!canCreate)
             }
         }
-        .padding(20)
-        .frame(width: 480, height: 300)
+        .padding(Tokens.Space.xl)
+        .frame(width: 480)
+        .background(Tokens.panel)
         .onAppear { titleFocused = true }
     }
 
     @ViewBuilder
     private var messageLine: some View {
-        if app.duplicateTitleExists(trimmed), !trimmed.isEmpty {
-            label("已有同名笔记。打开它，别新建第二条。", tone: .warning)
-        } else if let validationMessage {
-            label(validationMessage, tone: .warning)
+        if duplicate {
+            FormFeedback(text: "已有同名笔记。可以从下方打开它。", kind: .warning)
+        } else if let problem = titleProblem ?? creationError {
+            FormFeedback(text: problem, kind: .warning)
         } else if !trimmed.isEmpty {
-            label("标题会被正文以 [[\(trimmed)]] 的形式引用。", tone: .neutral)
+            FormFeedback(text: "正文可用 [[\(trimmed)]] 引用。")
         } else {
-            label("不要写日期，不要写「读书笔记 3」。写成一句能被别处引用的断言。", tone: .neutral)
+            FormFeedback(text: "写成一句能被别处引用的断言。避免日期和「读书笔记 3」这类标题。")
         }
-    }
-
-    private enum Tone { case neutral, warning }
-
-    private func label(_ text: String, tone: Tone) -> some View {
-        HStack(alignment: .top, spacing: 4) {
-            Image(systemName: tone == .warning ? "exclamationmark.triangle.fill" : "info.circle")
-                .font(.system(size: 9))
-                .foregroundStyle(tone == .warning ? Color.orange : Color.secondary)
-                .padding(.top, 2)
-            Text(text)
-                .font(.system(size: 10.5))
-                .foregroundStyle(tone == .warning ? Color.orange : Color.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-    }
-
-    private func validate() {
-        validationMessage = trimmed.isEmpty ? nil : TextNormalizer.validateTitle(trimmed)
     }
 
     private func commit() {
-        validate()
         guard canCreate else { return }
-        _ = app.createNote(title: trimmed)
-        dismiss()
+        if app.createNote(title: trimmed) == nil {
+            creationError = app.statusMessage
+        } else {
+            dismiss()
+        }
     }
 }

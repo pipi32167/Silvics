@@ -15,6 +15,9 @@ struct NewClipSheet: View {
         case preview
     }
 
+    private enum Field: Hashable { case address, pastedTitle, pastedBody, previewTitle, summary }
+
+    @FocusState private var focusedField: Field?
     @State private var phase: Phase = .input
     @State private var urlText: String = ""
     @State private var isPasteMode = false
@@ -38,9 +41,8 @@ struct NewClipSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
-                .padding(.horizontal, 18)
-                .padding(.top, 16)
-                .padding(.bottom, 12)
+                .padding(.horizontal, Tokens.Space.xl)
+                .padding(.vertical, Tokens.Space.lg)
             Divider()
             // 只有中间这块滚：footer 挂在底边，内容再多、面板再矮也不会把它挤出去。
             // 反过来（整块 VStack 一起排）不行：
@@ -48,32 +50,36 @@ struct NewClipSheet: View {
             ScrollView(.vertical) {
                 VStack(alignment: .leading, spacing: 14) {
                     content
-                    if let errorText {
-                        Label(errorText, systemImage: "exclamationmark.triangle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(.orange)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 }
-                .padding(18)
+                .disabled(isSaving)
+                .padding(Tokens.Space.xl)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
             Divider()
             footer
-                .padding(.horizontal, 18)
-                .padding(.vertical, 12)
+                .padding(.horizontal, Tokens.Space.xl)
+                .padding(.vertical, Tokens.Space.md)
         }
         .frame(width: 620)
+        .background(Tokens.panel)
         // 高度可以缩到 260，但不超过 `panelHeight`：内容多了在 ScrollView 里滚，
         // 窗口变矮则跟着缩，footer 始终在可视区内。
         .frame(minHeight: 260, idealHeight: panelHeight, maxHeight: panelHeight)
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
+            RoundedRectangle(cornerRadius: Tokens.Radius.panel, style: .continuous)
                 .strokeBorder(Color.accentColor.opacity(isDropTargeted ? 0.8 : 0), lineWidth: 2)
         )
         // 拖拽落点覆盖整个面板：提示写的是「拖到这里」，落在任何位置都该生效。
         .onDrop(of: [.fileURL, .url, .plainText], isTargeted: $isDropTargeted) { providers in
             handleDrop(providers)
+        }
+        .interactiveDismissDisabled(phase == .preview)
+        .onExitCommand {
+            if phase == .preview {
+                if !isSaving { returnToInput() }
+            } else {
+                dismiss()
+            }
         }
         .onAppear {
             #if DEBUG
@@ -170,26 +176,16 @@ struct NewClipSheet: View {
     // MARK: - 顶部
 
     private var header: some View {
-        HStack(spacing: 8) {
-            Image(systemName: "bookmark")
-                .font(.system(size: 14))
-                .foregroundStyle(.secondary)
-            Text("新建剪藏")
-                .font(.system(size: 15, weight: .semibold))
-            Spacer()
-            if app.clipProvider() == nil {
-                Label("未配置模型，只能手填摘要", systemImage: "sparkles.slash")
-                    .font(.system(size: 10))
-                    .foregroundStyle(.secondary)
-            }
-        }
+        Text(phase == .preview ? "检查剪藏" : "新建剪藏")
+            .font(FormTypography.title)
+            .accessibilityAddTraits(.isHeader)
     }
 
     // MARK: - 输入
 
     private var inputForm: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Picker("", selection: $isPasteMode) {
+        VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            Picker("导入方式", selection: Binding(get: { isPasteMode }, set: selectPasteMode)) {
                 Text("网址").tag(false)
                 Text("粘贴正文").tag(true)
             }
@@ -197,28 +193,45 @@ struct NewClipSheet: View {
             .labelsHidden()
 
             if isPasteMode {
-                TextField("标题（可空，留空由模型或正文首行决定）", text: $pastedTitle)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
-                // 高度写死：外面是 ScrollView，给弹性高度的 TextEditor 会让面板自己撑高。
-                TextEditor(text: $pastedBody)
-                    .font(.system(size: 12))
-                    .frame(height: 240)
-                    .padding(6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.primary.opacity(0.04))
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .stroke(Color.primary.opacity(0.08), lineWidth: 1)
-                    )
+                VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                    Text("标题（可选）").font(FormTypography.label).accessibilityHidden(true)
+                    TextField("标题（可选）", text: $pastedTitle, prompt: Text("留空时从正文拟定"))
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("标题（可选）")
+                        .font(FormTypography.field)
+                        .focused($focusedField, equals: .pastedTitle)
+                        .task { await focusMountedField(.pastedTitle) }
+                }
+                VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                    Text("正文").font(FormTypography.label).accessibilityHidden(true)
+                    contentEditor("正文", text: $pastedBody, field: .pastedBody, height: 170)
+                    if let fallbackNote { FormFeedback(text: fallbackNote) }
+                    if let errorText { FormFeedback(text: errorText, kind: .warning) }
+                }
             } else {
-                TextField("https://…", text: $urlText)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 13))
-                    .onSubmit { Task { await ingestURL() } }
-                HStack(spacing: 8) {
+                VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                    Text("网页地址").font(FormTypography.label).accessibilityHidden(true)
+                    TextField("网页地址", text: $urlText, prompt: Text("https://…"))
+                        .textFieldStyle(.roundedBorder)
+                        .accessibilityLabel("网页地址")
+                        .font(FormTypography.field)
+                        .focused($focusedField, equals: .address)
+                        .task { await focusMountedField(.address) }
+                        .onSubmit { startImport() }
+                        .onChange(of: urlText) { _, _ in
+                            errorText = nil
+                            duplicateHint = nil
+                        }
+                    if let errorText {
+                        FormFeedback(text: errorText, kind: .warning)
+                    } else if let duplicateHint {
+                        FormFeedback(text: duplicateHint)
+                    } else if !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !canIngest {
+                        FormFeedback(text: "输入有效的网页地址，例如 https://example.com。", kind: .warning)
+                    }
+                }
+
+                HStack(spacing: Tokens.Space.md) {
                     Button("从剪贴板读取") {
                         if let text = NSPasteboard.general.string(forType: .string) {
                             urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -227,31 +240,16 @@ struct NewClipSheet: View {
                     Button("选择文件…") { pickFile() }
                     if let pickedFile {
                         Text(pickedFile.lastPathComponent)
-                            .font(.system(size: 11))
-                            .foregroundStyle(.secondary)
+                            .font(FormTypography.detail)
+                            .foregroundStyle(Tokens.ink2)
                             .lineLimit(1)
+                            .help(pickedFile.lastPathComponent)
                     }
-                    Spacer()
                 }
-                .font(.system(size: 11))
-                .buttonStyle(.borderless)
 
-                Text("也可以把文件或网址拖到这里。支持 md、txt、html、pdf。")
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.tertiary)
-            }
-
-            if let duplicateHint {
-                Label(duplicateHint, systemImage: "doc.on.doc")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.orange)
-            }
-
-            if let fallbackNote {
-                Label(fallbackNote, systemImage: "text.cursor")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                Text("可拖入网址或 Markdown、TXT、HTML、PDF 文件。")
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -260,155 +258,169 @@ struct NewClipSheet: View {
     // MARK: - 进行中
 
     private func workingView(_ step: String) -> some View {
-        VStack(spacing: 14) {
-            ProgressView()
-                .controlSize(.small)
-            Text(step)
-                .font(.system(size: 12))
-                .foregroundStyle(.secondary)
-            Text("抓取 → 抽取 → 整理。整理失败也会先保存正文。")
-                .font(.system(size: 10.5))
-                .foregroundStyle(.tertiary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 60)
+        ProgressView(step)
+            .font(FormTypography.label)
+            .frame(maxWidth: .infinity)
+            .padding(.vertical, 60)
     }
 
     // MARK: - 预览
 
     private var previewForm: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            TextField("标题", text: $previewTitle)
-                .textFieldStyle(.roundedBorder)
-                .font(PanelFont.text(.medium))
-
-            VStack(alignment: .leading, spacing: 5) {
-                Text("摘要")
-                    .font(PanelFont.label(.semibold))
-                    .textCase(.uppercase)
-                    .foregroundStyle(.secondary)
-                TextEditor(text: $previewSummary)
-                    .font(PanelFont.text())
-                    .frame(height: 150)
-                    .padding(6)
-                    .background(
-                        RoundedRectangle(cornerRadius: 8, style: .continuous)
-                            .fill(Color.primary.opacity(0.04))
-                    )
+        VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            if let draft {
+                let source = [optional(draft.site), optional(draft.author), "\(draft.body.count) 字"]
+                    .compactMap { $0 }.joined(separator: " · ")
+                Text(source)
+                    .font(PanelFont.meta())
+                    .foregroundStyle(Tokens.ink2)
+                    .fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(alignment: .leading, spacing: 6) {
-                Text("标签")
-                    .font(PanelFont.label(.semibold))
-                    .textCase(.uppercase)
-                    .foregroundStyle(.secondary)
-                if previewTags.isEmpty {
-                    Text("没有标签")
-                        .font(PanelFont.label())
-                        .foregroundStyle(.tertiary)
-                } else {
-                    HStack(spacing: 6) {
+            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                Text("标题").font(FormTypography.label).accessibilityHidden(true)
+                TextField("标题", text: $previewTitle)
+                    .textFieldStyle(.roundedBorder)
+                    .accessibilityLabel("标题")
+                    .font(FormTypography.field)
+                    .focused($focusedField, equals: .previewTitle)
+                    .task { await focusMountedField(.previewTitle) }
+                    .onChange(of: previewTitle) { _, _ in errorText = nil }
+                if !hasPreviewTitle {
+                    FormFeedback(text: "填写标题后即可保存。", kind: .warning)
+                }
+                if let errorText { FormFeedback(text: errorText, kind: .warning) }
+            }
+
+            if !warnings.isEmpty {
+                VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+                    ForEach(warnings, id: \.self) { warning in
+                        FormFeedback(text: warning)
+                    }
+                }
+            }
+
+            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                Text("摘要").font(FormTypography.label).accessibilityHidden(true)
+                contentEditor("摘要", text: $previewSummary, field: .summary, height: 145)
+            }
+
+            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                Text("标签").font(FormTypography.label).accessibilityHidden(true)
+                if !previewTags.isEmpty {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading) {
                         ForEach(previewTags, id: \.self) { tag in
-                            HStack(spacing: 4) {
+                            HStack(spacing: Tokens.Space.xs) {
                                 Text("#\(tag)")
                                     .font(PanelFont.label())
+                                    .fixedSize(horizontal: false, vertical: true)
                                 Button {
                                     previewTags.removeAll { $0 == tag }
                                 } label: {
                                     Image(systemName: "xmark")
-                                        .font(PanelFont.meta())
+                                        .font(FormTypography.detail)
                                 }
-                                .buttonStyle(.plain)
+                                .buttonStyle(.borderless)
+                                .accessibilityLabel("移除标签 \(tag)")
                             }
-                            .padding(.horizontal, 7)
-                            .padding(.vertical, 3)
-                            .background(Capsule().fill(Color.primary.opacity(0.07)))
+                            .padding(.horizontal, Tokens.Space.sm)
+                            .padding(.vertical, Tokens.Space.xs)
+                            .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: Tokens.Radius.row))
                         }
                     }
                 }
-                HStack(spacing: 6) {
-                    TextField("加标签，回车确认", text: $tagInput)
+                HStack(spacing: Tokens.Space.sm) {
+                    TextField("标签", text: $tagInput, prompt: Text("输入标签，按回车添加"))
                         .textFieldStyle(.roundedBorder)
-                        .font(PanelFont.label())
+                        .accessibilityLabel("标签")
+                        .font(FormTypography.field)
                         .onSubmit { addTag() }
                     Button("添加") { addTag() }
-                        .buttonStyle(.borderless)
-                        .font(PanelFont.label())
                         .disabled(ClipTagPolicy.sanitize(tagInput) == nil)
-                }
-            }
-
-            if let draft {
-                HStack(spacing: 10) {
-                    if let site = optional(draft.site) { Text(site) }
-                    if let author = optional(draft.author) { Text(author) }
-                    Text("\(draft.body.count) 字")
-                    Spacer()
-                }
-                .font(PanelFont.meta())
-                .foregroundStyle(.tertiary)
-            }
-
-            if !warnings.isEmpty {
-                VStack(alignment: .leading, spacing: 3) {
-                    ForEach(warnings, id: \.self) { warning in
-                        Label(warning, systemImage: "info.circle")
-                            .font(.system(size: 10.5))
-                            .foregroundStyle(.secondary)
-                    }
                 }
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func contentEditor(_ label: String, text: Binding<String>, field: Field, height: CGFloat) -> some View {
+        let isFocused = focusedField == field
+        return TextEditor(text: text)
+            .font(PanelFont.text())
+            .frame(height: height)
+            .border(isFocused ? Tokens.accent : Tokens.ink2.opacity(0.82), width: isFocused ? 2 : 1)
+            .accessibilityLabel(label)
+            .focused($focusedField, equals: field)
+    }
+
     // MARK: - 底部
 
     private var footer: some View {
-        HStack(spacing: 10) {
-            Spacer()
+        SheetActions {
             switch phase {
             case .input:
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("抓取并整理") {
-                    Task {
-                        if isPasteMode { await ingestPaste() } else { await ingestURL() }
-                    }
-                }
-                .keyboardShortcut(.defaultAction)
-                .disabled(!canIngest)
+                Button(isPasteMode ? "整理正文" : "抓取并整理") { startImport() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!canIngest)
             case .working:
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             case .preview:
-                // 保存时会先把正文里的远程图片下到 vault，可能要等几秒：给个转圈，别让人以为卡死。
-                if isSaving {
-                    ProgressView()
-                        .controlSize(.small)
-                }
-                Button("返回") { phase = .input }
+                if isSaving { ProgressView("正在保存…").controlSize(.small) }
+                Button("返回") { returnToInput() }
+                    .disabled(isSaving)
                 Button("仅保存正文") { Task { await save(useAI: false) } }
+                    .disabled(!hasPreviewTitle || isSaving)
                 Button("保存") { Task { await save(useAI: true) } }
                     .keyboardShortcut(.defaultAction)
-                    .disabled(previewTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || isSaving)
+                    .disabled(!hasPreviewTitle || isSaving)
             }
         }
+    }
+
+    private var hasPreviewTitle: Bool {
+        !previewTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var canIngest: Bool {
         if isPasteMode {
             return !pastedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         }
-        if pickedFile != nil { return true }
         return ClipURL.normalized(urlText) != nil
+    }
+
+    private func focusMountedField(_ field: Field) async {
+        await Task.yield()
+        guard !Task.isCancelled else { return }
+        focusedField = field
+    }
+
+    private func selectPasteMode(_ isPasteMode: Bool) {
+        self.isPasteMode = isPasteMode
+        errorText = nil
+        fallbackNote = nil
+    }
+
+    private func startImport() {
+        guard phase == .input, canIngest else { return }
+        Task {
+            if isPasteMode { await ingestPaste() } else { await ingestURL() }
+        }
+    }
+
+    private func returnToInput() {
+        errorText = nil
+        phase = .input
     }
 
     // MARK: - 流程
 
     private func ingestURL() async {
         let raw = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !raw.isEmpty else { return }
+        guard phase == .input, ClipURL.normalized(raw) != nil else { return }
+        duplicateHint = nil
         if let existing = app.existingClip(forURL: raw) {
             duplicateHint = "这个地址已经剪藏过：《\(existing.title)》"
         }
@@ -439,6 +451,9 @@ struct NewClipSheet: View {
     }
 
     private func ingestPaste() async {
+        guard phase == .input, canIngest else { return }
+        errorText = nil
+        warnings = []
         do {
             var value = try ClipIngest.draft(fromText: pastedBody, title: pastedTitle)
             if let existing = app.existingClip(forBody: value.body) {
@@ -454,7 +469,7 @@ struct NewClipSheet: View {
     }
 
     private func ingestFile() async {
-        guard let pickedFile else { return }
+        guard phase == .input, let pickedFile else { return }
         do {
             errorText = nil
             fallbackNote = nil
@@ -545,8 +560,9 @@ struct NewClipSheet: View {
 
     /// 保存。`saveClip` 会先把正文里的远程图片落到本地 vault，所以是异步的。
     private func save(useAI: Bool) async {
-        guard var draft else { return }
+        guard phase == .preview, !isSaving, hasPreviewTitle, var draft else { return }
         isSaving = true
+        errorText = nil
         defer { isSaving = false }
         draft.title = previewTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         draft.summary = useAI ? previewSummary : ""
@@ -579,6 +595,7 @@ struct NewClipSheet: View {
     }
 
     private func pickFile() {
+        guard phase == .input else { return }
         let panel = NSOpenPanel()
         panel.allowedContentTypes = [.pdf, .plainText, .html, .init(filenameExtension: "md") ?? .plainText]
         panel.allowsMultipleSelection = false
@@ -591,6 +608,7 @@ struct NewClipSheet: View {
 
     /// 拖进来：文件走文件流程，网址走网址流程，长文本直接进粘贴框。
     private func handleDrop(_ providers: [NSItemProvider]) -> Bool {
+        guard phase == .input else { return false }
         #if DEBUG
         print("[drop] \(providers.count) 个：\(providers.map { $0.registeredTypeIdentifiers.first ?? "?" }.joined(separator: ", "))")
         #endif
@@ -599,6 +617,7 @@ struct NewClipSheet: View {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url, !url.hasDirectoryPath else { return }
                     Task { @MainActor in
+                        guard phase == .input else { return }
                         pickedFile = url
                         isPasteMode = false
                         await ingestFile()
@@ -610,6 +629,7 @@ struct NewClipSheet: View {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
                     Task { @MainActor in
+                        guard phase == .input else { return }
                         urlText = url.absoluteString
                         isPasteMode = false
                         await ingestURL()
@@ -621,6 +641,7 @@ struct NewClipSheet: View {
                 _ = provider.loadObject(ofClass: NSString.self) { value, _ in
                     guard let text = value as? String else { return }
                     Task { @MainActor in
+                        guard phase == .input else { return }
                         if ClipURL.normalized(text) != nil {
                             urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
                             isPasteMode = false
