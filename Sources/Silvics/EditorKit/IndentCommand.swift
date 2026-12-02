@@ -61,7 +61,7 @@ enum IndentCommand {
     ) -> Edit? {
         let ns = text as NSString
         guard selection.location >= 0, NSMaxRange(selection) <= ns.length else { return nil }
-        if isInCodeBlock(selection.location, in: codeBlocks) {
+        if isInCodeBlock(selection, in: ns, codeBlocks: codeBlocks) {
             return softEdit(selection, in: ns, action: action)
         }
 
@@ -95,10 +95,19 @@ enum IndentCommand {
             case .indent: targetLevel = min(currentLevel + 1, maxLevel)
             case .outdent: targetLevel = max(currentLevel - 1, 1)
             }
-            // 级没变就不动这一行：到顶了、或已经在第 1 级。tab 与奇数个空格也不顺手归一 ——
-            // 只改「级」，没升级的按键不该改正文。
-            let changed = targetLevel != currentLevel
-            let newIndentText = changed ? indentText(forLevel: targetLevel) : oldIndentText
+            // Tab 只在真的升级时改正文（到顶了就不动，tab 与奇数个空格也不顺手归一）。
+            // ⇧Tab 的用处就是「去掉一个缩进单位」：第 1 级上多出来的那 1 个空格 / 1 个 tab 也一起去掉。
+            let canonical = indentText(forLevel: targetLevel)
+            let changed: Bool
+            let newIndentText: String
+            switch action {
+            case .indent:
+                changed = targetLevel != currentLevel
+                newIndentText = changed ? canonical : oldIndentText
+            case .outdent:
+                changed = canonical != oldIndentText
+                newIndentText = canonical
+            }
             lines.append(Line(
                 start: start,
                 contentEnd: contentEnd,
@@ -215,12 +224,18 @@ enum IndentCommand {
         }
     }
 
-    /// 插入点落在代码块里（含围栏行）。
+    /// 插入点所在的那一行落在代码块里（含围栏行本身）。
     ///
-    /// 与 `EditorTextView.continueListOnNewline` 同一个判据：区间是闭开的
-    /// （`caret > 起点 && caret <= 终点`），行首那个位置算块外，回车才会续列表。
-    private static func isInCodeBlock(_ index: Int, in codeBlocks: [NSRange]) -> Bool {
-        codeBlocks.contains { index > $0.location && index <= $0.location + $0.length }
+    /// 判据按**行**给，不按插入点：围栏行的行首（块起点）与块内任意位置是同一行，
+    /// 按插入点判会让「点在围栏行最左边按 Tab」变成整行缩进，同一行两种行为。
+    /// 不用 `continueListOnNewline` 那个 `caret > 起点` 口径：那是为了「回车在块起点要能续列表」。
+    private static func isInCodeBlock(_ selection: NSRange, in ns: NSString, codeBlocks: [NSRange]) -> Bool {
+        guard !codeBlocks.isEmpty else { return false }
+        let start = paragraphStart(in: ns, at: selection.location)
+        let end = contentEndOfParagraph(at: start, in: ns)
+        return codeBlocks.contains { block in
+            start < block.location + block.length && end > block.location
+        }
     }
 
     // MARK: - 行
