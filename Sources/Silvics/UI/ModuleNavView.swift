@@ -124,7 +124,9 @@ struct ModuleNavView: View {
                     .truncationMode(.tail)
                     // 标题优先占位：模块栏压到 132 px 时先保住标题，不先退化成省略号。
                     .layoutPriority(1)
-                Spacer(minLength: Tokens.Space.xxs)
+                    // 标题自己占满剩余宽度（不再用 Spacer）：窄行里 Spacer 也会分到间距，
+                    // 把四字标题挤成「孤儿…」。
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 // 条数（与窄态下的快捷键）当成一个不压缩的尾巴，中间留 6 pt，避免读成「22⌘1」。
                 HStack(spacing: Tokens.Space.sm) {
                     Text("\(moduleCount(module))")
@@ -169,7 +171,7 @@ struct ModuleNavView: View {
                     // 标签名本来就长：窄了只允许尾部省略号，不允许压掉条数。
                     .truncationMode(.tail)
                     .layoutPriority(1)
-                Spacer(minLength: Tokens.Space.xs)
+                    .frame(maxWidth: .infinity, alignment: .leading)
                 Text("\(row.count)")
                     .font(.system(size: Tokens.TypeScale.meta.size).monospacedDigit())
                     .foregroundStyle(active ? Tokens.ink : Tokens.ink2)
