@@ -420,6 +420,9 @@ enum JournalTemplates {
     }
 
     /// 勾选记忆按 `ordered` 的新顺序重排；认不出来的名字（模板已删）留在末尾，保持原有相对顺序。
+    ///
+    /// 记忆的语义是「勾选了哪几份」（集合），数组顺序只是缓存：面板落记忆时已经按 order 写过一次
+    /// （`orderedSelection()`），重排后再写一次，读的人（`newJournalNames`）不用再自己排。
     static func reorderedMemory(_ remembered: [String], by ordered: [JournalTemplate]) -> [String] {
         var rank: [String: Int] = [:]
         for (index, template) in ordered.enumerated() where rank[template.name] == nil {

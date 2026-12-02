@@ -843,6 +843,8 @@ final class AppState: ObservableObject {
 
     /// 面板里拖动排序：按 `ordered` 把 `template.order` 重写成 1..n，勾选记忆跟着新顺序走。
     ///
+    /// 记忆的语义是「勾选了哪几份」（集合），数组顺序只是缓存；这里按新 order 重写缓存，
+    /// 勾没勾不变。`newJournalNames` 本来就会按 order 再排一次，所以即使缓存没换成也不丢选择。
     /// 落盘失败直接抛给面板：面板把错误显示出来并重读磁盘，不会只改界面不落盘。
     /// 「按 order 最小的前两个」仍由 `defaultJournalTemplateNames` 按当前 order 算，这里不改它的语义。
     @discardableResult
