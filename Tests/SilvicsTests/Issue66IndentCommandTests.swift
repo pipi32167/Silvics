@@ -109,7 +109,8 @@ final class Issue66IndentCommandTests: XCTestCase {
 
     func testLevelThreeNeedsAParentListItem() {
         // 第 2 级（2 个空格）任何时候都给：2 个空格的段落、标题、引用都还是它们自己。
-        XCTAssertEqual(applied("## 标题\n- 甲", listEdit("## 标题\n- 甲", caret: 5)), "## 标题\n  - 甲")
+        // 插入点在列表行起点 = 6（`## 标题` 占 0–4，第 5 个字符是换行符，那一格算上一行）。
+        XCTAssertEqual(applied("## 标题\n- 甲", listEdit("## 标题\n- 甲", caret: 6)), "## 标题\n  - 甲")
         // 第 3 级（4 个空格）只有在「上一行也是列表行」时才是子项；标题 / 段落 / 空行之后
         // 那一行 4 个空格是缩进代码块，`swift-markdown` 会把整行当代码上色。
         for text in ["## 标题\n  - 甲", "段落\n  - 甲", "\n  - 甲"] {
@@ -163,9 +164,18 @@ final class Issue66IndentCommandTests: XCTestCase {
 
     func testMultiLineSelectionIndentsEveryLineAndKeepsTheSelection() {
         let text = "- 甲\n- 乙\n- 丙"
-        let result = applied(text, edit(text, NSRange(location: 0, length: 6), .indent))
+        guard let edit = edit(text, NSRange(location: 0, length: 6), .indent) else {
+            return XCTFail("应该给出一处替换")
+        }
+        let result = applied(text, edit)
         XCTAssertEqual(result, "  - 甲\n  - 乙\n- 丙", "选中两行就缩进两行，第三行不动")
-        XCTAssertEqual(edit(text, NSRange(location: 0, length: 6), .indent)?.selection, NSRange(location: 2, length: 6))
+        // 选区跟着插入的缩进一起长：两行各 +2，起点也 +2，所以长度 6 → 8。
+        XCTAssertEqual(edit.selection, NSRange(location: 2, length: 8))
+        // 真正要保的是「选中的还是原来那段正文」：只多了两处行首缩进。
+        XCTAssertEqual(
+            (result as NSString).substring(with: edit.selection), "  - 甲\n  - ",
+            "选区端点围着原来那段文字，没有被缩进挤到别处"
+        )
     }
 
     func testSelectionEndingRightAfterNewlineDoesNotTouchTheNextLine() {
