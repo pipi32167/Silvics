@@ -841,6 +841,22 @@ final class AppState: ObservableObject {
         return saved
     }
 
+    /// 面板里拖动排序：按 `ordered` 把 `template.order` 重写成 1..n，勾选记忆跟着新顺序走。
+    ///
+    /// 落盘失败直接抛给面板：面板把错误显示出来并重读磁盘，不会只改界面不落盘。
+    /// 「按 order 最小的前两个」仍由 `defaultJournalTemplateNames` 按当前 order 算，这里不改它的语义。
+    @discardableResult
+    func reorderJournalTemplates(_ ordered: [JournalTemplate]) throws -> [JournalTemplate] {
+        let written = try JournalTemplates.reorder(ordered, in: repo.vaultURL)
+        let remembered = JournalTemplateMemory.names
+        if !remembered.isEmpty {
+            let reordered = JournalTemplates.reorderedMemory(remembered, by: written)
+            if reordered != remembered { JournalTemplateMemory.names = reordered }
+        }
+        statusMessage = "模板顺序已保存：" + written.map(\.name).joined(separator: " → ")
+        return written
+    }
+
     /// 面板里删除一份模板。记忆里留着已删掉的名字没有意义，顺手清掉。
     func deleteJournalTemplate(_ template: JournalTemplate) throws {
         try JournalTemplates.delete(template, in: repo.vaultURL)

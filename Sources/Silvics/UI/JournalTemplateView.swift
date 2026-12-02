@@ -7,6 +7,9 @@ import SwiftUI
 /// - 增删改：写 `templates/<名字>.md`，frontmatter 带 `template.name` / `template.order`。
 /// - 勾选：下一次新建日记用哪些。记忆落 `JournalTemplateMemory`（UserDefaults）。
 ///
+/// 列表可以直接拖动排序（`List` 原生拖动 + `onMove`），拖完把 `template.order` 重写成 1..n。
+/// 键盘与旁白用户走行右键菜单的「上移 / 下移」和同名辅助功能动作，不用手改 order 数字。
+///
 /// 只影响之后新建的日记，已有日记的正文一个字都不改。
 struct JournalTemplateView: View {
     @EnvironmentObject private var app: AppState
@@ -42,6 +45,8 @@ struct JournalTemplateView: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+        // 与同栏的 `TodoOverviewView` 一致：中栏自己画纸色底，否则取证与截图里是透明的。
+        .background(Tokens.paper)
         .onAppear {
             reloadChoices()
             selected = Set(app.journalTemplateNames())
@@ -66,7 +71,7 @@ struct JournalTemplateView: View {
                 .foregroundStyle(.secondary)
             Text("日记模板")
                 .font(.system(size: 15, weight: .medium))
-            Text(draft == nil ? "勾选决定下次新建；点铅笔改内容" : "正文会注入新日记的标题下面")
+            Text(draft == nil ? "勾选决定下次新建；拖动可排序，点铅笔改内容" : "正文会注入新日记的标题下面")
                 .font(.system(size: 10))
                 .foregroundStyle(.tertiary)
             Spacer()
@@ -89,14 +94,23 @@ struct JournalTemplateView: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         } else {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    ForEach(choices) { template in
-                        row(template)
-                    }
+            // 用 `List` 而不是 `ScrollView`：`onMove` 提供系统一致的拖动排序，
+            // 行内复选框与图标按钮照旧抢得到点击（拖动只能从行的空白处、名字或摘要上起手）。
+            List {
+                ForEach(choices) { template in
+                    row(template)
+                        .listRowInsets(EdgeInsets(top: 1, leading: 4, bottom: 1, trailing: 8))
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
                 }
-                .padding(.vertical, 2)
+                .onMove { source, destination in
+                    moveTemplates(from: source, to: destination)
+                }
             }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .accessibilityLabel("日记模板列表，可拖动排序")
+            .accessibilityIdentifier("template-list")
         }
     }
 
@@ -148,9 +162,16 @@ struct JournalTemplateView: View {
         .padding(.vertical, 3)
         .contentShape(Rectangle())
         .contextMenu {
+            Button("上移") { move(template, by: -1) }
+                .disabled(isFirst(template))
+            Button("下移") { move(template, by: 1) }
+                .disabled(isLast(template))
+            Divider()
             Button("编辑…") { beginEdit(template) }
             Button("删除…") { pendingDelete = template }
         }
+        .accessibilityAction(named: "上移") { move(template, by: -1) }
+        .accessibilityAction(named: "下移") { move(template, by: 1) }
     }
 
     // MARK: - 表单
@@ -319,6 +340,52 @@ struct JournalTemplateView: View {
         }
     }
 
+    // MARK: - 排序
+
+    /// `List.onMove` 与右键「上移 / 下移」都走这里：先把新顺序落盘，成功才换界面。
+    private func moveTemplates(from source: IndexSet, to destination: Int) {
+        applyOrder(JournalTemplates.moved(choices, from: source, to: destination))
+    }
+
+    /// 邻位移动。`onMove` 的下标是「摘掉之前」的插入位置：往下移一格要给 `下标 + 2`。
+    private func move(_ template: JournalTemplate, by offset: Int) {
+        guard let index = choices.firstIndex(of: template) else { return }
+        let target = index + offset
+        guard choices.indices.contains(target) else { return }
+        let destination = offset > 0 ? target + 1 : target
+        applyOrder(JournalTemplates.moved(choices, from: IndexSet(integer: index), to: destination))
+    }
+
+    private func applyOrder(_ ordered: [JournalTemplate]) {
+        guard ordered.map(\.path) != choices.map(\.path) else { return }
+        do {
+            choices = try app.reorderJournalTemplates(ordered)
+            errorText = nil
+        } catch {
+            // 只改界面不落盘等于骗人：报错，并把列表退回磁盘上的真实顺序。
+            errorText = "顺序没保存：\(error.localizedDescription)"
+            reloadChoices()
+        }
+        #if DEBUG
+        // 拖动动作截不进图，把落盘结果与新建日记的段序打进日志当证据。
+        print("[Silvics] template order: " + choices.map { "\($0.name)=\(orderLabel($0.order))" }.joined(separator: " | "))
+        let sections = JournalTemplates.skeleton(named: app.journalTemplateNames(), in: app.vaultURL)
+            .split(separator: "\n")
+            .filter { $0.hasPrefix("## ") }
+            .joined(separator: " → ")
+        print("[Silvics] new journal sections: \(sections)")
+        fflush(stdout)
+        #endif
+    }
+
+    private func isFirst(_ template: JournalTemplate) -> Bool {
+        choices.first?.path == template.path
+    }
+
+    private func isLast(_ template: JournalTemplate) -> Bool {
+        choices.last?.path == template.path
+    }
+
     // MARK: - 绑定与文案
 
     private func bind(_ keyPath: WritableKeyPath<Draft, String>) -> Binding<String> {
@@ -377,7 +444,8 @@ struct JournalTemplateView: View {
 
     #if DEBUG
     /// 仅用于取证：`SILVICS_TEMPLATE_DRAFT="name|order|第一行;第二行"` 预填新建表单；
-    /// `SILVICS_TEMPLATE_EDIT=<名字>` 直接打开某份模板的编辑表单。
+    /// `SILVICS_TEMPLATE_EDIT=<名字>` 直接打开某份模板的编辑表单；
+    /// `SILVICS_TEMPLATE_MOVE=<名字>` 把那份拖到最前（走拖动同一条 `applyOrder` 落盘，日志里有结果）。
     private func applyDebugPrefill() {
         let env = ProcessInfo.processInfo.environment
         if let spec = env["SILVICS_TEMPLATE_DRAFT"], !spec.isEmpty {
@@ -388,6 +456,20 @@ struct JournalTemplateView: View {
                 order: parts.count > 1 ? parts[1] : "\(suggestedOrder())",
                 body: parts.count > 2 ? parts[2].replacingOccurrences(of: ";", with: "\n") : ""
             )
+            return
+        }
+        if let spec = env["SILVICS_TEMPLATE_MOVE"], !spec.isEmpty {
+            // 面板挂上来之后 `choices` 才有值，等一拍再动。
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                guard let index = choices.firstIndex(where: { $0.name == spec }) else {
+                    print("[Silvics] SILVICS_TEMPLATE_MOVE=\(spec) 没找到这份模板")
+                    fflush(stdout)
+                    return
+                }
+                print("[Silvics] SILVICS_TEMPLATE_MOVE=\(spec)：第 \(index + 1) 行拖到第 1 行")
+                fflush(stdout)
+                applyOrder(JournalTemplates.moved(choices, from: IndexSet(integer: index), to: 0))
+            }
             return
         }
         if let name = env["SILVICS_TEMPLATE_EDIT"], !name.isEmpty,
