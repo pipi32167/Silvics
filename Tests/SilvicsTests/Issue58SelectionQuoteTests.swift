@@ -7,48 +7,43 @@ import XCTest
 /// 三条规则各有用例：
 /// 1. 防抖：连续拖选只报最后一次；
 /// 2. 截断：长选区按会话证据上限（`AISettings.evidenceLimit`）截，界面能看出被截过；
-/// 3. 不清空：选区被点掉不报，已有引用留着。
+/// 3. 选区没了要报出去：issue #66 起报 `nil`（取消选中就取消自动引用），
+///    那一条的用例在 `Issue66QuoteDeselectTests`。
 final class Issue58SelectionQuoteTests: XCTestCase {
 
     // MARK: - 纯判定
 
     func testSettledSelectionIsReported() {
-        XCTAssertTrue(QuoteSelection.shouldReport(
+        XCTAssertEqual(QuoteSelection.change(
             selection: NSRange(location: 0, length: 4), text: "稀疏重复优于集中突击", composing: false
-        ))
-    }
-
-    func testEmptySelectionIsNotReported() {
-        XCTAssertFalse(QuoteSelection.shouldReport(
-            selection: NSRange(location: 2, length: 0), text: "稀疏重复", composing: false
-        ))
+        ), .quote("稀疏重复"))
     }
 
     func testWhitespaceOnlySelectionIsNotReported() {
         let text = "甲乙  丙"
-        XCTAssertFalse(QuoteSelection.shouldReport(
+        XCTAssertEqual(QuoteSelection.change(
             selection: (text as NSString).range(of: "   "), text: text, composing: false
-        ))
+        ), .ignore)
     }
 
     func testComposingSelectionIsNotReported() {
-        XCTAssertFalse(QuoteSelection.shouldReport(
+        XCTAssertEqual(QuoteSelection.change(
             selection: NSRange(location: 0, length: 2), text: "稀疏重复", composing: true
-        ))
+        ), .ignore)
     }
 
     func testOutOfBoundsSelectionIsNotReported() {
-        XCTAssertFalse(QuoteSelection.shouldReport(
+        XCTAssertEqual(QuoteSelection.change(
             selection: NSRange(location: 1, length: 99), text: "稀疏重复", composing: false
-        ))
+        ), .ignore)
     }
 
-    // MARK: - 编辑区：防抖与不清空
+    // MARK: - 编辑区：防抖
 
     @MainActor
     private func makeEditor(
         _ text: String,
-        onTextSelection: @escaping (String) -> Void
+        onTextSelection: @escaping (String?) -> Void
     ) -> (EditorTextView, NoteEditorView.Coordinator) {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 460, height: 320),
@@ -93,7 +88,7 @@ final class Issue58SelectionQuoteTests: XCTestCase {
     @MainActor
     func testRapidSelectionChangesReportOnlyTheLastOne() {
         let text = "第一段文字\n第二段文字\n第三段文字"
-        var reported: [String] = []
+        var reported: [String?] = []
         let (textView, _) = makeEditor(text) { reported.append($0) }
         let ns = text as NSString
 
@@ -106,24 +101,6 @@ final class Issue58SelectionQuoteTests: XCTestCase {
         wait(for: [waited], timeout: 2)
 
         XCTAssertEqual(reported, ["第三段文字"], "三次改动只报最后一次")
-    }
-
-    @MainActor
-    func testCollapsingSelectionReportsNothing() {
-        let text = "第一段文字\n第二段文字"
-        var reported: [String] = []
-        let (textView, _) = makeEditor(text) { reported.append($0) }
-        let ns = text as NSString
-
-        // 选中 → 点一下取消选择（光标落在原处）。取消那一拍不该报，否则会把已有引用清掉。
-        textView.setSelectedRange(ns.range(of: "第一段"))
-        textView.setSelectedRange(NSRange(location: 0, length: 0))
-
-        let waited = expectation(description: "防抖窗口过去")
-        DispatchQueue.main.asyncAfter(deadline: .now() + QuoteSelection.debounce + 0.25) { waited.fulfill() }
-        wait(for: [waited], timeout: 2)
-
-        XCTAssertEqual(reported, [], "选区清空不回报")
     }
 
     // MARK: - AppState：截断与不清空
@@ -165,17 +142,6 @@ final class Issue58SelectionQuoteTests: XCTestCase {
         // 头尾都保留，中间才是省略标记。
         XCTAssertTrue(quote.text.hasPrefix(String(long.prefix(100))))
         XCTAssertTrue(quote.text.hasSuffix(String(long.suffix(100))))
-    }
-
-    @MainActor
-    func testEmptySelectionDoesNotClearExistingQuote() throws {
-        let (app, _) = try makeApp()
-        XCTAssertTrue(app.captureAutoQuote("先选中的这一段"))
-        let kept = try XCTUnwrap(app.aiQuote)
-
-        XCTAssertFalse(app.captureAutoQuote(""))
-        XCTAssertFalse(app.captureAutoQuote("   "))
-        XCTAssertEqual(app.aiQuote, kept, "选区清空不能把已有引用撤掉")
     }
 
     @MainActor
