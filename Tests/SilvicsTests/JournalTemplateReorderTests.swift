@@ -156,7 +156,7 @@ final class JournalTemplateReorderTests: XCTestCase {
         - [ ] 写
 
         """)
-        try writeRaw("无顺序.md", """
+        let original = try writeRaw("无顺序.md", """
         ---
         template:
           name: 无顺序
@@ -177,15 +177,19 @@ final class JournalTemplateReorderTests: XCTestCase {
         try JournalTemplates.reorder([sorted[1], sorted[0]], in: vault.url)
 
         XCTAssertEqual(ordersByName(), ["无顺序": 1, "工作": 2])
-        XCTAssertEqual(try readRaw("无顺序.md"), """
-        ---
-        template:
-          name: 无顺序
-          order: 1
-        ---
-        - [ ] 甲
 
-        """)
+        // 契约是「缺 order 就补一行、其余字节不动」，不规定补在 name 前还是后：
+        // 抽掉新补的那一行之后，文件必须与原文逐字节一致。
+        let rewritten = try readRaw("无顺序.md")
+        XCTAssertTrue(rewritten.contains("  order: 1"), rewritten)
+        var lines = rewritten.components(separatedBy: "\n")
+        if let inserted = lines.firstIndex(of: "  order: 1") { lines.remove(at: inserted) }
+        XCTAssertEqual(lines.joined(separator: "\n"), original, "除了补的那一行 order，其余字节都要原样")
+
+        // 读回来：order 是 1，名字与正文都没变。
+        let reloaded = try XCTUnwrap(JournalTemplates.load(in: vault.url).first(where: { $0.name == "无顺序" }))
+        XCTAssertEqual(reloaded.order, 1)
+        XCTAssertEqual(JournalTemplates.normalizeBody(reloaded.body), "- [ ] 甲")
     }
 
     // MARK: - 4. 名字带空格
@@ -347,10 +351,12 @@ final class JournalTemplateReorderTests: XCTestCase {
             JournalTemplate(name: "生活", order: 2, path: "templates/生活.md"),
             JournalTemplate(name: "复盘", order: 3, path: "templates/复盘.md"),
         ]
-        // 记忆里是「复盘、工作」；拖完之后「复盘」最前，顺序不变但必须仍是按 order 读。
+        // 契约：记忆的语义是「勾选了哪几份」（集合），数组顺序只是缓存；
+        // 重排后按模板当前顺序重写这份缓存，读的人不用再自己排一次。
+        // 模板顺序 工作1 / 生活2 / 复盘3：记忆 [复盘, 工作] → [工作, 复盘]。
         XCTAssertEqual(
             JournalTemplates.reorderedMemory(["复盘", "工作"], by: templates),
-            ["复盘", "工作"],
+            ["工作", "复盘"],
             "记忆按模板当前 order 排，不按记住时的顺序"
         )
 
