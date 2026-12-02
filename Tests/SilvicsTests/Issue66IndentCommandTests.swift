@@ -171,9 +171,11 @@ final class Issue66IndentCommandTests: XCTestCase {
         XCTAssertEqual(result, "  - 甲\n  - 乙\n- 丙", "选中两行就缩进两行，第三行不动")
         // 选区跟着插入的缩进一起长：两行各 +2，起点也 +2，所以长度 6 → 8。
         XCTAssertEqual(edit.selection, NSRange(location: 2, length: 8))
-        // 真正要保的是「选中的还是原来那段正文」：只多了两处行首缩进。
+        // 真正要保的是「选中的还是原来那段正文」：区间跟着插入的缩进一起往后挪，
+        // 起点 +2 让掉第一行新加的缩进，长度 +2 收进第二行新加的缩进，
+        // 所以选中子串是「原文第一行 + 第二行的两个空格」，不是带前导空格的整段。
         XCTAssertEqual(
-            (result as NSString).substring(with: edit.selection), "  - 甲\n  - ",
+            (result as NSString).substring(with: edit.selection), "- 甲\n  - ",
             "选区端点围着原来那段文字，没有被缩进挤到别处"
         )
     }
