@@ -1,0 +1,290 @@
+import XCTest
+@testable import Silvics
+
+/// issue #66 第 2 条：Tab 该做行级缩进，不是往插入点插一个字面制表符。
+///
+/// 判据全在纯函数上（`IndentCommand` / `CollapsedPrefix.forwardCaret`），
+/// 不建 `NSTextView`：行级缩进的每一处都是「正文里哪几个字符换成什么」。
+///
+/// 规则表（与 `docs/acceptance/keys-…/report.md` 一致）：
+/// - 一级 = 2 个空格；行首缩进一律改写成「2 空格 × (级 - 1)」，tab 与 3 个空格都归一。
+/// - 列表 / 待办 / 有序到第 3 级（4 个空格，`ListLayout.maxLevel`）；
+///   标题、引用、普通段落只到第 2 级（2 个空格）—— 4 个前导空格会让它们不再是它们（S53）。
+/// - 围栏代码块里不做行级缩进，只在插入点补 2 个空格。
+final class Issue66IndentCommandTests: XCTestCase {
+
+    // MARK: - 工具
+
+    /// 代码块区间在真实调用方那里来自 `EditorSpans.codeBlocks`（`swift-markdown` 解析）。
+    /// 这里只按「整篇就是这个围栏块」给：围栏用例的正文本来就只有一块。
+    /// 不调 `MarkdownStyler.analyze` 是刻意的 —— 那一步在本机测试宿主里会撞上
+    /// `-[NSAnimation _runBlocking]` 的死锁，与缩进逻辑无关。
+    private func edit(
+        _ text: String,
+        _ selection: NSRange,
+        _ action: IndentCommand.Action
+    ) -> IndentCommand.Edit? {
+        let length = (text as NSString).length
+        let codeBlocks = text.hasPrefix("```") ? [NSRange(location: 0, length: length)] : []
+        return IndentCommand.edit(
+            in: text,
+            selection: selection,
+            action: action,
+            codeBlocks: codeBlocks,
+            listMarkers: MarkdownStyler.listMarkers(in: text)
+        )
+    }
+
+    private func edit(_ text: String, caret: Int, _ action: IndentCommand.Action) -> IndentCommand.Edit? {
+        edit(text, NSRange(location: caret, length: 0), action)
+    }
+
+    private func applied(_ text: String, _ edit: IndentCommand.Edit?) -> String {
+        guard let edit else { return text }
+        return (text as NSString).replacingCharacters(in: edit.range, with: edit.replacement)
+    }
+
+    // MARK: - 一级 = 2 个空格，行首缩进按级改写
+
+    func testTabIndentsEachBlockKindByOneLevel() {
+        let cases = [
+            "- 甲", "  - 甲",
+            "1. 甲", "  1. 甲",
+            "- [ ] 甲", "  - [ ] 甲",
+            "## 甲", "  ## 甲",
+            "> 甲", "  > 甲",
+            "甲", "  甲",
+        ]
+        for offset in stride(from: 0, to: cases.count, by: 2) {
+            let before = cases[offset]
+            let after = cases[offset + 1]
+            let result = applied(before, edit(before, caret: 0, .indent))
+            XCTAssertEqual(result, after, "「\(before)」Tab 应加一级（2 个空格）")
+        }
+    }
+
+    func testTabWritesCaretAfterTheNewIndent() {
+        // 插入点在行首：Tab 之后要停在缩进之后，接着打字才是正文。
+        let edit = edit("甲", caret: 0, .indent)
+        XCTAssertEqual(edit?.selection, NSRange(location: 2, length: 0))
+    }
+
+    func testTabKeepsCaretRelativeToTextInsideTheLine() {
+        // 插入点在正文中间：行首多了 2 个字符，插入点跟着右移 2 格。
+        let text = "甲乙丙丁"
+        let edit = edit(text, caret: 2, .indent)
+        XCTAssertEqual(applied(text, edit), "  甲乙丙丁")
+        XCTAssertEqual(edit?.selection, NSRange(location: 4, length: 0))
+    }
+
+    func testTabNormalizesTabAndOddSpaceIndentToLevels() {
+        // `\t` 是 1 个字符、4 个宽度（S51）：再往后加 2 个空格只到 3 个单位，看起来没动。
+        // 所以按级改写：tab 那一行是第 2 级，Tab 之后写成第 3 级的 4 个空格。
+        // 上一行必须是列表行，否则 4 个空格是缩进代码块（见下面那条用例）。
+        XCTAssertEqual(applied("- 甲\n\t- 乙", edit("- 甲\n\t- 乙", caret: 4, .indent)), "- 甲\n    - 乙")
+        // 3 个空格也是第 2 级（S54），Tab 之后写成第 3 级。
+        XCTAssertEqual(applied("- 甲\n   - 乙", edit("- 甲\n   - 乙", caret: 4, .indent)), "- 甲\n    - 乙")
+    }
+
+    // MARK: - 上限
+
+    func testTabStopsAtLevelThreeForListLines() {
+        XCTAssertNil(edit("- 甲\n    - 乙", caret: 4, .indent), "第 3 级到顶")
+        // 比第 3 级更深的缩进按第 3 级算：Tab 也不再加。
+        XCTAssertNil(edit("- 甲\n      - 乙", caret: 4, .indent), "再深也按第 3 级算")
+        XCTAssertNil(edit("- 甲\n    - [ ] 乙", caret: 4, .indent), "到顶了就不改正文，Tab 不再插字面 tab")
+    }
+
+    /// 只吃 `IndentCommand` 的纯逻辑，不碰 `MarkdownStyler.analyze`（那条路径在本机测试宿主里
+    /// 会撞上 `-[NSAnimation _runBlocking]` 的死锁，与 issue #66 无关）。
+    private func listEdit(_ text: String, caret: Int) -> IndentCommand.Edit? {
+        IndentCommand.edit(
+            in: text,
+            selection: NSRange(location: caret, length: 0),
+            action: .indent,
+            codeBlocks: [],
+            listMarkers: MarkdownStyler.listMarkers(in: text)
+        )
+    }
+
+    func testLevelThreeNeedsAParentListItem() {
+        // 第 2 级（2 个空格）任何时候都给：2 个空格的段落、标题、引用都还是它们自己。
+        XCTAssertEqual(applied("## 标题\n- 甲", listEdit("## 标题\n- 甲", caret: 5)), "## 标题\n  - 甲")
+        // 第 3 级（4 个空格）只有在「上一行也是列表行」时才是子项；标题 / 段落 / 空行之后
+        // 那一行 4 个空格是缩进代码块，`swift-markdown` 会把整行当代码上色。
+        for text in ["## 标题\n  - 甲", "段落\n  - 甲", "\n  - 甲"] {
+            let caret = (text as NSString).range(of: "- 甲").location
+            XCTAssertNil(listEdit(text, caret: caret), "「\(text.debugDescription)」到第 2 级为止")
+        }
+        // 上一行是列表行时可以嵌到第 3 级。
+        XCTAssertEqual(applied("- 甲\n  - 乙", listEdit("- 甲\n  - 乙", caret: 4)), "- 甲\n    - 乙")
+    }
+
+    func testTabStopsAtLevelTwoForHeadingQuoteAndParagraph() {
+        // 4 个前导空格的标题、引用不再是标题、引用（S53 / CommonMark）。
+        // 4 个空格的普通段落是缩进代码块，`swift-markdown` 会把它当代码块上色。
+        for line in ["  ## 甲", "  > 甲", "  甲"] {
+            XCTAssertNil(edit(line, caret: 0, .indent), "「\(line)」已到上限，Tab 不改正文")
+        }
+    }
+
+    // MARK: - Shift+Tab
+
+    func testShiftTabOutdentsOneLevel() {
+        let cases = [
+            "  - 甲", "- 甲",
+            "    - 甲", "  - 甲",
+            "  ## 甲", "## 甲",
+            "  甲", "甲",
+        ]
+        for offset in stride(from: 0, to: cases.count, by: 2) {
+            let before = cases[offset]
+            let after = cases[offset + 1]
+            XCTAssertEqual(
+                applied(before, edit(before, caret: 0, .outdent)), after,
+                "「\(before)」⇧Tab 应减一级"
+            )
+        }
+    }
+
+    func testShiftTabNormalizesTabAndOddSpaceIndent() {
+        XCTAssertEqual(applied("\t- 甲", edit("\t- 甲", caret: 0, .outdent)), "- 甲")
+        XCTAssertEqual(applied("   - 甲", edit("   - 甲", caret: 0, .outdent)), "- 甲")
+        XCTAssertEqual(applied(" - 甲", edit(" - 甲", caret: 0, .outdent)), "- 甲")
+    }
+
+    func testShiftTabAtTopLevelDoesNotChangeTheBody() {
+        XCTAssertNil(edit("- 甲", caret: 0, .outdent))
+        XCTAssertNil(edit("## 甲", caret: 0, .outdent))
+        XCTAssertNil(edit("甲", caret: 0, .outdent))
+    }
+
+    // MARK: - 多行选区
+
+    func testMultiLineSelectionIndentsEveryLineAndKeepsTheSelection() {
+        let text = "- 甲\n- 乙\n- 丙"
+        let result = applied(text, edit(text, NSRange(location: 0, length: 6), .indent))
+        XCTAssertEqual(result, "  - 甲\n  - 乙\n- 丙", "选中两行就缩进两行，第三行不动")
+        XCTAssertEqual(edit(text, NSRange(location: 0, length: 6), .indent)?.selection, NSRange(location: 2, length: 6))
+    }
+
+    func testSelectionEndingRightAfterNewlineDoesNotTouchTheNextLine() {
+        // 选区正好停在下一行行首（最后一个字符是换行）：下一行不算被选中。
+        let text = "- 甲\n- 乙"
+        XCTAssertEqual(applied(text, edit(text, NSRange(location: 0, length: 4), .indent)), "  - 甲\n- 乙")
+    }
+
+    func testSelectionInsideOneLineOnlyIndentsThatLine() {
+        let text = "甲乙丙\n丁"
+        let result = applied(text, edit(text, NSRange(location: 1, length: 1), .indent))
+        XCTAssertEqual(result, "  甲乙丙\n丁")
+    }
+
+    func testMultiLineShiftTabOutdentsEachLine() {
+        let text = "  - 甲\n    - 乙"
+        let result = applied(text, edit(text, NSRange(location: 0, length: 10), .outdent))
+        XCTAssertEqual(result, "- 甲\n  - 乙")
+    }
+
+    // MARK: - 一次替换
+
+    func testMultiLineIndentIsASingleEdit() {
+        // 一次缩进 = 一次替换 = 一步撤销。分成多次替换会在撤销栈里留下半截状态。
+        let text = "- 甲\n- 乙"
+        guard let edit = edit(text, NSRange(location: 0, length: 7), .indent) else {
+            return XCTFail("应该给出一处替换")
+        }
+        XCTAssertEqual(edit.range, NSRange(location: 0, length: 7))
+        XCTAssertEqual(edit.replacement, "  - 甲\n  - 乙")
+    }
+
+    // MARK: - 围栏代码块
+
+    func testTabInsideFenceInsertsTwoSpacesAtTheCaret() {
+        let text = "```swift\nlet a = 1\n```"
+        let caret = (text as NSString).range(of: "let a = 1").location + 9
+        guard let edit = edit(text, caret: caret, .indent) else { return XCTFail("代码块里应该有替换") }
+        XCTAssertEqual(edit.range, NSRange(location: caret, length: 0), "只在插入点补空格，不动整行")
+        XCTAssertEqual(edit.replacement, "  ")
+        XCTAssertEqual(applied(text, edit), "```swift\nlet a = 1  \n```")
+    }
+
+    func testTabOnTheFenceLineItselfIsSoft() {
+        let text = "```swift\nlet a = 1\n```"
+        let fence = (text as NSString).range(of: "```swift").location
+        guard let edit = edit(text, caret: fence, .indent) else { return XCTFail("围栏行也按代码块算") }
+        XCTAssertEqual(edit.range, NSRange(location: fence, length: 0))
+        XCTAssertEqual(edit.replacement, "  ")
+    }
+
+    func testShiftTabInsideFenceRemovesUpToTwoSpacesBeforeTheCaret() {
+        let text = "```\nab  \n```"
+        let caret = (text as NSString).range(of: "ab").location + 4
+        guard let edit = edit(text, caret: caret, .outdent) else { return XCTFail("应该删掉两个空格") }
+        XCTAssertEqual(edit.range, NSRange(location: caret - 2, length: 2))
+        XCTAssertEqual(applied(text, edit), "```\nab\n```")
+    }
+
+    func testShiftTabInsideFenceWithoutLeadingSpacesDoesNothing() {
+        let text = "```\nab\n```"
+        let caret = (text as NSString).range(of: "ab").location + 2
+        XCTAssertNil(edit(text, caret: caret, .outdent))
+    }
+
+    func testTabWithSelectionInsideFenceDoesNotDeleteTheSelection() {
+        // 有选区时也只在选区起点补空格，不把选区里的代码换掉。
+        let text = "```\nabcdef\n```"
+        let start = (text as NSString).range(of: "abc").location
+        guard let edit = edit(text, NSRange(location: start, length: 3), .indent) else {
+            return XCTFail("应该有替换")
+        }
+        XCTAssertEqual(edit.range, NSRange(location: start, length: 0))
+        XCTAssertEqual(applied(text, edit), "```\n  abcdef\n```")
+        XCTAssertEqual(edit.selection, NSRange(location: start + 2, length: 3))
+    }
+
+    // MARK: - 空行与空正文
+
+    func testTabOnEmptyLineInsertsOneLevel() {
+        let text = "甲\n\n乙"
+        let edit = edit(text, caret: 2, .indent)
+        XCTAssertEqual(applied(text, edit), "甲\n  \n乙")
+        XCTAssertEqual(edit?.selection, NSRange(location: 4, length: 0))
+    }
+
+    func testTabInEmptyNoteInsertsOneLevel() {
+        let edit = edit("", caret: 0, .indent)
+        XCTAssertEqual(applied("", edit), "  ")
+        XCTAssertEqual(edit?.selection, NSRange(location: 2, length: 0))
+    }
+
+    func testEmptyLinesInASelectionAreIndentedAndOutdentedBack() {
+        let text = "- 甲\n\n- 乙"
+        let indented = applied(text, edit(text, NSRange(location: 0, length: 8), .indent))
+        XCTAssertEqual(indented, "  - 甲\n  \n  - 乙")
+        XCTAssertEqual(
+            applied(indented, edit(indented, NSRange(location: 0, length: 14), .outdent)),
+            text
+        )
+    }
+
+    // MARK: - 前缀末尾往右一格
+
+    func testForwardCaretStepsIntoTheBodyFromAPrefixEnd() {
+        // `- [ ] ` = 24..<30；插入点停在 30（正文起点）时，→ 要落到 31。
+        let prefix = NSRange(location: 24, length: 6)
+        XCTAssertEqual(CollapsedPrefix.forwardCaret(after: 30, in: [prefix], limit: 82), 31)
+    }
+
+    func testForwardCaretIgnoresPositionsThatAreNotAPrefixEnd() {
+        let prefix = NSRange(location: 24, length: 6)
+        XCTAssertNil(CollapsedPrefix.forwardCaret(after: 24, in: [prefix], limit: 82), "前缀起点不归它管")
+        XCTAssertNil(CollapsedPrefix.forwardCaret(after: 27, in: [prefix], limit: 82), "前缀内部先吸附")
+        XCTAssertNil(CollapsedPrefix.forwardCaret(after: 31, in: [prefix], limit: 82), "正文里 AppKit 自己能走")
+    }
+
+    func testForwardCaretStopsAtTheEndOfTheText() {
+        let prefix = NSRange(location: 0, length: 2)
+        XCTAssertNil(CollapsedPrefix.forwardCaret(after: 2, in: [prefix], limit: 2), "正文起点就是文末，无处可去")
+    }
+}

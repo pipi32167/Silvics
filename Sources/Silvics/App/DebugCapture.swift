@@ -10,7 +10,7 @@ import SwiftUI
 ///
 /// 两个环境变量：
 /// - `SILVICS_CAPTURE=/tmp/reports/x.png`：图片路径前缀。有多个可见窗口时追加 `-1`、`-2`。
-/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note`：启动后直接打开对应面板，便于截取。
+/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note|keys-demo`：启动后直接打开对应面板，便于截取。
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
 enum DebugCapture {
@@ -206,6 +206,7 @@ enum DebugCapture {
             case "clip-images": seedClipImageDemo(app)
             case "image-demo": seedImageNoteDemo(app)
             case "fence-demo": seedFenceDemo(app)
+            case "keys-demo": seedKeyDemo(app)
             case "inline-images": seedInlineImagesDemo(app, editable: false)
             case "inline-images-note": seedInlineImagesDemo(app, editable: true)
             case "ai-link-demo": seedAIWikiLinkDemo(app)
@@ -1409,6 +1410,7 @@ enum DebugCapture {
         case "ai-link": runAIConversationLinkSelfTest(app)
         case "image-source": runImageSourceSelfTest(app)
         case "prefix-edit": runPrefixEditSelfTest(app)
+        case "keys", "indent": runKeySelfTest(app)
         case "fence-caret": runFenceCaretSelfTest(app)
         default: return
         }
@@ -2065,6 +2067,390 @@ enum DebugCapture {
         editor.setSelectedRange(NSRange(location: min(location, length), length: 0))
         try? await Task.sleep(nanoseconds: 150_000_000)
     }
+
+    // MARK: - issue #66：Tab 缩进与折叠前缀后的方向键
+
+    /// `SILVICS_SELFTEST=keys`：Tab / Shift+Tab 的行级缩进，以及插入点停在前缀末尾时的方向键
+    /// （issue #66 第 2 条：「按 tab 没有缩进」「前缀后的光标按右键不动」）。
+    ///
+    /// 配 `SILVICS_SHOW=lists`（列表 / 待办 / 有序 / 引用 / 标题 / 普通段落）或
+    /// `SILVICS_SHOW=fence-demo`（围栏代码块）。**行按内容锚点找，不写死偏移**；
+    /// 找不到锚点的那一步就跳过，所以同一段 drill 能跑不同的演示笔记。
+    ///
+    /// 两段都走真 `keyDown`（自动化按键要「辅助功能」授权，这里只绕开系统键盘）：
+    /// 1. `tab`：每种行把插入点放到正文起点 → Tab → 打印行文本 / 插入点 / 长度差，
+    ///    再 Shift+Tab 打回原样；多行选区一遍。
+    /// 2. `arrow`：正文起点按 → / ⇧→ / ⌘→ / ⌥→ / ← / Home / End / ↑ / ↓，打印插入点与选区。
+    ///
+    /// 破坏性的两步（正文起点退格、前向删除）放最后：它们改掉那一行，放前面会把后续步骤的锚点弄没。
+    @MainActor
+    private static func runKeySelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) {
+            // 走 stdout 不走 `DebugLog`：那个文件是多份临时 App 共用，日志会与别人的 run 交错。
+            print("[keys] \(line)")
+            fflush(stdout)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            let original = editor.string
+            log("起点 长度=\((original as NSString).length) 行数=\(original.split(separator: "\n").count)")
+
+            // ①–⑦ 单行缩进：每种块一行，缩进后立刻 Shift+Tab 打回。
+            let indents: [(name: String, anchor: String, expected: String)] = [
+                ("待办", "- [ ] 待办列表项", "  - [ ] 待办列表项"),
+                ("无序", "- 无序列表项", "  - 无序列表项"),
+                ("有序", "1. 有序列表项", "  1. 有序列表项"),
+                ("标题", "## 标题行", "  ## 标题行"),
+                ("引用", "> 引用行", "  > 引用行"),
+                ("普通段落", "普通段落行", "  普通段落行"),
+            ]
+            for (index, step) in indents.enumerated() {
+                let tag = "\(index + 1)-\(step.name)"
+                // 每一步都从同一份正文起步：上一步没复原（Tab 打进去的字退不掉）也不会连累后面的锚点。
+                await resetBody(original, in: editor)
+                guard let line = lineStart(anchoredOn: step.anchor, in: editor.string) else { continue }
+                let before = editor.string
+                let start = bodyStart(ofLineAt: line, in: before)
+                await placeCaret(in: editor, at: start, then: window)
+                await settleCaret(in: editor, at: start)
+                capture("keys-tab-\(index + 1)-before")
+                press(keyTab, in: editor)
+                await settle(editor)
+                let afterIndent = editor.string
+                let nowLine = lineText(at: line, in: afterIndent)
+                log("\(tag) Tab 前 行=\(lineText(at: line, in: before).debugDescription) caret=\(bodyStart(ofLineAt: line, in: before))")
+                log("\(tag) Tab 后 行=\(nowLine.debugDescription) caret=\(editor.selectedRange().location)"
+                    + " 长度差=\(signed((afterIndent as NSString).length - (before as NSString).length))"
+                    + " 判定=\(verdict(nowLine.hasPrefix(step.expected)))")
+                await settleCaret(in: editor, at: editor.selectedRange().location)
+                capture("keys-tab-\(index + 1)-after")
+                // 再按一次 Tab：第 3 级 / 每种块的上限。
+                press(keyTab, in: editor)
+                await settle(editor)
+                let twice = editor.string
+                log("\(tag) 再 Tab 行=\(lineText(at: line, in: twice).debugDescription)"
+                    + " 长度差=\(signed((twice as NSString).length - (afterIndent as NSString).length))")
+                // Shift+Tab 打回原样：按了几次 Tab 就按几次。
+                press(keyBackTab, in: editor)
+                await settle(editor)
+                press(keyBackTab, in: editor)
+                await settle(editor)
+                let restored = editor.string
+                log("\(tag) 两次 ⇧Tab 行=\(lineText(at: line, in: restored).debugDescription)"
+                    + " 复原=\(verdict(restored == before))")
+            }
+
+            // ⑥ 多行选区：两行一起缩进，选区范围保持。
+            await resetBody(original, in: editor)
+            log("多行 当前正文长度=\((editor.string as NSString).length) 行1锚点=\(String(describing: lineStart(anchoredOn: "- 无序列表项", in: editor.string))) 行2锚点=\(String(describing: lineStart(anchoredOn: "1. 有序列表项", in: editor.string)))")
+            if let first = lineStart(anchoredOn: "- 无序列表项", in: editor.string),
+               let second = lineStart(anchoredOn: "1. 有序列表项", in: editor.string) {
+                let before = editor.string
+                let ns = before as NSString
+                let secondEnd = ns.paragraphRange(for: NSRange(location: second, length: 0))
+                var selection = NSRange(location: first, length: secondEnd.location + secondEnd.length - first)
+                while selection.length > 0, ns.character(at: selection.location + selection.length - 1) == 0x0A {
+                    selection.length -= 1
+                }
+                editor.setSelectedRange(selection)
+                await settle(editor)
+                let selectionBefore = editor.selectedRange()
+                press(keyTab, in: editor)
+                await settle(editor)
+                let after = editor.string
+                let selectionAfter = editor.selectedRange()
+                log("多行 Tab 前 选区=\(NSStringFromRange(selectionBefore))"
+                    + " 行1=\(lineText(at: first, in: before).debugDescription)"
+                    + " 行2=\(lineText(at: second, in: before).debugDescription)")
+                log("多行 Tab 后 选区=\(NSStringFromRange(selectionAfter))"
+                    + " 长度差=\(signed((after as NSString).length - (before as NSString).length))"
+                    + " 行1=\(lineText(at: first, in: after).debugDescription)"
+                    + " 行2=\(lineText(at: second + 2, in: after).debugDescription)")
+                capture("keys-tab-multiline")
+                press(keyBackTab, in: editor)
+                await settle(editor)
+                log("多行 ⇧Tab 复原=\(verdict(editor.string == before))")
+            }
+
+            // ⑧ 围栏代码块内：不缩行进（会改代码层级），只在插入点补 2 个空格。
+            await resetBody(original, in: editor)
+            if let code = lineStart(anchoredOn: "let a = 1", in: editor.string) {
+                let before = editor.string
+                let ns = before as NSString
+                let paragraph = ns.paragraphRange(for: NSRange(location: code, length: 0))
+                var end = paragraph.location + paragraph.length
+                while end > paragraph.location, ns.character(at: end - 1) == 0x0A { end -= 1 }
+                await placeCaret(in: editor, at: end, then: window)
+                press(keyTab, in: editor)
+                await settle(editor)
+                let after = editor.string
+                log("围栏内 Tab 前 行=\(lineText(at: code, in: before).debugDescription) caret=\(end)")
+                log("围栏内 Tab 后 行=\(lineText(at: code, in: after).debugDescription)"
+                    + " caret=\(editor.selectedRange().location)"
+                    + " 长度差=\(signed((after as NSString).length - (before as NSString).length))")
+                capture("keys-tab-code")
+                press(keyBackTab, in: editor)
+                await settle(editor)
+                log("围栏内 ⇧Tab 复原=\(verdict(editor.string == before))")
+            }
+
+            // ⑨ 方向键：插入点停在前缀末尾（正文起点）时能不能进正文。
+            await resetBody(original, in: editor)
+            let arrowAnchor = ProcessInfo.processInfo.environment["SILVICS_KEY_ANCHOR"] ?? "- [ ] 待办列表项"
+            if let line = lineStart(anchoredOn: arrowAnchor, in: editor.string) {
+                let text = editor.string
+                let start = bodyStart(ofLineAt: line, in: text)
+                let ns = text as NSString
+                let paragraph = ns.paragraphRange(for: NSRange(location: line, length: 0))
+                var lineEnd = paragraph.location + paragraph.length
+                while lineEnd > paragraph.location, ns.character(at: lineEnd - 1) == 0x0A { lineEnd -= 1 }
+                let arrows: [(name: String, key: SyntheticKey, expected: String)] = [
+                    ("→", keyRight, "caret=\(start + 1)"),
+                    ("⇧→", keyShiftRight, "选区=\(NSStringFromRange(NSRange(location: start, length: 1)))"),
+                    ("⌘→", keyCommandRight, "caret=\(lineEnd)"),
+                    ("⌥→", keyOptionRight, "caret>\(start)"),
+                    ("⇧⌘→", keyCommandShiftRight, "选区=\(NSStringFromRange(NSRange(location: start, length: lineEnd - start)))"),
+                    ("⇧⌥→", keyOptionShiftRight, "扩选到词尾（AppKit 自带）"),
+                    ("←", keyLeft, "停在上一行行尾（S73）"),
+                    ("⌘←", keyCommandLeft, "停在上一行行尾（S73）"),
+                    ("End", keyEnd, "不移动插入点（AppKit 把 End 绑到 scrollToEndOfDocument:）"),
+                    ("Home", keyHome, "不移动插入点（同上，scrollToBeginningOfDocument:）"),
+                ]
+                log("方向键锚点行=\(lineText(at: line, in: text).debugDescription) 正文起点=\(start) 行尾=\(lineEnd)")
+                // 几何：前缀末尾那几格的插入点 x。用来区分「没有下一格」与「有下一格却不走」。
+                let probe = stride(from: max(0, start - 2), through: min((text as NSString).length, start + 2), by: 1)
+                let xs = probe.map { index -> String in
+                    let rect = editor.firstRect(forCharacterRange: NSRange(location: index, length: 0), actualRange: nil)
+                    return "\(index)=\(String(format: "%.2f", rect.minX))"
+                }
+                log("插入点 x：\(xs.joined(separator: " "))")
+                for step in arrows {
+                    await placeCaret(in: editor, at: start, then: window)
+                    press(step.key, in: editor)
+                    await settle(editor)
+                    let selection = editor.selectedRange()
+                    log("起始 \(start) 按 \(step.name) → 选区=\(NSStringFromRange(selection))"
+                        + " 期望 \(step.expected)")
+                    await settleCaret(in: editor, at: selection.location + selection.length)
+                    capture("keys-arrow-\(arrowTag(step.name))")
+                }
+                // ↑ / ↓：同列上下移动，插入点必须能离开正文起点。
+                for (name, key) in [("↑", keyUp), ("↓", keyDownArrow)] {
+                    await placeCaret(in: editor, at: start, then: window)
+                    press(key, in: editor)
+                    await settle(editor)
+                    let moved = editor.selectedRange().location
+                    log("起始 \(start) 按 \(name) → caret=\(moved) 行=\(lineText(at: moved, in: editor.string).debugDescription)")
+                }
+            }
+
+            // ⑩ 一次缩进 = 一步撤销：Tab 之后按一次 ⌘Z 就回到缩进前，不会只退一半。
+            await resetBody(original, in: editor)
+            if let line = lineStart(anchoredOn: "- [ ] 待办列表项", in: editor.string) {
+                await placeCaret(in: editor, at: bodyStart(ofLineAt: line, in: editor.string), then: window)
+                press(keyTab, in: editor)
+                await settle(editor)
+                let indented = editor.string
+                // ⌘Z 在 AppKit 里走菜单/响应链的 `undo:`，不是 `interpretKeyEvents`：
+                // 这里直接调同一个入口（`EditorTextView.undo(_:)` → `Coordinator.performUndo`）。
+                editor.undo(nil)
+                await settle(editor)
+                let undone = editor.string
+                log("一次缩进 行=\(lineText(at: line, in: indented).debugDescription)"
+                    + " 长度=\((indented as NSString).length)")
+                log("一次 ⌘Z 行=\(lineText(at: line, in: undone).debugDescription)"
+                    + " 长度=\((undone as NSString).length) 回到缩进前=\(verdict(undone == original))")
+                editor.undo(nil)
+                await settle(editor)
+                log("再按 ⌘Z 长度=\((editor.string as NSString).length) 仍是缩进前=\(verdict(editor.string == original))")
+            }
+
+            // ⑪ 正文起点退格：整段前缀删掉、正文留下（S71，本来就有，别改坏）。
+            if let line = lineStart(anchoredOn: "- [ ] 待办列表项", in: editor.string) {
+                await placeCaret(in: editor, at: bodyStart(ofLineAt: line, in: editor.string), then: window)
+                press(keyDelete, in: editor)
+                await settle(editor)
+                log("正文起点退格 行=\(lineText(at: line, in: editor.string).debugDescription)"
+                    + " caret=\(editor.selectedRange().location)")
+            }
+
+            // 演示笔记被改过：落库，别留成未保存状态。
+            app.bodyDidChange(editor.string)
+            app.flushPendingSave()
+            log("结束 长度=\((editor.string as NSString).length)（起点 \((original as NSString).length)）")
+        }
+    }
+
+    /// 一次合成按键。`charactersIgnoringModifiers` 就是 `characters`：方向键与 tab 都不看修饰键取字符。
+    private struct SyntheticKey {
+        var keyCode: UInt16
+        var characters: String
+        var modifiers: NSEvent.ModifierFlags = []
+    }
+
+    private static let keyTab = SyntheticKey(keyCode: 48, characters: "\t")
+    /// Shift+Tab 由 AppKit 的键绑定映射到 `insertBacktab:`，字符是 NSBackTabCharacter（0x19）。
+    private static let keyBackTab = SyntheticKey(keyCode: 48, characters: "\u{19}", modifiers: [.shift])
+    private static let keyDelete = SyntheticKey(keyCode: 51, characters: "\u{7F}")
+    private static let keyLeft = SyntheticKey(keyCode: 123, characters: "\u{F702}")
+    private static let keyRight = SyntheticKey(keyCode: 124, characters: "\u{F703}")
+    private static let keyDownArrow = SyntheticKey(keyCode: 125, characters: "\u{F701}")
+    private static let keyUp = SyntheticKey(keyCode: 126, characters: "\u{F700}")
+    private static let keyHome = SyntheticKey(keyCode: 115, characters: "\u{F729}")
+    private static let keyEnd = SyntheticKey(keyCode: 119, characters: "\u{F72B}")
+    private static let keyShiftRight = SyntheticKey(
+        keyCode: 124, characters: "\u{F703}", modifiers: [.shift]
+    )
+    private static let keyCommandRight = SyntheticKey(
+        keyCode: 124, characters: "\u{F703}", modifiers: [.command]
+    )
+    private static let keyOptionRight = SyntheticKey(
+        keyCode: 124, characters: "\u{F703}", modifiers: [.option]
+    )
+    private static let keyCommandShiftRight = SyntheticKey(
+        keyCode: 124, characters: "\u{F703}", modifiers: [.command, .shift]
+    )
+    private static let keyOptionShiftRight = SyntheticKey(
+        keyCode: 124, characters: "\u{F703}", modifiers: [.option, .shift]
+    )
+    private static let keyCommandZ = SyntheticKey(
+        keyCode: 6, characters: "z", modifiers: [.command]
+    )
+    private static let keyCommandLeft = SyntheticKey(
+        keyCode: 123, characters: "\u{F702}", modifiers: [.command]
+    )
+
+    /// 跑一次合成按键。走 `EditorTextView.keyDown` → `interpretKeyEvents` → `doCommand`，与真人同一条链路。
+    @MainActor
+    private static func press(_ key: SyntheticKey, in editor: EditorTextView) {
+        guard let window = editor.window, let event = NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: key.modifiers,
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: key.characters,
+            charactersIgnoringModifiers: key.characters,
+            isARepeat: false,
+            keyCode: key.keyCode
+        ) else { return }
+        editor.keyDown(with: event)
+    }
+
+    /// 把正文整体换回 drill 起点那一份。
+    ///
+    /// 改前的 Tab 会往正文里打一个退不掉的 `\t`，不重置的话下一步的锚点就找不到了。
+    /// 走 `insertText` 的真实替换路径（与粘贴同一套 `shouldChangeText` / `didChangeText`）。
+    @MainActor
+    private static func resetBody(_ text: String, in editor: EditorTextView) async {
+        guard editor.string != text else { return }
+        editor.setSelectedRange(NSRange(location: 0, length: (editor.string as NSString).length))
+        editor.insertText(text, replacementRange: NSRange(location: NSNotFound, length: 0))
+        await settle(editor)
+    }
+
+    /// 按键之后让通知链跑完（`didChangeText` → restyle → 吸附），再读正文与插入点。
+    @MainActor
+    private static func settle(_ editor: EditorTextView) async {
+        try? await Task.sleep(nanoseconds: 120_000_000)
+        editor.layoutSubtreeIfNeeded()
+    }
+
+    /// 放插入点并让它落在正确位置（不夹带上一轮的方向键状态）。
+    @MainActor
+    private static func placeCaret(in editor: EditorTextView, at index: Int, then window: NSWindow) async {
+        window.makeFirstResponder(editor)
+        let length = (editor.string as NSString).length
+        editor.setSelectedRange(NSRange(location: min(max(0, index), length), length: 0))
+        await settle(editor)
+    }
+
+    /// 锚点文字所在段落的起点。找不到时返回 nil（那一步跳过）。
+    private static func lineStart(anchoredOn anchor: String, in text: String) -> Int? {
+        let ns = text as NSString
+        let found = ns.range(of: anchor)
+        guard found.location != NSNotFound else { return nil }
+        return ns.paragraphRange(for: NSRange(location: found.location, length: 0)).location
+    }
+
+    /// 这一行正文的起点：有折叠前缀（缩进 / 列表 / 待办 / 引用 / 标题）时是前缀末尾，否则是行首。
+    private static func bodyStart(ofLineAt lineStart: Int, in text: String) -> Int {
+        let prefixes = CollapsedPrefix.ranges(in: MarkdownStyler.scan(text))
+        let ns = text as NSString
+        let paragraph = ns.paragraphRange(for: NSRange(location: min(lineStart, max(0, ns.length - 1)), length: 0))
+        if let prefix = prefixes.first(where: {
+            $0.location >= paragraph.location && $0.location < paragraph.location + paragraph.length
+        }) {
+            return prefix.location + prefix.length
+        }
+        return paragraph.location
+    }
+
+    private static func signed(_ delta: Int) -> String {
+        delta >= 0 ? "+\(delta)" : "\(delta)"
+    }
+
+    private static func verdict(_ ok: Bool) -> String { ok ? "✓" : "✗" }
+
+    private static func arrowTag(_ name: String) -> String {
+        switch name {
+        case "→": return "right"
+        case "⇧→": return "shift-right"
+        case "⌘→": return "command-right"
+        case "⌥→": return "option-right"
+        case "←": return "left"
+        case "⌘←": return "command-left"
+        case "End": return "end"
+        case "Home": return "home"
+        case "⇧⌘→": return "command-shift-right"
+        case "⇧⌥→": return "option-shift-right"
+        default: return "other"
+        }
+    }
+
+    /// 仅取证：`SILVICS_SHOW=keys-demo` 建一篇「键盘缩进演示」（issue #66 第 2 条）。
+    ///
+    /// 六类块各一行，锚点都是稳定的正文文字，`SILVICS_SELFTEST=keys` 按它找行，不写死偏移。
+    /// 围栏块单独一段：块里按 Tab 只补空格、不做行级缩进。
+    @MainActor
+    private static func seedKeyDemo(_ app: AppState) {
+        let title = "键盘缩进演示"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+        } else if let note = app.createNote(title: title) {
+            app.select(note.id)
+        }
+        app.bodyDidChange(keyDemoBody)
+        app.flushPendingSave()
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+    }
+
+    private static let keyDemoBody = #"""
+    ## 标题行
+    - 无序列表项
+    1. 有序列表项
+    - [ ] 待办列表项
+
+    > 引用行
+
+    普通段落行
+
+    ```swift
+    let a = 1
+    ```
+
+    光标停在这里。
+    """#
 
     /// `SILVICS_SELFTEST=fence-caret`：围栏行在渲染态折殁，光标进去才露出原文（S65 / S83）。
     ///

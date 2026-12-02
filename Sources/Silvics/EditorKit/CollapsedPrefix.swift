@@ -105,6 +105,21 @@ enum CollapsedPrefix {
         prefixes.first { $0.location + $0.length == index }
     }
 
+    /// 插入点停在前缀末尾（正文起点）时，往右一格的插入点；别的位置返回 `nil`。
+    ///
+    /// 为什么要单独算：AppKit 的 `moveRight` 在这个位置上原地不动 —— 前缀被压到 ≈ 0 宽，
+    /// TextKit 2 把「前缀末尾」与「正文第一格之前」当成同一个落点，按一次键只发一条
+    /// `didChangeSelection` 通知、位置不变（issue #66 实测）。`⌘→`（行尾）/ `⌥→`（词）
+    /// 不受影响，所以只补 `→` / `⇧→` 两条命令。
+    ///
+    /// 正文起点就是文末时返回 `nil`：无处可去，交回 AppKit。
+    static func forwardCaret(after index: Int, in prefixes: [NSRange], limit: Int) -> Int? {
+        guard index < limit, prefixes.contains(where: { $0.location + $0.length == index }) else {
+            return nil
+        }
+        return index + 1
+    }
+
     /// 前向删除该整段删掉的区间：插入点正好在前缀起点时给出整段前缀。
     ///
     /// 吸附之后插入点不会停在前缀起点（那里会归到末尾），这条是兜底：

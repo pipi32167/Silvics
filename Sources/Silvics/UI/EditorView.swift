@@ -82,6 +82,9 @@ final class EditorTextView: NSTextView {
     /// `⌘K`：把选区包成 Markdown 链接。返回 true 表示已处理。
     var onInsertMarkdownLink: (() -> Bool)?
 
+    /// Tab / Shift+Tab：行级缩进 / 反缩进（issue #66）。返回 false 表示没处理，交回 AppKit。
+    var onIndentLine: ((IndentCommand.Action) -> Bool)?
+
     /// 撤销/重做交给 `Coordinator` 的自管撤销栈（issue #35）。
     ///
     /// `NSTextView` 自己不实现 `undo:`，不接管就会沿响应链落到窗口那个共享的
@@ -1395,6 +1398,24 @@ final class EditorTextView: NSTextView {
     /// ⌘/ 切源码模式（Typora 同款快捷键）。
     var onToggleSourceMode: (() -> Void)?
 
+    // MARK: Tab 缩进（issue #66）
+
+    /// Tab：行首加一级（2 个空格），列表 / 待办 / 有序最多 3 级。
+    ///
+    /// 默认的 `insertTab` 只往**插入点**塞一个字面制表符：插入点停在正文起点时得到
+    /// `- [ ] \t甲`，前缀照旧、层级不变；有选区时更是把整段选中文字换成一个 tab。
+    /// 行级缩进交给 `Coordinator`（要写撤销栈），没处理时才落回 AppKit 的默认行为。
+    override func insertTab(_ sender: Any?) {
+        if !hasMarkedText(), !isComposingText, onIndentLine?(.indent) == true { return }
+        super.insertTab(sender)
+    }
+
+    /// Shift+Tab：行首减一级；围栏代码块里删掉插入点前最多 2 个空格。
+    override func insertBacktab(_ sender: Any?) {
+        if !hasMarkedText(), !isComposingText, onIndentLine?(.outdent) == true { return }
+        super.insertBacktab(sender)
+    }
+
     override func keyDown(with event: NSEvent) {
         if event.modifierFlags.contains([.command, .shift]),
            event.charactersIgnoringModifiers?.lowercased() == "k",
@@ -1421,10 +1442,44 @@ final class EditorTextView: NSTextView {
         if selector == #selector(NSResponder.cancelOperation(_:)), onEscape?() == true {
             return
         }
+        if stepForwardFromCollapsedPrefix(selector) { return }
         // 这一位只在键盘「往左」命令期间为真，供折叠前缀吸附判断方向（issue #61）。
         isMovingLeftward = Self.leftwardCommands.contains(selector)
         super.doCommand(by: selector)
         isMovingLeftward = false
+    }
+
+    /// 插入点停在前缀末尾（正文起点）时，`→` / `⇧→` 自己走一格（issue #66）。
+    ///
+    /// AppKit 的 `moveRight` 在这个位置上原地不动：前缀被压到 ≈ 0 宽，TextKit 2 把
+    /// 「前缀末尾」与「正文第一格」当成同一个落点，按键只发一条 `didChangeSelection`、
+    /// 位置不变（不是吸附回弹）。`⌘→`（行尾）/ `⌥→`（词）实测本来就能走，所以只补这两条。
+    ///
+    /// 返回 true 表示已经处理，不再交给 AppKit。
+    private func stepForwardFromCollapsedPrefix(_ selector: Selector) -> Bool {
+        let extendsSelection: Bool
+        switch selector {
+        case #selector(NSResponder.moveRight(_:)), #selector(NSResponder.moveForward(_:)):
+            extendsSelection = false
+        case #selector(NSResponder.moveRightAndModifySelection(_:)),
+             #selector(NSResponder.moveForwardAndModifySelection(_:)):
+            extendsSelection = true
+        default:
+            return false
+        }
+        guard !hasMarkedText(), !isComposingText else { return false }
+        let selection = selectedRange()
+        guard selection.length == 0,
+              let target = CollapsedPrefix.forwardCaret(
+                  after: selection.location,
+                  in: insertionPrefixes,
+                  limit: (string as NSString).length
+              ) else { return false }
+        // 扩选（⇧→）：从正文起点选中第一个字，不能把锚点挪到字后面去。
+        setSelectedRange(extendsSelection
+            ? NSRange(location: selection.location, length: target - selection.location)
+            : NSRange(location: target, length: 0))
+        return true
     }
 
     /// 这次选区变化是不是来自「往左」的键盘命令。
@@ -1632,6 +1687,10 @@ struct NoteEditorView: NSViewRepresentable {
         textView.onConvertMention = { [weak coordinator = context.coordinator] in
             guard let coordinator else { return false }
             return coordinator.convertMentionAtCaret()
+        }
+        textView.onIndentLine = { [weak coordinator = context.coordinator] action in
+            guard let coordinator else { return false }
+            return coordinator.indentLine(action)
         }
 
         scrollView.documentView = textView
@@ -2102,6 +2161,34 @@ struct NoteEditorView: NSViewRepresentable {
             textView.setSelectedRange(edit.selection)
             // 一次插入 = 一步撤销（issue #35）。
             commitPendingEdit(named: "插入链接")
+            return true
+        }
+
+        /// Tab / Shift+Tab：行级缩进 / 反缩进（issue #66）。
+        ///
+        /// 规则全在 `IndentCommand`（纯函数，不碰视图）：一级 = 2 个空格，列表 / 待办 / 有序
+        /// 最多 3 级；围栏代码块里只补空格。这里只负责写回正文、放选区、记撤销。
+        ///
+        /// 返回 false 时交回 `NSTextView` 的默认行为（只读、组字中、AI 气泡）。
+        /// 返回 true 但什么都没改（已经到顶）—— 不能退回去插一个字面 tab。
+        func indentLine(_ action: IndentCommand.Action) -> Bool {
+            guard parent.editable, let textView,
+                  !textView.hasMarkedText(), !textView.isComposingText else { return false }
+            guard let edit = IndentCommand.edit(
+                in: textView.string,
+                selection: textView.selectedRange(),
+                action: action,
+                codeBlocks: textView.codeBlockRanges,
+                listMarkers: textView.listMarkers
+            ) else { return true }
+            guard textView.shouldChangeText(in: edit.range, replacementString: edit.replacement) else {
+                return true
+            }
+            textView.textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
+            textView.didChangeText()
+            textView.setSelectedRange(edit.selection)
+            // 一次缩进 = 一步撤销（issue #35）：多行也是一处替换，不拆成每行一步。
+            commitPendingEdit(named: action == .indent ? "缩进" : "取消缩进")
             return true
         }
 
