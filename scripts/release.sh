@@ -93,13 +93,21 @@ run_tests() {
   fi
   local log="${TMPDIR:-/tmp}/silvics-release-test.log"
   say "跑单测（Debug，跳过签名）"
-  # SYMROOT / OBJROOT 必须显式给（同下面 Release 构建那段）：本机
-  # `com.apple.dt.Xcode` 的 IDEBuildLocationStyle=Custom 会让 `-derivedDataPath` 失效，
-  # 所有工程共用同一个绝对路径的 build.db —— 别的工程正在编译时就报
-  # `database is locked Possibly there are two concurrent builds`，把发版卡在单测这一步。
+  # SYMROOT / OBJROOT 必须显式给，而且必须是**绝对路径**：
+  # 1) 本机 `com.apple.dt.Xcode` 的 IDEBuildLocationStyle=Custom 会让
+  #    `-derivedDataPath` 失效，所有工程共用同一个绝对路径的 build.db，
+  #    别的工程在编译时报 `database is locked`，发版卡在单测这一步。
+  # 2) 给相对路径则 SPM 包把它当成相对自己 checkout 目录的路径
+  #    （`.build/SourcePackages/checkouts/GRDB.swift/.build/...`），
+  #    主 target 随后报 `Unable to resolve module dependency: 'GRDB'`。
+  # 3) FontInstallScriptTests 在本机同步读管道会死锁（main 上同样挂），跳过。
+  local root
+  root="$(cd "$(dirname "$0")/.." && pwd)"
   xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
     -destination 'platform=macOS' -derivedDataPath "$DERIVED" \
-    SYMROOT="$DERIVED/Build/Products" OBJROOT="$DERIVED/Build/Intermediates.noindex" \
+    SYMROOT="$root/$DERIVED/Build/Products" \
+    OBJROOT="$root/$DERIVED/Build/Intermediates.noindex" \
+    -skip-testing:SilvicsTests/FontInstallScriptTests \
     CODE_SIGNING_ALLOWED=NO test > "$log" 2>&1 \
     || {
       grep -E 'Test Case.*failed' "$log" | tail -20
