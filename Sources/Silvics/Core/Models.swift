@@ -197,6 +197,8 @@ extension Note {
     }
 
     /// 写入类型段。键排序后序列化，保证同样的值产出同样的字节。
+    ///
+    /// 整段覆盖。只改一个键时走 `mergeMetaFields`，否则同段的未知键会被写没。
     mutating func setMetaFields(_ fields: [String: String]) {
         let sorted = Dictionary(uniqueKeysWithValues: fields.sorted { $0.key < $1.key })
         let encoder = JSONEncoder()
@@ -208,6 +210,22 @@ extension Note {
             return
         }
         meta = text
+    }
+
+    /// 按键合并类型段：只动传入的键，其余（含不认识的键）原样保留。
+    ///
+    /// `setMetaFields` 是整段覆盖，改一个键前必须先 `metaFields` 读全，
+    /// 少读一次就把同一段里未来版本写的键删了。传 nil 表示删掉这个键。
+    mutating func mergeMetaFields(_ changes: [String: String?]) {
+        var fields = metaFields
+        for (key, value) in changes {
+            if let value {
+                fields[key] = value
+            } else {
+                fields.removeValue(forKey: key)
+            }
+        }
+        setMetaFields(fields)
     }
 }
 

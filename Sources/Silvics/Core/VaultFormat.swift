@@ -210,8 +210,8 @@ enum VaultFormat {
         // 通用层
         lines.append("title: \(scalar(note.title))")
         lines.append("status: \(note.status.rawValue)")
-        lines.append("created: \(dateString(note.createdAt))")
-        lines.append("updated: \(dateString(note.updatedAt))")
+        lines.append("created: \(timestamp(note.createdAt))")
+        lines.append("updated: \(timestamp(note.updatedAt))")
         appendList(&lines, key: "aliases", values: note.aliases.sorted())
         appendList(&lines, key: "dismissed", values: note.dismissed.sorted())
         // 标签只在标签不进正文的类型里写。概念笔记与日记的标签从正文扫，写出来会变成两份真相。
@@ -288,7 +288,10 @@ enum VaultFormat {
         return "\"\(escaped)\""
     }
 
-    private static func dateString(_ ms: Int64) -> String {
+    /// 毫秒 → frontmatter 里的时间写法（ISO 8601，带毫秒，UTC）。
+    ///
+    /// `created` / `updated` / `task.done` 共用一种，否则同一份文件里两种时间格式。
+    static func timestamp(_ ms: Int64) -> String {
         let date = Date(timeIntervalSince1970: Double(ms) / 1000)
         return isoFormatter.string(from: date)
     }

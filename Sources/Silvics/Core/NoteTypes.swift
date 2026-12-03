@@ -42,6 +42,7 @@ enum NoteTypes {
     static let noteID = "note"
     static let journalID = "journal"
     static let clipID = "clip"
+    static let taskID = "task"
 
     static let note = NoteType(
         id: noteID,
@@ -98,10 +99,33 @@ enum NoteTypes {
         metaFields: ClipFields.allKeys
     )
 
+    /// 任务：状态存在任务自己的 frontmatter 里（`task.status`），日记里只放
+    /// `- [ ] [[标题]]` 链接。标题会改，id 随机生成，不由标题派生。
+    ///
+    /// 任务数量多又常不被引用：不进提及、不进「全部」与孤儿统计，但 `⌘P` 要能按标题打开。
+    /// 正文里的 `[[ ]]` 是普通双链（任务之间没有层级），所以 `emitsLinks` 为真。
+    static let task = NoteType(
+        id: taskID,
+        fileDir: "tasks",
+        titleEditable: true,
+        validatesTitle: true,
+        linkable: true,
+        emitsLinks: true,
+        isMentionTarget: false,
+        inMainList: false,
+        inQuickOpen: true,
+        countsAsOrphan: false,
+        scanMentions: false,
+        tagsInBody: true,
+        metaNamespace: "task",
+        metaFields: TaskFields.allKeys
+    )
+
     static let all: [String: NoteType] = [
         note.id: note,
         journal.id: journal,
         clip.id: clip,
+        task.id: task,
     ]
 
     /// 未注册的类型按普通笔记处理，不报错 —— 旧版本读到新类型时不能崩。
