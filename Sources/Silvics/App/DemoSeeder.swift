@@ -278,6 +278,7 @@ enum DemoSeeder {
         app.loadAll(selectFirst: true)
         seedJournals(app)
         seedClips(app)
+        seedClipTags(app)
         app.loadAll(selectFirst: true)
         return count
     }
@@ -344,6 +345,44 @@ enum DemoSeeder {
         for draft in drafts {
             _ = try? app.repo.createClip(draft)
         }
+    }
+
+    /// 仅取证：`SILVICS_CLIP_TAGS=<n>` 再造 n 篇剪藏，每篇挂一个不同标签。
+    ///
+    /// 复现 issue #66 的真实触发场景：剪藏标签多到侧栏「标签」区在默认窗口高度下溢出，
+    /// 整栏出现滚动条。只在 DEBUG + `SILVICS_SEED=1` + 库为空时生效（由 `seedIfEmpty` 保证）。
+    static var extraClipTagCount: Int {
+        guard let raw = ProcessInfo.processInfo.environment["SILVICS_CLIP_TAGS"],
+              let value = Int(raw), value > 0 else { return 0 }
+        return min(value, clipTagNames.count)
+    }
+
+    /// 取证用的标签名。取真实剪藏里会出现的词，不用 `tag1` / `tag2`。
+    static let clipTagNames = [
+        "思维模型", "读书笔记", "产品设计", "工程实践", "写作方法", "时间管理",
+        "认知科学", "行为经济", "决策", "复盘", "效率工具", "开源",
+        "架构", "调试", "性能", "界面", "排版", "字体",
+        "访谈", "演讲", "论文", "统计", "教育", "健康",
+    ]
+
+    @MainActor
+    private static func seedClipTags(_ app: AppState) {
+        let count = extraClipTagCount
+        guard count > 0 else { return }
+        for index in 0..<count {
+            let tag = clipTagNames[index]
+            let draft = ClipDraft(
+                url: "https://example.com/tag-fixture-\(index + 1)",
+                title: "标签取证剪藏 \(index + 1)",
+                sourceTitle: "标签取证剪藏 \(index + 1)",
+                site: "示例站",
+                body: "仅取证用的剪藏正文，挂一个标签「\(tag)」，用来把侧栏的标签区撑长。",
+                tags: [tag],
+                status: .unread
+            )
+            _ = try? app.repo.createClip(draft)
+        }
+        print("[Silvics] seeded \(count) clip tag fixtures")
     }
 
     /// 演示日记：前两天 + 今天，未完成项按标题路径并进同名段（融合结果直接写进正文）。

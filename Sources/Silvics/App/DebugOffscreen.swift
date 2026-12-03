@@ -197,6 +197,11 @@ enum OffscreenCapture {
             if let editor = largestTextView(in: hosting) as? EditorTextView {
                 DebugCapture.typeIntoEditor(editor)
             }
+            // `SILVICS_SCROLLBARS=legacy`：先切滚动条再走最后一轮布局，宽度才会进排版。
+            if legacyScrollersRequested {
+                forceLegacyScrollers(in: hosting)
+                logScrollMetrics(in: hosting)
+            }
             forceLayout(hosting, label: "第 2 轮")
             dumpTree(hosting)
             render(hosting, size: size, path: path)
@@ -224,6 +229,53 @@ enum OffscreenCapture {
             dumpTree(sheet)
             render(sheet, size: size, path: path)
         }
+    }
+
+    // MARK: - 滚动条
+
+    static var legacyScrollersRequested: Bool {
+        ProcessInfo.processInfo.environment["SILVICS_SCROLLBARS"] == "legacy"
+    }
+
+    /// 仅取证（`SILVICS_SCROLLBARS=legacy`）：把窄的侧栏滚动视图切成经典式「始终显示」滚动条。
+    ///
+    /// 系统「显示滚动条 = 始终」时，滚动条会从右侧吃掉十几 pt（实测 17.5 pt），
+    /// 这正是 issue #66 里「模块栏 140 pt 文字被截」的前提。取证机是覆盖式滚动条，
+    /// 不滚动就不画、也不占宽，所以这里显式切成经典式。只改外观，不碰布局代码。
+    @MainActor
+    static func forceLegacyScrollers(in view: NSView) {
+        func walk(_ node: NSView) {
+            // 只切侧栏：模块栏 140 pt，列表栏最窄也 200 pt 以上。
+            if let scroll = node as? NSScrollView, scroll.frame.width <= 200 {
+                scroll.scrollerStyle = .legacy
+                scroll.tile()
+            }
+            for sub in node.subviews { walk(sub) }
+        }
+        walk(view)
+    }
+
+    /// 取证日志：滚动条吃掉的宽度、内容高 vs 可视高。拿它证明滚动条真的在、标签区真的溢出。
+    @MainActor
+    static func logScrollMetrics(in view: NSView) {
+        func walk(_ node: NSView) {
+            if let scroll = node as? NSScrollView, scroll.frame.width <= 260 {
+                let doc = scroll.documentView.map { describe($0.frame) } ?? "nil"
+                let content = describe(scroll.contentView.frame)
+                let scrollerWidth = scroll.verticalScroller.map { String(format: "%.1f", $0.frame.width) } ?? "nil"
+                let visible = scroll.documentVisibleRect.height
+                let documentHeight = scroll.documentView?.frame.height ?? 0
+                let knob = scroll.verticalScroller?.knobProportion ?? 0
+                log("侧栏滚动视图：外框 \(describe(scroll.frame))，内容视 \(content)，文档 \(doc)"
+                    + "，滚动条 \(scroll.scrollerStyle == .legacy ? "经典式" : "覆盖式")（宽 \(scrollerWidth) pt）"
+                    + "，是否可见 \(scroll.verticalScroller?.isHidden == false)，滑块占比 \(String(format: "%.2f", knob))"
+                    + "，吃掉 \(String(format: "%.1f", scroll.frame.width - scroll.contentView.frame.width)) pt，"
+                    + "可视高 \(String(format: "%.0f", visible)) pt / 内容高 \(String(format: "%.0f", documentHeight)) pt"
+                    + "（溢出 \(String(format: "%.0f", documentHeight - visible)) pt）")
+            }
+            for sub in node.subviews { walk(sub) }
+        }
+        walk(view)
     }
 
     /// 把布局推到底，并把「布局到底完成没有」的量写进日志。
