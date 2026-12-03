@@ -9,12 +9,13 @@ import Foundation
 /// - **行首缩进按「级」算，一级 = 2 个空格。** 行首缩进一律改写成「2 空格 × (级 - 1)」：
 ///   原来用 tab 或 3 个空格缩进的行（S51 / S54）Tab 之后也落在整齐的一级上，
 ///   不会出现「加了 2 个空格却没升级」的假动作（tab 是 1 个字符、4 个宽度）。
-/// - **列表 / 待办 / 有序最多到 `ListLayout.maxLevel` 级**（3 级 = 4 个空格），
-///   而且只有**上一行也是列表行**时才给第 3 级（那样它才是子项）；
+/// - **列表 / 待办 / 有序最多到 `ListLayout.maxLevel` 级**（5 级 = 8 个空格），
+///   而且从第 3 级起只有**上一行也是列表行**时才给（那样它才是子项）；
 ///   **标题、引用、普通段落只到第 2 级**（2 个空格）。理由都是同一条：
-///   4 个前导空格会让它们不再是它们 —— 标题与引用只认 ≤3 个前导空格（S53），
-///   其余情况 4 个空格是**缩进代码块**（CommonMark），`swift-markdown` 会把整行当代码上色。
-///   按一次 Tab 把列表项或段落变成代码块不算缩进。
+///   标题与引用只认 ≤3 个前导空格（S53），其余情况 4 个空格起是**缩进代码块**（CommonMark），
+///   `swift-markdown` 会把整行当代码上色。按一次 Tab 把标题或段落变成代码块不算缩进。
+///   列表行不受这条限制：行首缩进由 `MarkdownStyler` 的逐行扫描认（前缀正则 `^([ \t]*)`），
+///   6 / 8 个空格仍是嵌套列表，`spans.codeBlocks` 里没有它。
 /// - **围栏代码块里不做行级缩进**（那会改代码自己的层级），只在插入点补 2 个空格。
 ///   缩进代码块（4 个空格的段落）同理：它已经是代码，行级缩进没有意义。
 enum IndentCommand {
@@ -51,7 +52,7 @@ enum IndentCommand {
     ///
     /// - Parameters:
     ///   - codeBlocks: 当前正文的代码块区间（`EditorSpans.codeBlocks`，围栏块与缩进块都算）。
-    ///   - listMarkers: 当前正文解析出的列表标记。只有列表行能缩进到第 3 级。
+    ///   - listMarkers: 当前正文解析出的列表标记。只有列表行能缩进到第 3 级及更深。
     static func edit(
         in text: String,
         selection: NSRange,
@@ -92,7 +93,11 @@ enum IndentCommand {
                 : nonListMaxLevel
             let targetLevel: Int
             switch action {
-            case .indent: targetLevel = min(currentLevel + 1, maxLevel)
+            case .indent:
+                // 到顶了就不动，而且**永远不反向缩进**：比上限还深的行（粘贴进来的深缩进）
+                // 按原样留着。`min` 单独用时，第 3 级以上的非列表行会被算成 `min(4, 2) = 2`，
+                // 按一次 Tab 反而从 4 个空格缩回 2 个。
+                targetLevel = max(currentLevel, min(currentLevel + 1, maxLevel))
             case .outdent: targetLevel = max(currentLevel - 1, 1)
             }
             // Tab 只在真的升级时改正文（到顶了就不动，tab 与奇数个空格也不顺手归一）。
@@ -153,10 +158,10 @@ enum IndentCommand {
         )
     }
 
-    /// 这一行能不能嵌到第 3 级（4 个空格）。
+    /// 这一行能不能继续往深嵌（第 3 级起，最多到 `ListLayout.maxLevel`）。
     ///
-    /// 判据是「往上第一条非空行也是列表行」：`- 甲` 后面跟着 4 个空格的 `- 乙` 在 CommonMark 里
-    /// 是甲的子项；而标题、段落、或空行之后直接来一行 4 个空格缩进的东西，那是**缩进代码块**。
+    /// 判据是「往上第一条非空行也是列表行」：`- 甲` 后面跟着 4 / 6 / 8 个空格的 `- 乙` 在 CommonMark 里
+    /// 都是甲的子项；而标题、段落、或空行之后直接来一行 4 个空格缩进的东西，那是**缩进代码块**。
     /// 后者一旦被 Tab 造出来，`swift-markdown` 会把它当代码上色，列表符号与正文就变成两种排版。
     private static func canNest(in ns: NSString, at lineStart: Int, listMarkers: [ListMarker]) -> Bool {
         guard let previous = previousContentLineStart(in: ns, before: lineStart) else { return false }

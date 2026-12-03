@@ -52,11 +52,14 @@ enum ListLayout {
     /// 比标题和段落右移一截，用户看到的就是「前置空白」。
     static let indent: CGFloat = 0
 
-    /// 每深一级增加的缩进。第 2 级 18、第 3 级 36。
+    /// 每深一级增加的缩进。第 2 级 18、第 3 级 36，到第 5 级 72。
     static let levelStep: CGFloat = 18
 
-    /// 支持的最大层级。更深的缩进按第 3 级排（不做无限缩进）。
-    static let maxLevel = 3
+    /// 支持的最大层级。更深的缩进按第 5 级排（不做无限缩进）。
+    ///
+    /// 5 级 = 8 个前导空格（issue #66 追加需求）。列表行的前导空格由 `MarkdownStyler`
+    /// 的逐行扫描认（正则前缀是 `^([ \t]*)`），不受 CommonMark「4 个空格是缩进代码块」的限制。
+    static let maxLevel = 5
 
     /// 紧凑排版（AI 气泡）留出的左边距：装饰物挂在正文左缘左侧，边距给 0 会被裁掉。
     /// 正常排版靠 `textContainerInset`（28）留白，不读这个值。

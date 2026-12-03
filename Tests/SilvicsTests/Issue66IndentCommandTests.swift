@@ -8,7 +8,7 @@ import XCTest
 ///
 /// 规则表（与 `docs/acceptance/keys-…/report.md` 一致）：
 /// - 一级 = 2 个空格；行首缩进一律改写成「2 空格 × (级 - 1)」，tab 与 3 个空格都归一。
-/// - 列表 / 待办 / 有序到第 3 级（4 个空格，`ListLayout.maxLevel`）；
+/// - 列表 / 待办 / 有序到第 5 级（8 个空格，`ListLayout.maxLevel`），第 3 级起要求上一行也是列表行；
 ///   标题、引用、普通段落只到第 2 级（2 个空格）—— 4 个前导空格会让它们不再是它们（S53）。
 /// - 围栏代码块里不做行级缩进，只在插入点补 2 个空格。
 final class Issue66IndentCommandTests: XCTestCase {
@@ -88,30 +88,43 @@ final class Issue66IndentCommandTests: XCTestCase {
 
     // MARK: - 上限
 
-    func testTabStopsAtLevelThreeForListLines() {
-        XCTAssertNil(edit("- 甲\n    - 乙", caret: 4, .indent), "第 3 级到顶")
-        // 比第 3 级更深的缩进按第 3 级算：Tab 也不再加。
-        XCTAssertNil(edit("- 甲\n      - 乙", caret: 4, .indent), "再深也按第 3 级算")
-        XCTAssertNil(edit("- 甲\n    - [ ] 乙", caret: 4, .indent), "到顶了就不改正文，Tab 不再插字面 tab")
+    func testTabStopsAtLevelFiveForListLines() {
+        // 逐级往上：2 → 4 → 6 → 8 个空格，第 5 级到顶。
+        var text = "- 甲\n  - 乙"
+        for expected in ["- 甲\n    - 乙", "- 甲\n      - 乙", "- 甲\n        - 乙"] {
+            guard let edit = listEdit(text, caret: 4) else {
+                return XCTFail("「\(text.debugDescription)」还该能再升一级")
+            }
+            text = applied(text, edit)
+            XCTAssertEqual(text, expected)
+        }
+        XCTAssertNil(listEdit(text, caret: 4), "第 5 级（8 个空格）到顶，Tab 不改正文")
+        // 比上限还深的缩进（粘贴进来的）也不反向缩进：Tab 一个字符都不动。
+        XCTAssertNil(listEdit("- 甲\n          - 乙", caret: 4), "超过 5 级也不反向缩进")
+        XCTAssertNil(listEdit("- 甲\n        - [ ] 乙", caret: 4), "待办也到 5 级为止，Tab 不再插字面 tab")
     }
 
     /// 只吃 `IndentCommand` 的纯逻辑，不碰 `MarkdownStyler.analyze`（那条路径在本机测试宿主里
     /// 会撞上 `-[NSAnimation _runBlocking]` 的死锁，与 issue #66 无关）。
-    private func listEdit(_ text: String, caret: Int) -> IndentCommand.Edit? {
+    private func listEdit(
+        _ text: String,
+        caret: Int,
+        action: IndentCommand.Action = .indent
+    ) -> IndentCommand.Edit? {
         IndentCommand.edit(
             in: text,
             selection: NSRange(location: caret, length: 0),
-            action: .indent,
+            action: action,
             codeBlocks: [],
             listMarkers: MarkdownStyler.listMarkers(in: text)
         )
     }
 
-    func testLevelThreeNeedsAParentListItem() {
+    func testDeepLevelsNeedAParentListItem() {
         // 第 2 级（2 个空格）任何时候都给：2 个空格的段落、标题、引用都还是它们自己。
         // 插入点在列表行起点 = 6（`## 标题` 占 0–4，第 5 个字符是换行符，那一格算上一行）。
         XCTAssertEqual(applied("## 标题\n- 甲", listEdit("## 标题\n- 甲", caret: 6)), "## 标题\n  - 甲")
-        // 第 3 级（4 个空格）只有在「上一行也是列表行」时才是子项；标题 / 段落 / 空行之后
+        // 第 3 级起（4 个空格）只有在「上一行也是列表行」时才是子项；标题 / 段落 / 空行之后
         // 那一行 4 个空格是缩进代码块，`swift-markdown` 会把整行当代码上色。
         for text in ["## 标题\n  - 甲", "段落\n  - 甲", "\n  - 甲"] {
             let caret = (text as NSString).range(of: "- 甲").location
@@ -119,6 +132,39 @@ final class Issue66IndentCommandTests: XCTestCase {
         }
         // 上一行是列表行时可以嵌到第 3 级。
         XCTAssertEqual(applied("- 甲\n  - 乙", listEdit("- 甲\n  - 乙", caret: 4)), "- 甲\n    - 乙")
+        // 第 4 / 5 级同理：上一行是列表行（深层那一行）才给，否则停在 2 级。
+        XCTAssertEqual(applied("- 甲\n    - 乙", listEdit("- 甲\n    - 乙", caret: 4)), "- 甲\n      - 乙")
+        XCTAssertEqual(applied("- 甲\n      - 乙", listEdit("- 甲\n      - 乙", caret: 4)), "- 甲\n        - 乙")
+        for text in ["## 标题\n    - 甲", "段落\n      - 甲", "\n        - 甲"] {
+            let caret = (text as NSString).range(of: "- 甲").location
+            XCTAssertNil(
+                listEdit(text, caret: caret),
+                "「\(text.debugDescription)」的上一行不是列表行，不许再往上算"
+            )
+        }
+    }
+
+    /// 6 / 8 个空格在 CommonMark 里是缩进代码块，但它前面是列表行时就只是**更深的子项**。
+    ///
+    /// 一行代码都不能改：判据全在解析结果上（列表标记认出来、`codeBlocks` 里没有它）。
+    func testSixAndEightSpaceListLinesAreListsNotCodeBlocks() {
+        let text = "- 一级\n  - 二级\n    - 三级\n      - 四级\n        - 五级\n收尾"
+        XCTAssertEqual(MarkdownStyler.listMarkers(in: text).map(\.level), [1, 2, 3, 4, 5])
+        XCTAssertEqual(MarkdownStyler.analyze(text).codeBlocks, [], "五级嵌套列表不是代码块")
+        // 单独一段 6 / 8 个空格的正文仍然是缩进代码块（那条限制还在，别被上面的用例带没）。
+        XCTAssertFalse(MarkdownStyler.analyze("甲\n\n      乙").codeBlocks.isEmpty)
+    }
+
+    func testShiftTabWalksAllTheWayBackFromLevelFive() {
+        var text = "- 甲\n        - 乙"
+        for expected in ["- 甲\n      - 乙", "- 甲\n    - 乙", "- 甲\n  - 乙", "- 甲\n- 乙"] {
+            guard let edit = listEdit(text, caret: 4, action: .outdent) else {
+                return XCTFail("「\(text.debugDescription)」还该能再退一级")
+            }
+            text = applied(text, edit)
+            XCTAssertEqual(text, expected)
+        }
+        XCTAssertNil(listEdit(text, caret: 4, action: .outdent), "第 1 级上 ⇧Tab 不改正文")
     }
 
     func testTabStopsAtLevelTwoForHeadingQuoteAndParagraph() {

@@ -207,6 +207,7 @@ enum DebugCapture {
             case "image-demo": seedImageNoteDemo(app)
             case "fence-demo": seedFenceDemo(app)
             case "keys-demo": seedKeyDemo(app)
+            case "lv5-demo": seedLevelFiveDemo(app)
             case "inline-images": seedInlineImagesDemo(app, editable: false)
             case "inline-images-note": seedInlineImagesDemo(app, editable: true)
             case "ai-link-demo": seedAIWikiLinkDemo(app)
@@ -1411,6 +1412,7 @@ enum DebugCapture {
         case "image-source": runImageSourceSelfTest(app)
         case "prefix-edit": runPrefixEditSelfTest(app)
         case "keys", "indent": runKeySelfTest(app)
+        case "lv5": runLevelFiveTabSelfTest(app)
         case "fence-caret": runFenceCaretSelfTest(app)
         default: return
         }
@@ -2451,6 +2453,133 @@ enum DebugCapture {
 
     光标停在这里。
     """#
+
+    /// 仅取证：`SILVICS_SHOW=lv5-demo` 建两篇笔记，验证列表行缩进到第 5 级（issue #66 追加需求）。
+    ///
+    /// - 「五级嵌套演示」：一行一级、缩进 0/2/4/6/8 个空格，看标记与左缘是不是逐级 18 pt。
+    /// - 「五级缩进演示」：两行一级列表，`SILVICS_SELFTEST=lv5` 在这上面逐次按 Tab。
+    @MainActor
+    private static func seedLevelFiveDemo(_ app: AppState) {
+        let demos: [(title: String, body: String)] = [
+            ("五级嵌套演示", """
+            ## 五级嵌套
+            - 一级：与标题同左缘
+              - 二级：右移一格
+                - 三级：再右移一格
+                  - 四级：6 个空格
+                    - 五级：8 个空格
+            收尾段落：光标停在这里。
+
+            """),
+
+            ("五级缩进演示", """
+            - 一级甲
+            - 一级乙
+
+            光标停在这里。
+
+            """),
+        ]
+        for demo in demos {
+            if let existing = app.summaries.first(where: { $0.title == demo.title }) {
+                app.select(existing.id)
+            } else if let note = app.createNote(title: demo.title) {
+                app.select(note.id)
+            } else {
+                continue
+            }
+            app.bodyDidChange(demo.body)
+            app.flushPendingSave()
+        }
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+        // `SILVICS_SELECT` 在 `applyShowFlag` 之前就跑了，这里要再给一次（同 `seedIndentDemo`）。
+        if let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT"],
+           let match = app.summaries.first(where: { $0.title.contains(keyword) }) {
+            app.select(match.id)
+        } else if let target = app.summaries.first(where: { $0.title == "五级缩进演示" }) {
+            app.select(target.id)
+        }
+    }
+
+    /// `SILVICS_SELFTEST=lv5`：在「五级缩进演示」的第二行上连按 6 次 Tab。
+    ///
+    /// 每一步都打三处真值：行首缩进字符数 / `ListMarker.level` / 正文左缘 px，
+    /// 外加「这一行在不在 `codeBlockRanges` 里」与正文字号 —— 4 个以上前导空格在 CommonMark 里
+    /// 是缩进代码块，这里要证明第 4 / 5 级没有掉进那条分支（不是代码字体、没有代码底色、Tab 也照常缩进）。
+    ///
+    /// 配 `SILVICS_SHOW=lv5-demo`；`SILVICS_CAPTURE=<前缀>.png` 出 7 张图（`-lv5-tab-0` … `-tab-6`），
+    /// 第 0 张是起点，第 5 张是第 5 级，第 6 张是「到顶后再按一次，正文一个字不改」。
+    @MainActor
+    private static func runLevelFiveTabSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) {
+            print("[lv5] \(line)")
+            fflush(stdout)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+
+            let anchor = "一级乙"
+            guard let line = lineStart(anchoredOn: anchor, in: editor.string) else {
+                log("正文里没有「\(anchor)」这一行，先跑 SILVICS_SHOW=lv5-demo")
+                return
+            }
+            let startCaret = bodyStart(ofLineAt: line, in: editor.string)
+            await placeCaret(in: editor, at: startCaret, then: window)
+            let startFont = editor.textStorage?.attribute(.font, at: startCaret, effectiveRange: nil) as? NSFont
+            log("起点 级=1 正文x=\(String(format: "%.1f", bodyX(in: editor, at: startCaret)))"
+                + " 字号=\(startFont?.pointSize ?? -1) 行=\(lineText(at: line, in: editor.string).debugDescription)")
+            capture("lv5-tab-0")
+
+            for step in 1...6 {
+                let before = editor.string
+                press(keyTab, in: editor)
+                await settle(editor)
+                let text = editor.string
+                let start = lineStart(anchoredOn: anchor, in: text) ?? line
+                let marker = MarkdownStyler.listMarkers(in: text).first { $0.markerRange.location == start }
+                let bodyIndex = start + (marker?.markerRange.length ?? 0)
+                let ns = text as NSString
+                let paragraph = ns.paragraphRange(for: NSRange(location: min(start, max(0, ns.length - 1)), length: 0))
+                let inCode = editor.codeBlockRanges.contains {
+                    paragraph.location < $0.location + $0.length && $0.location < paragraph.location + paragraph.length
+                }
+                let font = editor.textStorage?.attribute(.font, at: bodyIndex, effectiveRange: nil) as? NSFont
+                log(
+                    "第\(step)次 Tab 缩进=\(marker?.indentChars ?? -1) 空格 级=\(marker?.level ?? -1)"
+                    + " 正文x=\(String(format: "%.1f", bodyX(in: editor, at: bodyIndex)))"
+                    + " 在代码块=\(inCode) 字号=\(font?.pointSize ?? -1)"
+                    + " 长度差=\(signed((text as NSString).length - (before as NSString).length))"
+                    + " 行=\(lineText(at: start, in: text).debugDescription)"
+                )
+                capture("lv5-tab-\(step)")
+            }
+            app.bodyDidChange(editor.string)
+            app.flushPendingSave()
+            log("结束 正文=\(editor.string.debugDescription)")
+        }
+    }
+
+    /// 某个字符在编辑区坐标里的 x（px）。绝对位置含容器留白，报告里只用它算级差。
+    @MainActor
+    private static func bodyX(in editor: EditorTextView, at index: Int) -> CGFloat {
+        let ns = editor.string as NSString
+        guard ns.length > 0, let window = editor.window else { return -1 }
+        let clamped = min(max(0, index), ns.length - 1)
+        let screen = editor.firstRect(
+            forCharacterRange: NSRange(location: clamped, length: 1), actualRange: nil
+        )
+        let inWindow = window.convertPoint(fromScreen: NSPoint(x: screen.minX, y: screen.midY))
+        return editor.convert(inWindow, from: nil).x
+    }
 
     /// `SILVICS_SELFTEST=fence-caret`：围栏行在渲染态折殁，光标进去才露出原文（S65 / S83）。
     ///

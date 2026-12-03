@@ -213,7 +213,9 @@ final class Issue50Tests: XCTestCase {
         XCTAssertEqual(ListLayout.offset(level: 1), 0, "第 1 级不留额外缩进")
         XCTAssertEqual(ListLayout.offset(level: 2), ListLayout.levelStep)
         XCTAssertEqual(ListLayout.offset(level: 3), ListLayout.levelStep * 2)
-        XCTAssertEqual(ListLayout.offset(level: 9), ListLayout.levelStep * 2, "超过上限按第 3 级排")
+        XCTAssertEqual(ListLayout.offset(level: 4), ListLayout.levelStep * 3)
+        XCTAssertEqual(ListLayout.offset(level: 5), ListLayout.levelStep * 4, "第 5 级 72 pt（issue #66）")
+        XCTAssertEqual(ListLayout.offset(level: 9), ListLayout.levelStep * 4, "超过上限按第 5 级排")
     }
 
     // MARK: - 多级缩进
@@ -223,11 +225,50 @@ final class Issue50Tests: XCTestCase {
         XCTAssertEqual(ListLayout.level(forIndent: "  "), 2, "2 个空格算一级")
         XCTAssertEqual(ListLayout.level(forIndent: "\t"), 2, "1 个 tab 算一级")
         XCTAssertEqual(ListLayout.level(forIndent: "    "), 3)
-        XCTAssertEqual(ListLayout.level(forIndent: "      "), 3, "再深也按第 3 级排")
+        XCTAssertEqual(ListLayout.level(forIndent: "      "), 4, "6 个空格是第 4 级")
+        XCTAssertEqual(ListLayout.level(forIndent: "        "), 5, "8 个空格是第 5 级")
+        XCTAssertEqual(ListLayout.level(forIndent: "          "), 5, "再深也按第 5 级排")
 
-        let text = "- 一级\n  - 二级\n    - 三级"
+        let text = "- 一级\n  - 二级\n    - 三级\n      - 四级\n        - 五级"
         let levels = MarkdownStyler.listMarkers(in: text).map(\.level)
-        XCTAssertEqual(levels, [1, 2, 3])
+        XCTAssertEqual(levels, [1, 2, 3, 4, 5])
+    }
+
+    /// 第 4 / 5 级（6 / 8 个空格）仍是列表：正文按级右移，字体不是代码字体。
+    func testFiveLevelNestedListIsIndentedPerLevelAndNotCode() {
+        let text = "- 一级\n  - 二级\n    - 三级\n      - 四级\n        - 五级\n收尾"
+        XCTAssertEqual(MarkdownStyler.analyze(text).codeBlocks, [], "五级嵌套列表不是代码块")
+        let (editor, _, _) = makeEditor(text, caretLine: 5)
+        editor.layoutSubtreeIfNeeded()
+        var first: CGFloat?
+        var previous: CGFloat?
+        for level in 0..<5 {
+            guard let x = bodyStartX(editor, line: level) else {
+                return XCTFail("量不到第 \(level + 1) 级正文的左缘")
+            }
+            if let first {
+                // 绝对位置含容器留白，只能比相对位移。
+                XCTAssertEqual(
+                    x - first, ListLayout.levelStep * CGFloat(level), accuracy: 0.5,
+                    "第 \(level + 1) 级比第 1 级右移 \(level) 格"
+                )
+            } else {
+                first = x
+            }
+            if let previous {
+                XCTAssertEqual(x - previous, ListLayout.levelStep, accuracy: 0.5, "每级相差一格")
+            }
+            previous = x
+        }
+        // 深层那两行的字仍是正文字体：代码块会整段换成 `Theme.codeFont`。
+        for line in [3, 4] {
+            let start = paragraphStart(text, line: line)
+            let bodyIndex = start + (MarkdownStyler.listMarkers(in: text)
+                .first { $0.markerRange.location == start }?.markerRange.length ?? 0)
+            let font = editor.textStorage?.attribute(.font, at: bodyIndex, effectiveRange: nil) as? NSFont
+            XCTAssertEqual(font?.pointSize, Theme.bodySize, "第 \(line + 1) 级正文用正文字号，不是代码字号")
+        }
+        XCTAssertEqual(editor.string, text, "层级只改属性，正文一个字符不动")
     }
 
     func testNestedListIsIndentedPerLevel() {
