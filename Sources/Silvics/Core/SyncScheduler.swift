@@ -15,11 +15,18 @@ enum SyncScheduler {
     /// 失焦同步的节流：距上次至少 5 分钟，同样走 `shouldRun` 判定。
     static let resignActiveIntervalMinutes = 5
 
-    /// 演示模式：`SILVICS_NO_SYNC=1`。
+    /// 演示模式（`SILVICS_NO_SYNC=1`）与测试进程：后台同步一律不跑。
     ///
     /// 沙箱库挡不住后台同步开关（它在 UserDefaults 里），所以演示与取证启动必须带这个变量。
-    /// 全仓只有这里读它，别处一律读这个属性，不要各判一遍。
-    static let isSuppressed = ProcessInfo.processInfo.environment["SILVICS_NO_SYNC"] == "1"
+    /// 测试进程同理：它跑的是临时库与临时 vault，定时同步会把演示数据推到真实远端（issue #70）。
+    /// 全仓只有这里判抑制，别处一律读这个属性，不要各判一遍。
+    static let isSuppressed: Bool = {
+        if ProcessInfo.processInfo.environment["SILVICS_NO_SYNC"] == "1" { return true }
+        #if DEBUG
+        if TestEnvironment.isRunningTests() { return true }
+        #endif
+        return false
+    }()
 
     static func backoff(failures: Int) -> TimeInterval {
         guard failures > 0 else { return 0 }

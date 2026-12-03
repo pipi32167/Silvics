@@ -202,11 +202,14 @@ final class AppState: ObservableObject {
         // 仅 DEBUG：`SILVICS_VAULT` / `SILVICS_REMOTE` 必须比 `healFromVault` 早一步生效。
         // 自愈里的「库空就从 vault 重建」读的是 repo 当前的 vault 目录：晚一步就是拿设置里
         // 上一次留下的目录建库，沙箱取证会把生产 vault 的笔记导进沙箱库（issue #70 验收实测）。
-        var launchSettings = syncSettings
-        if DebugCapture.applyLaunchVaultOverride(&launchSettings) {
-            syncSettings = launchSettings
-            launchSettings.save()
-            repo.vaultURL = launchSettings.vaultURL
+        //
+        // 测试进程在这一步换成临时 vault，且不写 UserDefaults（`persist` 为 false）：
+        // 去数真实的 `~/Documents/Silvics Vault` 会挂住整个测试进程（issue #70）。
+        let launch = DebugCapture.launchSyncSettings(syncSettings)
+        if launch.touched {
+            syncSettings = launch.settings
+            if launch.persist { launch.settings.save() }
+            repo.vaultURL = launch.settings.vaultURL
         }
         #endif
         healFromVault()

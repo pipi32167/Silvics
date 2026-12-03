@@ -54,10 +54,16 @@ struct GRDBNoteRepository: NoteRepository {
     var journalScanMentions: Bool = false
 
     /// `vaultURL` 不传时取同步设置里的目录（默认 `~/Documents/Silvics Vault`）。
-    /// **测试必须传临时目录**，否则会往用户文档目录写东西。
+    /// **测试必须传临时目录**，否则会往用户文档目录写东西；测试进程没传时兜底到
+    /// `TestEnvironment` 的临时 vault。
     init(db: AppDatabase, vaultURL: URL? = nil) {
         self.db = db
+        #if DEBUG
+        // 测试进程：没显式传目录时也不能落用户的真实 vault（issue #70）。
+        self.vaultURL = vaultURL ?? TestEnvironment.vaultURL() ?? SyncSettings.load().vaultURL
+        #else
         self.vaultURL = vaultURL ?? SyncSettings.load().vaultURL
+        #endif
     }
 
     // MARK: - 读

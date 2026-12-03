@@ -32,11 +32,10 @@ final class AppDatabase {
 
     static func makeOnDisk() throws -> AppDatabase {
         #if DEBUG
-        // 仅 DEBUG：`SILVICS_DB=<路径>` 换库。离屏取证要一份不掺本机真库的数据，
-        // 也不该把演示笔记写进用户库。不设这个变量时行为与原来一致。
-        if let raw = ProcessInfo.processInfo.environment["SILVICS_DB"],
-           !raw.trimmingCharacters(in: .whitespaces).isEmpty {
-            let url = URL(fileURLWithPath: (raw as NSString).expandingTildeInPath)
+        // 仅 DEBUG：库文件位置覆盖。显式 `SILVICS_DB=<路径>` 换库（离屏取证要一份不掺本机
+        // 真库的数据）；测试进程没有显式值时落本进程临时库（见 `TestEnvironment`，
+        // issue #70）。都不适用时行为与原来一致。
+        if let url = TestEnvironment.databaseURL() {
             try FileManager.default.createDirectory(
                 at: url.deletingLastPathComponent(), withIntermediateDirectories: true
             )

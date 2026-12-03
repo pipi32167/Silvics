@@ -1783,6 +1783,38 @@ enum DebugCapture {
         return touched
     }
 
+    /// 启动期最终要用的同步设置：环境变量覆盖 + 测试进程的临时 vault。
+    ///
+    /// `AppState.init` 在 `healFromVault` 之前调一次。纯参数进、参数出，单测能直接判；
+    /// 改 `repo.vaultURL` 与落盘由 `AppState.init` 按 `persist` 做。
+    ///
+    /// 测试进程里 `persist` 为 false：`UserDefaults` 里的设置读出来什么样就保持什么样，
+    /// 临时 vault 只在本进程内存里生效（issue #70）。
+    struct LaunchSync: Equatable {
+        var settings: SyncSettings
+        /// 动过设置。没动就什么都不用做。
+        var touched: Bool
+        /// 要不要写进 UserDefaults。
+        var persist: Bool
+    }
+
+    static func launchSyncSettings(
+        _ current: SyncSettings,
+        environment: [String: String] = ProcessInfo.processInfo.environment,
+        testRoot: URL = TestEnvironment.defaultRoot
+    ) -> LaunchSync {
+        var settings = current
+        var touched = applyLaunchVaultOverride(&settings, environment: environment)
+        // 测试进程的临时 vault 只在内存里生效；取证启动（不是测试进程）的覆盖照旧落盘。
+        let isRunningTests = TestEnvironment.isRunningTests(environment: environment)
+        if isRunningTests,
+           let testVault = TestEnvironment.vaultURL(environment: environment, root: testRoot) {
+            settings.vaultPath = testVault.path
+            touched = true
+        }
+        return LaunchSync(settings: settings, touched: touched, persist: touched && !isRunningTests)
+    }
+
     /// `SILVICS_VAULT` / `SILVICS_REMOTE` 写进同步设置。
     ///
     /// `SILVICS_VAULT` 正常已经在 `AppState.init` 里生效（见 `applyLaunchVaultOverride`），
