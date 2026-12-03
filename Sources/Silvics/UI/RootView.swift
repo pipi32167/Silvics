@@ -319,6 +319,8 @@ private struct EditorPane: View {
             vaultURL: app.vaultURL,
             onChange: { text in app.bodyDidChange(text) },
             onTaskStatusChange: { id, status in app.setTaskStatus(id: id, status: status) },
+            onNewTask: { title in app.createTaskForTodoTitle(title) },
+            onConvertTodoToTask: { line in app.convertTodoToTask(lineIndex: line) },
             completionProvider: { query, limit in app.completionItems(query: query, limit: limit) },
             onCreateNote: { title in app.createIfNeeded(title: title) },
             onOpenLink: { title in app.openTitle(title) },

@@ -108,6 +108,17 @@ struct SilvicsApp: App {
                 }
                 .disabled(app.current?.type != NoteTypes.journalID)
 
+                // 「转为待办」要读插入点所在行，只能沿响应链交给编辑器（⌘ 命令项与右键菜单同一个动作）。
+                Button("转为待办") {
+                    NSApp.sendAction(#selector(EditorTextView.convertTodoToTask(_:)), to: nil, from: nil)
+                }
+                .disabled(app.current?.type != NoteTypes.journalID)
+
+                Button("把本篇的行内待办全部转为待办") {
+                    app.convertAllTodosToTasks()
+                }
+                .disabled(app.current?.type != NoteTypes.journalID)
+
                 Divider()
 
                 Button("立即保存") {

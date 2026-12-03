@@ -1427,6 +1427,78 @@ final class AppState: ObservableObject {
         isCompletionVisible = visible
     }
 
+    // MARK: - 待办（issue #70 第 3b 步）
+
+    /// 悬空任务行点「新建待办」：用这一行的标题建待办（§6.3、T28）。
+    ///
+    /// 这一行本身不改：`[[标题]]` 解析到新建的待办后，勾选态与状态由 `taskRowTable`
+    /// 刷新带出来。重名时不建，状态栏里给出原因（「指向已有」放到第 4 步的面板里）。
+    func createTaskForTodoTitle(_ title: String) {
+        flushPendingSave()
+        do {
+            let task = try repo.createTodoTask(title: title)
+            loadAll()
+            statusMessage = "已新建待办《\(task.title)》。"
+        } catch {
+            statusMessage = "新建待办失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 「转为待办」：把光标所在的行内待办转成待办（§6.5、T20 / T21）。
+    ///
+    /// - Parameter lineIndex: 正文里的行号，由编辑器给（右键菜单按命中的那一行算）。
+    func convertTodoToTask(lineIndex: Int) {
+        convertTodosToTasks(lineIndices: [lineIndex])
+    }
+
+    /// 「把本篇的行内待办全部转为待办」：逐条执行，最后报成功与跳过的条数（§6.5）。
+    func convertAllTodosToTasks() {
+        convertTodosToTasks(lineIndices: nil)
+    }
+
+    /// 转换的公共部分：建待办、换正文、报结果。
+    ///
+    /// 正文一旦有改动就整篇落库、再让编辑器按 `bodyRevision` 接：那条路走 `applyExternalText`，
+    /// 撤销栈以新正文为新起点（§6.5、issue #35）。
+    private func convertTodosToTasks(lineIndices: [Int]?) {
+        flushPendingSave()
+        guard var note = current else { return }
+        do {
+            let result = try repo.convertInlineTodos(in: note, lineIndices: lineIndices)
+            if result.body != note.body {
+                note.body = result.body
+                let saved = try repo.save(note)
+                lastSavedBody = saved.body
+                current = saved
+                loadAll()
+                selection = saved.id
+                loadNote(id: saved.id)
+            }
+            statusMessage = conversionStatus(result, all: lineIndices == nil)
+        } catch {
+            statusMessage = "转为待办失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 状态栏文案。界面文案一律「待办」，数据与代码里叫 task（§10.1）。
+    private func conversionStatus(_ result: TodoConversion.Result, all: Bool) -> String {
+        let converted = result.created
+        let skipped = result.skipped
+        if all {
+            return "已转 \(converted.count) 条为待办，跳过 \(skipped.count) 条。"
+        }
+        if let title = converted.first {
+            return "已转为待办《\(title)》。"
+        }
+        guard let first = skipped.first else { return "这一行没有行内待办。" }
+        switch first.reason {
+        case .duplicate:
+            return "已有同名待办《\(first.title)》。"
+        case .unwrappable:
+            return "《\(first.title)》里有 [ ] | 这类字符，包不进双链，没有转。"
+        }
+    }
+
     func clearStatus() {
         statusMessage = nil
     }

@@ -17,6 +17,8 @@ struct TaskRowRef: Equatable {
     var lineIndex: Int
     /// 列表标记到文字起点的区间（`- [ ] `），整篇 UTF-16 偏移。
     var markerRange: NSRange
+    /// `[[ ]]` 本身在整篇正文里的区间。悬空行的「新建待办」按它定位到链接文字之后（§6.3）。
+    var linkRange: NSRange
     /// 原文方括号里的字符。`[x]` 为 true；判断状态不读它。
     var checked: Bool
     /// `[[ ]]` 里的目标标题（不是显示名）。
@@ -79,6 +81,7 @@ enum TaskRefs {
             return TaskRowRef(
                 lineIndex: line.lineIndex,
                 markerRange: line.markerRange,
+                linkRange: line.link.nsRange(in: body),
                 checked: line.checked,
                 target: line.link.target,
                 taskId: record?.id,

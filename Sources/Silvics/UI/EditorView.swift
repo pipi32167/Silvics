@@ -53,6 +53,57 @@ final class TodoCheckbox: NSButton {
     }
 }
 
+/// 悬空任务行行尾的「新建待办」入口（§6.3、T28）。
+///
+/// 与 `TodoCheckbox` 一样是浮层：正文一个字符不改，只在渲染态挂一个可点的文字按钮。
+/// 位置由 `EditorTextView` 按 `[[ ]]` 的文字末段算；字阶取 `Tokens.TypeScale.label`，
+/// 颜色取现有的 `Theme.secondaryText`，不新增语义色。
+final class NewTaskButton: NSButton {
+
+    /// 按钮文案。宽度也按它量（`measuredSize`），两处只能有一份。
+    static let title = "新建待办"
+
+    /// 该行行首的字符偏移。点击时按它定位这一行。
+    var lineLocation: Int = 0
+
+    /// 这一行 `[[ ]]` 里的标题。建待办把它当标题。
+    var targetTitle: String = ""
+
+    /// 按钮尺寸。`NSButton.sizeToFit` 要实例，排位置时要先知道尺寸再决定建不建控件。
+    /// 只跟字阶走，与行内容无关，量一次就够。
+    static let measuredSize = NSSize(
+        width: ceil(attributedTitle(size: Tokens.TypeScale.label.size).size().width) + 2,
+        height: ceil(attributedTitle(size: Tokens.TypeScale.label.size).size().height) + 2
+    )
+
+    private static func attributedTitle(size: CGFloat) -> NSAttributedString {
+        NSAttributedString(string: title, attributes: [
+            .font: NSFont.systemFont(ofSize: size, weight: .medium),
+            .foregroundColor: Theme.secondaryText,
+        ])
+    }
+
+    init() {
+        super.init(frame: NSRect(origin: .zero, size: Self.measuredSize))
+        setButtonType(.momentaryChange)
+        isBordered = false
+        imagePosition = .noImage
+        focusRingType = .none
+        alignment = .left
+        attributedTitle = Self.attributedTitle(size: Tokens.TypeScale.label.size)
+        toolTip = "用这一行的标题新建待办"
+        setAccessibilityLabel(Self.title)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    override func resetCursorRects() {
+        super.resetCursorRects()
+        addCursorRect(bounds, cursor: .pointingHand)
+    }
+}
+
 /// 编辑用的 NSTextView，处理 Markdown 链接、编辑快捷键与渲染装饰。
 final class EditorTextView: NSTextView {
 
@@ -113,6 +164,12 @@ final class EditorTextView: NSTextView {
             return canUndoAction?() ?? false
         case #selector(redo(_:)):
             return canRedoAction?() ?? false
+        case #selector(convertTodoToTask(_:)):
+            return isEditable && canConvertTodoAtCaret
+        case #selector(convertTodoToTaskAtLine(_:)):
+            // 右键菜单的项按命中的那一行判，不是插入点。
+            guard let line = menuItem.representedObject as? Int else { return false }
+            return isEditable && isConvertibleTodoLine(line)
         default:
             return super.validateMenuItem(menuItem)
         }
@@ -124,6 +181,8 @@ final class EditorTextView: NSTextView {
             return canUndoAction?() ?? false
         case #selector(redo(_:)):
             return canRedoAction?() ?? false
+        case #selector(convertTodoToTask(_:)):
+            return isEditable && canConvertTodoAtCaret
         default:
             return super.validateUserInterfaceItem(item)
         }
@@ -228,6 +287,12 @@ final class EditorTextView: NSTextView {
 
     /// 任务行复选框被点：回调任务 id 与要写入的新状态。由 `Coordinator` 接到 `AppState`。
     var onTaskToggle: ((String, TaskStatus) -> Void)?
+
+    /// 悬空任务行的「新建待办」被点：用 `[[ ]]` 里的标题建待办（§6.3）。
+    var onNewTask: ((String) -> Void)?
+
+    /// 「转为待办」：转换正文里这一行的行内待办（§6.5）。参数是行号。
+    var onConvertTodoToTask: ((Int) -> Void)?
 
     /// 标记与当前正文是否还能对上：长度一致，且每行首偏移确实落在段落起始位置。
     ///
@@ -502,6 +567,13 @@ final class EditorTextView: NSTextView {
 
     /// 待办行左侧的可点方框。键是行首偏移，位置每次重排。
     private var todoCheckboxes: [Int: TodoCheckbox] = [:]
+
+    /// 悬空任务行行尾的「新建待办」。键也是行首偏移。
+    private var newTaskButtons: [Int: NewTaskButton] = [:]
+
+    /// 已画出的「新建待办」数量（测试与取证用）。
+    var newTaskButtonCount: Int { newTaskButtons.count }
+
     private var isLayingOutCheckboxes = false
     private var scrollObserver: NSObjectProtocol?
     /// ⌘ 变化的监听。挂在本进程的事件流上，不依赖第一响应者（issue #8）。
@@ -614,6 +686,78 @@ final class EditorTextView: NSTextView {
             checkbox.removeFromSuperview()
             todoCheckboxes.removeValue(forKey: key)
         }
+
+        relayoutNewTaskButtons(rows: taskRowAt, wanted: wanted, visible: visible)
+    }
+
+    /// 悬空任务行行尾的「新建待办」：位置跟链接文字的末段走，可见范围内才建控件。
+    ///
+    /// 与复选框同一批行（`wanted`）：光标段落与源码态都不挂——光标一进这一行就露源码，
+    /// 那时按钮会压在原文上。
+    private func relayoutNewTaskButtons(
+        rows: [Int: TaskRowRef],
+        wanted: [ListMarker],
+        visible: NSRect
+    ) {
+        let size = NewTaskButton.measuredSize
+        var keep: Set<Int> = []
+        for marker in wanted {
+            let location = marker.markerRange.location
+            // 已解析到待办的行不挂：这一行已经有复选框。
+            guard let row = rows[location], row.isDangling else { continue }
+            guard let text = lastSegmentFrame(for: row.linkRange) else { continue }
+            // 长标题会把入口顶出正文区：宁可贴到右缘，也不要让它看不见。
+            let x = min(text.maxX + ListLayout.markerGap, max(text.minX, bounds.width - size.width - 4))
+            let box = NSRect(x: x, y: text.midY - size.height / 2, width: size.width, height: size.height)
+            guard box.intersects(visible) else { continue }
+            keep.insert(location)
+
+            let button = newTaskButtons[location] ?? makeNewTaskButton(at: location)
+            button.targetTitle = row.target
+            button.setAccessibilityLabel("\(NewTaskButton.title)《\(row.target)》")
+            if button.frame != box { button.frame = box }
+        }
+
+        for (key, button) in newTaskButtons where !keep.contains(key) {
+            button.removeFromSuperview()
+            newTaskButtons.removeValue(forKey: key)
+        }
+    }
+
+    private func makeNewTaskButton(at lineLocation: Int) -> NewTaskButton {
+        let button = NewTaskButton()
+        button.lineLocation = lineLocation
+        button.target = self
+        button.action = #selector(newTaskButtonClicked(_:))
+        addSubview(button)
+        newTaskButtons[lineLocation] = button
+        return button
+    }
+
+    @objc private func newTaskButtonClicked(_ sender: NewTaskButton) {
+        guard isEditable, let row = taskRowByLocation[sender.lineLocation], row.isDangling else { return }
+        onNewTask?(row.target)
+    }
+
+    /// 一个区间最后一个视觉片段的矩形（视图坐标，已含 `textContainerOrigin`）。
+    /// 行尾的「新建待办」按它定位：软换行时挂在最后一个片段后面。
+    private func lastSegmentFrame(for range: NSRange) -> NSRect? {
+        guard let manager = textLayoutManager,
+              let storage = textStorage, storage.length > 0,
+              range.length > 0, range.location >= 0,
+              NSMaxRange(range) <= storage.length else { return nil }
+        let document = manager.documentRange
+        guard let start = manager.location(document.location, offsetBy: range.location),
+              let end = manager.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end) else { return nil }
+        manager.ensureLayout(for: textRange)
+        var last: NSRect?
+        manager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+            if last == nil || frame.maxY > last!.maxY { last = frame }
+            return true
+        }
+        guard let frame = last else { return nil }
+        return frame.offsetBy(dx: textContainerOrigin.x, dy: textContainerOrigin.y)
     }
 
     private func makeTodoCheckbox(at lineLocation: Int) -> TodoCheckbox {
@@ -654,6 +798,79 @@ final class EditorTextView: NSTextView {
         // `didChangeText` 之后 Coordinator 还会整体 restyle 一次，这次只是让浮层不等它。
         setListMarkers(MarkdownStyler.listMarkers(in: string), parsedFrom: string)
         return true
+    }
+
+    // MARK: 转为待办（§6.5）
+
+    /// 插入点所在的行号（从 0 开始）。与 `JournalTodos.Item.lineIndex` 同一口径：
+    /// 按 `\n` 分行，不认软换行。
+    var caretLineIndex: Int { lineIndex(atCharacter: selectedRange().location) }
+
+    /// 行号 → 行内待办的文字。
+    ///
+    /// 口径就是 `JournalTodos.items`（与融合、侧栏计数同一份行解析），扣掉两类不算的：
+    /// 围栏代码块里的、已经是任务行的（含悬空行）——后者再转一次就会变 `[[[[]] ]]`。
+    private var inlineTodoLines: [Int: String] {
+        let taskLines = taskRowsMatchCurrentText ? Set(taskRows.map(\.lineIndex)) : []
+        var out: [Int: String] = [:]
+        for item in JournalTodos.items(in: string, skippingLines: taskLines) {
+            out[item.lineIndex] = item.text
+        }
+        return out
+    }
+
+    /// 这一行能不能「转为待办」。
+    func isConvertibleTodoLine(_ lineIndex: Int) -> Bool {
+        inlineTodoLines[lineIndex] != nil
+    }
+
+    /// 光标所在行能不能「转为待办」。菜单项可用状态与动作都看它。
+    var canConvertTodoAtCaret: Bool { isConvertibleTodoLine(caretLineIndex) }
+
+    /// 「转为待办」：把插入点所在行的行内待办转成待办。菜单与右键菜单共用这一条。
+    ///
+    /// 正文不改写：只报行号，建待办与换正文都在上层（`AppState` → `repo.convertInlineTodos`），
+    /// 换完的正文走 `applyExternalText`（§6.5）。
+    @objc func convertTodoToTask(_ sender: Any?) {
+        guard isEditable, canConvertTodoAtCaret else { return }
+        onConvertTodoToTask?(caretLineIndex)
+    }
+
+    /// 右键菜单的「转为待办」：右键不动插入点，行号在 `representedObject` 里。
+    @objc private func convertTodoToTaskAtLine(_ sender: NSMenuItem) {
+        guard isEditable, let line = sender.representedObject as? Int,
+              isConvertibleTodoLine(line) else { return }
+        onConvertTodoToTask?(line)
+    }
+
+    /// 右键菜单：在 `NSTextView` 默认那套（剪切 / 拷贝 / 拼写）前面加「转为待办」。
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let menu = super.menu(for: event)
+        guard isEditable, let menu else { return menu }
+        let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+        let item = NSMenuItem(
+            title: "转为待办",
+            action: #selector(convertTodoToTaskAtLine(_:)),
+            keyEquivalent: ""
+        )
+        item.target = self
+        item.representedObject = index == NSNotFound ? nil : lineIndex(atCharacter: index)
+        menu.insertItem(item, at: 0)
+        menu.insertItem(.separator(), at: 1)
+        return menu
+    }
+
+    /// 字符偏移 → 行号。右键命中的那一行可能不是插入点所在行。
+    private func lineIndex(atCharacter location: Int) -> Int {
+        let ns = string as NSString
+        let clamped = min(max(0, location), ns.length)
+        var line = 0
+        var index = 0
+        while index < clamped {
+            if ns.character(at: index) == 0x0A { line += 1 }
+            index += 1
+        }
+        return line
     }
 
     // MARK: 列表与引用的自绘
@@ -1689,6 +1906,10 @@ struct NoteEditorView: NSViewRepresentable {
     var onChange: (String) -> Void
     /// 任务行复选框被点：任务 id 与要写入的新状态。正文不动，写的是任务笔记（§6.4）。
     var onTaskStatusChange: (String, TaskStatus) -> Void = { _, _ in }
+    /// 悬空任务行行尾的「新建待办」被点：标题就是这一行 `[[ ]]` 里的文字（§6.3）。
+    var onNewTask: (String) -> Void = { _ in }
+    /// 「转为待办」：把这一行的行内待办转成待办（§6.5）。参数是正文行号。
+    var onConvertTodoToTask: (Int) -> Void = { _ in }
     /// 补全查询。
     var completionProvider: (String, Int) -> [CompletionItem]
     /// 采纳「新建《X》」时先建笔记，返回标题。
@@ -2181,6 +2402,14 @@ struct NoteEditorView: NSViewRepresentable {
             // 任务行复选框：正文不动，回调交给上层写任务笔记（§6.4）。
             textView.onTaskToggle = { [weak self] taskId, status in
                 self?.parent.onTaskStatusChange(taskId, status)
+            }
+            // 悬空任务行的「新建待办」：用这一行的标题建待办（§6.3）。
+            textView.onNewTask = { [weak self] title in
+                self?.parent.onNewTask(title)
+            }
+            // 「转为待办」：只报行号，建待办与换正文在上层（§6.5）。
+            textView.onConvertTodoToTask = { [weak self] line in
+                self?.parent.onConvertTodoToTask(line)
             }
         }
 

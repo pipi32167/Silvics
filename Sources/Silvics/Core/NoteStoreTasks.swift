@@ -77,6 +77,15 @@ extension GRDBNoteRepository {
         return try save(note)
     }
 
+    /// 建一条从正文里长出来的待办：状态「待办」（`todo`）。
+    ///
+    /// 两个入口共用：悬空任务行的「新建待办」（§6.3）与行内待办「转为待办」（§6.5）。
+    /// 正文暂为空：任务模板（`template.for: task`）在第 5 步接进来，到时只改这里。
+    @discardableResult
+    func createTodoTask(title: String, now: Date = Date()) throws -> Note {
+        try createTask(title: title, body: "", status: .todo, now: now)
+    }
+
     /// 改状态。任务的唯一状态入口：界面与编辑器勾选不许另写一条写入路径。
     ///
     /// 三步：读任务（不是任务就抛错）→ 改 `task.status`，进入 `done` / `cancel` 时写
