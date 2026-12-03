@@ -119,7 +119,7 @@ enum OffscreenCapture {
             + (sheetName.map { "，只渲染 sheet：\($0)" } ?? ""))
 
         // 离屏用自己的 AppState：它不经过 WindowGroup，拿不到 RootView 里那个。
-        applyVaultIfRequested()
+        // `SILVICS_VAULT` 由 `AppState.init` 在「库空就从 vault 重建」之前生效，这里不用先写设置。
         let app = AppState()
         log("vaultPath=\(app.syncSettings.vaultPath) 实际=\(app.repo.vaultURL.path)")
         log("标题=\(app.summaries.map { $0.title }.joined(separator: " | "))")
@@ -140,15 +140,6 @@ enum OffscreenCapture {
         }
     }
 
-
-    /// 离屏通道跑在 AppState 之外，`SILVICS_VAULT` 要在建库前写进同步设置，
-    /// 否则播种会落到真实 vault。只用于取证。
-    private static func applyVaultIfRequested() {
-        guard let vault = ProcessInfo.processInfo.environment["SILVICS_VAULT"], !vault.isEmpty else { return }
-        var settings = SyncSettings.load()
-        settings.vaultPath = vault
-        settings.save()
-    }
 
     /// `SILVICS_OFFSCREEN_NOTE`：选中目标笔记。找不到就取第一篇，并写日志。
     @MainActor

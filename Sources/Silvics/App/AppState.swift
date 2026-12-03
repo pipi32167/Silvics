@@ -198,6 +198,17 @@ final class AppState: ObservableObject {
         Theme.apply(appearance)
         Tokens.apply(theme: appearance.themeColor)
         providerSettings = providerService.settings
+        #if DEBUG
+        // 仅 DEBUG：`SILVICS_VAULT` / `SILVICS_REMOTE` 必须比 `healFromVault` 早一步生效。
+        // 自愈里的「库空就从 vault 重建」读的是 repo 当前的 vault 目录：晚一步就是拿设置里
+        // 上一次留下的目录建库，沙箱取证会把生产 vault 的笔记导进沙箱库（issue #70 验收实测）。
+        var launchSettings = syncSettings
+        if DebugCapture.applyLaunchVaultOverride(&launchSettings) {
+            syncSettings = launchSettings
+            launchSettings.save()
+            repo.vaultURL = launchSettings.vaultURL
+        }
+        #endif
         healFromVault()
         // 开关开着时，启动先补齐日记的提及：否则上次关着的历史日记一直没扫过。
         if journalScanMentions { try? repo.reindexJournalMentions() }

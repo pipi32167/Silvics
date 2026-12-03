@@ -14,6 +14,10 @@ import SwiftUI
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
 /// - `SILVICS_TASK_TEMPLATE=<名字>`：新建待办面板默认选中的任务模板（`NewNoteSheet` 里读，截图用）。
+/// - `SILVICS_TASK_STRESS=<条数>`：造 N 条状态轮转的压力数据（`SILVICS_SHOW=tasks` 时生效）。
+/// - `SILVICS_TASK_LONG=1`：压力数据的第一条换成 60 个汉字的超长标题。
+/// - `SILVICS_WINDOW_SIZE=900x600`：把主窗口定到指定尺寸（最小窗口用例）。
+/// - `SILVICS_LIST_PANE=1`：窄窗口下把列表栏显出来（最小窗口的「三栏不重叠」用例）。
 enum DebugCapture {
 
     static var path: String? {
@@ -41,6 +45,7 @@ enum DebugCapture {
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
+        "tasks-inline",
     ]
 
     // MARK: - 演示数据沙箱
@@ -135,18 +140,17 @@ enum DebugCapture {
             NSApp.appearance = NSAppearance(named: .darkAqua)
         }
         // `SILVICS_WINDOW=1360x1560`：取证时把窗口撑到足够装下整篇（内容更高也不截断）。
+        // `SILVICS_WINDOW_SIZE=900x600`：取证时把主窗口定到指定尺寸，最小窗口用例用它。
         // 延迟再设一次：SwiftUI 在 onAppear 之后还会按初始尺寸重新布局一遍。
-        if let raw = ProcessInfo.processInfo.environment["SILVICS_WINDOW"] {
-            let parts = raw.lowercased().split(separator: "x").compactMap { Double($0) }
-            if parts.count == 2 {
-                let size = NSSize(width: parts[0], height: parts[1])
-                func resize() {
-                    guard let window = NSApp.windows.first(where: { $0.contentView != nil }) else { return }
-                    window.setContentSize(size)
-                }
-                resize()
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: resize)
+        let environment = ProcessInfo.processInfo.environment
+        if let size = windowSize(from: environment["SILVICS_WINDOW"])
+            ?? windowSize(from: environment["SILVICS_WINDOW_SIZE"]) {
+            func resize() {
+                guard let window = NSApp.windows.first(where: { $0.contentView != nil }) else { return }
+                window.setContentSize(size)
             }
+            resize()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6, execute: resize)
         }
         // SILVICS_APPEARANCE="body=18,code=14,spacing=7,panel=16,family=serif,width=off"：取证时预置外观。
         // `width` 是「限制正文行宽」开关（issue #57），`on` 以外的值都当关闭。
@@ -242,6 +246,12 @@ enum DebugCapture {
             app.setListPaneWidth(CGFloat(width))
         }
 
+        // `SILVICS_LIST_PANE=1`：取证时把列表栏显出来。窄窗口（< 1000 pt）默认收起，
+        // 900×600 的「三栏不重叠」用例要它同时出现。只改界面状态，不写库。
+        if ProcessInfo.processInfo.environment["SILVICS_LIST_PANE"] == "1", !app.isListPaneVisible {
+            app.toggleListPane()
+        }
+
         // `SILVICS_SEARCH=<词>`：取证时在当前模块里预置搜索。
         // 必须放在范围切换之后：换范围会清空搜索词。
         if let q = ProcessInfo.processInfo.environment["SILVICS_SEARCH"], !q.isEmpty {
@@ -267,9 +277,16 @@ enum DebugCapture {
                 app.isShowingMentionsSheet = true
             // 待办模块（issue #70 第 5a 步）。`todos` / `todo-overview` 是旧入口名，改拍新模块。
             case "tasks":
-                seedTaskBoardDemo(app)
+                // 压力数据与基础演示数据二选一：两套都播会让首屏落在基础演示的组里，
+                // 超长标题与压力行都排不到第一屏。
+                if !seedTaskStressDemo(app) { seedTaskBoardDemo(app) }
                 app.openTaskBoard()
                 applyTaskCaptureFlags(app)
+            // 行内待办范围（计划 §10.2 第三个页签）：只有日记里的 `- [ ] 文字`，任务行不进来（T19）。
+            case "tasks-inline":
+                seedInlineTodoDemo(app)
+                app.openTaskBoard()
+                app.applyScope(.task(.inline))
             case "tasks-empty": app.openTaskBoard()
             // 待办详情页（issue #70 第 5b 步、计划 §10.4）。两张：一条带到期的未完成、
             // 一条已完成（详情顶部要出现「完成于 …」）。
@@ -1270,8 +1287,23 @@ enum DebugCapture {
         }
     }
 
+    /// 窗口尺寸字符串解析：`900x600` → `NSSize`。纯函数，测试直接传参。
+    ///
+    /// 只认 `宽x高` 两个正数：大小写与首尾空格都容，单位、多余字符一律返回 nil，不猜。
+    static func windowSize(from raw: String?) -> NSSize? {
+        guard let raw else { return nil }
+        let parts = raw.lowercased().split(separator: "x")
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .compactMap { Double($0) }
+        guard parts.count == 2, parts[0] > 0, parts[1] > 0 else { return nil }
+        return NSSize(width: parts[0], height: parts[1])
+    }
+
     /// 仅取证：`SILVICS_TASK_SCOPE=all|open|inline` 选待办的页签（默认「未完成」），
     /// `SILVICS_TASK_EXPAND=1` 展开默认折叠的完成与已取消两组，用来拍「完成于」列。
+    ///
+    /// 两个动作都写成「对目标态收敛」而不是直接切换：离屏通道会跑两次（离屏入口一次、
+    /// `RootView.onAppear` 一次），切换两次就抵消回默认态了。
     @MainActor
     private static func applyTaskCaptureFlags(_ app: AppState) {
         switch ProcessInfo.processInfo.environment["SILVICS_TASK_SCOPE"] {
@@ -1281,8 +1313,9 @@ enum DebugCapture {
         default: break
         }
         if ProcessInfo.processInfo.environment["SILVICS_TASK_EXPAND"] == "1" {
-            app.toggleTaskGroup(.done)
-            app.toggleTaskGroup(.cancel)
+            for status in [TaskStatus.done, TaskStatus.cancel] where app.isTaskGroupCollapsed(status) {
+                app.toggleTaskGroup(status)
+            }
         }
     }
 
@@ -1294,7 +1327,7 @@ enum DebugCapture {
     private static func seedTaskBoardDemo(_ app: AppState) {
         let items: [(title: String, status: TaskStatus, due: String?)] = [
             ("确认 PG 版本", .todo, "2026-12-04"),
-            ("对齐导出字段命名与 JSON 编码回退策略，并把结论写进迁移计划里的风险清单与回滚步骤", .todo, nil),
+            (longTaskTitle, .todo, nil),
             ("排查导出超时", .workInProgress, "2026-12-06"),
             ("重跑回归用例", .test, nil),
             ("补一个回滚脚本", .backlog, nil),
@@ -1312,6 +1345,104 @@ enum DebugCapture {
                 _ = try? app.repo.setTaskStatus(id: note.id, status: item.status)
             }
         }
+        app.loadAll()
+    }
+
+    /// 超长标题用例的标题：正好 60 个汉字（计划 §10.7「超长标题（60 字）」）。
+    /// 列表两行截断带省略号、详情标题不撑破工具栏都拿它量。
+    static let longTaskTitle =
+        "把迁移计划里的导出字段命名与编码回退策略逐条对齐并补上回滚脚本的验证步骤以及上线前需要反复确认的负责人名单与演练时间安排"
+
+    /// 压力用例的一行：标题、状态、到期日。
+    struct TaskStressRow: Equatable {
+        var title: String
+        var status: TaskStatus
+        var due: String?
+    }
+
+    /// 压力数据的生成规格（计划 §10.7「500 条任务」）。纯函数，不碰库。
+    ///
+    /// - 标题：`压力用例 001`…，三位补零按序号可排；`longTitle` 为真时第 1 条换成
+    ///   `longTaskTitle`，它是「待整理」组里到期最早的一条，落在列表第一行，截断看得出来。
+    /// - 状态：六个轮转，一个不缺，六种图形的对比度都能在同一张图里看到。
+    /// - 到期日：按「六条一块」摊，每 36 条里前 6 条带到期日（六种状态各一条），约 1/6；
+    ///   日期从 2026-12-01 起每块加一天。若直接按 `index % 6` 判，到期日会全挤在同一个状态上。
+    static func taskStressRows(count: Int, longTitle: Bool) -> [TaskStressRow] {
+        let statuses = TaskBoard.statusOrder
+        return (0..<count).map { index in
+            let block = index / statuses.count
+            let due: String? = block % statuses.count == 0
+                ? String(format: "2026-12-%02d", 1 + block / statuses.count)
+                : nil
+            return TaskStressRow(
+                title: index == 0 && longTitle
+                    ? longTaskTitle
+                    : String(format: "压力用例 %03d", index + 1),
+                status: statuses[index % statuses.count],
+                due: due
+            )
+        }
+    }
+
+    /// 仅取证：`SILVICS_TASK_STRESS=<条数>` 造压力数据（配 `SILVICS_SHOW=tasks`）。
+    ///
+    /// 两条用途：500 条验首屏与滚动（T30 的界面侧）；`SILVICS_TASK_LONG=1` 时第一条是 60 字标题。
+    /// 走 `repo.createTask` + `setTaskStatus` 真落 `tasks/`，与手工建待办同一条写入路径。
+    /// 返回是否真播了：配了条数就不播基础演示数据，两套一起播会让首屏落到基础演示的组里。
+    @MainActor
+    private static func seedTaskStressDemo(_ app: AppState) -> Bool {
+        guard let raw = ProcessInfo.processInfo.environment["SILVICS_TASK_STRESS"],
+              let count = Int(raw), count > 0 else { return false }
+        let longTitle = ProcessInfo.processInfo.environment["SILVICS_TASK_LONG"] == "1"
+        var created = 0
+        for row in taskStressRows(count: count, longTitle: longTitle) {
+            guard var note = try? app.repo.createTask(title: row.title, status: row.status) else { continue }
+            created += 1
+            if let due = row.due {
+                note.mergeMetaFields([TaskFields.due: due])
+                _ = try? app.repo.save(note)
+            }
+            // 完成与已取消的 `task.done` 只有状态写入链路写，这里跟着走一遍。
+            if row.status.isFinished {
+                _ = try? app.repo.setTaskStatus(id: note.id, status: row.status)
+            }
+        }
+        print("[Silvics] 待办压力数据：建出 \(created) 条")
+        app.loadAll()
+        return true
+    }
+
+    /// 仅取证：`SILVICS_SHOW=tasks-inline` 拍「行内待办」范围（计划 §10.2、T19）。
+    ///
+    /// 两天的日记里写行内待办，其中两条跨两天重复，副信息才能显示出「共 2 天」。
+    /// 一条已完成的不进列表（最近一天是 `[x]`），一条任务行作对照：它属于任务列表，不进来。
+    @MainActor
+    private static func seedInlineTodoDemo(_ app: AppState) {
+        let today = JournalDate.today()
+        let yesterday = JournalDate.offset(today, by: -1)
+        if app.openJournal(on: yesterday) != nil {
+            app.bodyDidChange("""
+            ## 迁移
+            - [ ] 补一个回滚脚本
+            - [ ] 核对导出的行数
+            - [x] 把迁移计划发给运维
+            """)
+            app.flushPendingSave()
+        }
+        if app.openJournal(on: today) != nil {
+            app.bodyDidChange("""
+            ## 迁移
+            - [ ] 补一个回滚脚本
+            - [ ] 核对导出的行数
+            - [ ] 晚上跑 5k
+            - [ ] [[重跑回归用例]]
+
+            ## 生活
+            - [ ] 把书架第二层清出来
+            """)
+            app.flushPendingSave()
+        }
+        _ = try? app.repo.createTask(title: "重跑回归用例", status: .test)
         app.loadAll()
     }
 
@@ -1631,10 +1762,33 @@ enum DebugCapture {
         })
     }
 
+    /// 仅 DEBUG：`SILVICS_VAULT` / `SILVICS_REMOTE` 的启动期覆盖。改传入的设置，返回是否动过。
+    ///
+    /// 纯参数进、参数出，单测能直接判；真正落盘与改 `repo.vaultURL` 在 `AppState.init` 里做。
+    /// **时机是重点**：它要比「库空就从 vault 重建」早一步，否则重建读的是设置里上一次
+    /// 留下的目录，沙箱启动会把生产 vault 的笔记导进沙箱库。
+    static func applyLaunchVaultOverride(
+        _ settings: inout SyncSettings,
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        var touched = false
+        if let vault = environment["SILVICS_VAULT"], !vault.isEmpty {
+            settings.vaultPath = vault
+            touched = true
+        }
+        if let remote = environment["SILVICS_REMOTE"], !remote.isEmpty {
+            settings.remoteURL = remote
+            touched = true
+        }
+        return touched
+    }
+
     /// `SILVICS_VAULT` / `SILVICS_REMOTE` 写进同步设置。
     ///
-    /// 必须比播种早：笔记一保存就把文件写到 `repo.vaultURL`，晚一步演示笔记就落进真实 vault
-    /// （issue #70 事故）。`RootView` 在建演示数据前先调一次，`applySyncFlags` 里再调一次（幂等）。
+    /// `SILVICS_VAULT` 正常已经在 `AppState.init` 里生效（见 `applyLaunchVaultOverride`），
+    /// 这里兼管视图建好之后再改设置的场景，并保证播种前目录已经对（笔记一保存就写
+    /// `repo.vaultURL`，晚一步演示笔记就落进真实 vault，issue #70 事故）。
+    /// `RootView` 在建演示数据前先调一次，`applySyncFlags` 里再调一次（幂等）。
     @MainActor
     static func applyVaultOverride(_ app: AppState) {
         let env = ProcessInfo.processInfo.environment
