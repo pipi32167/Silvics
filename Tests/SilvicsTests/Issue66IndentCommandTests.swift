@@ -8,7 +8,7 @@ import XCTest
 ///
 /// 规则表（与 `docs/acceptance/keys-…/report.md` 一致）：
 /// - 一级 = 2 个空格；行首缩进一律改写成「2 空格 × (级 - 1)」，tab 与 3 个空格都归一。
-/// - 列表 / 待办 / 有序到第 5 级（8 个空格，`ListLayout.maxLevel`），第 3 级起要求上一行也是列表行；
+/// - 列表 / 待办 / 有序到第 5 级（8 个空格，`ListLayout.maxLevel`），不看上一行是什么；
 ///   标题、引用、普通段落只到第 2 级（2 个空格）—— 4 个前导空格会让它们不再是它们（S53）。
 /// - 围栏代码块里不做行级缩进，只在插入点补 2 个空格。
 final class Issue66IndentCommandTests: XCTestCase {
@@ -17,8 +17,8 @@ final class Issue66IndentCommandTests: XCTestCase {
 
     /// 代码块区间在真实调用方那里来自 `EditorSpans.codeBlocks`（`swift-markdown` 解析）。
     /// 这里只按「整篇就是这个围栏块」给：围栏用例的正文本来就只有一块。
-    /// 不调 `MarkdownStyler.analyze` 是刻意的 —— 那一步在本机测试宿主里会撞上
-    /// `-[NSAnimation _runBlocking]` 的死锁，与缩进逻辑无关。
+    /// 大多数用例不需要解析正文，这里把 `codeBlocks` 当空（围栏用例自己给一整块）；
+    /// 需要同时钉住「渲染端认不认」的用 `liveEdit`。
     private func edit(
         _ text: String,
         _ selection: NSRange,
@@ -104,8 +104,8 @@ final class Issue66IndentCommandTests: XCTestCase {
         XCTAssertNil(listEdit("- 甲\n        - [ ] 乙", caret: 4), "待办也到 5 级为止，Tab 不再插字面 tab")
     }
 
-    /// 只吃 `IndentCommand` 的纯逻辑，不碰 `MarkdownStyler.analyze`（那条路径在本机测试宿主里
-    /// 会撞上 `-[NSAnimation _runBlocking]` 的死锁，与 issue #66 无关）。
+    /// 只吃 `IndentCommand` 的纯缩进逻辑，`codeBlocks` 当空（列表行本来就不该在代码块里）。
+    /// 需要确认「没被当成代码块」的用例用 `liveEdit`。
     private func listEdit(
         _ text: String,
         caret: Int,
@@ -120,27 +120,84 @@ final class Issue66IndentCommandTests: XCTestCase {
         )
     }
 
-    func testDeepLevelsNeedAParentListItem() {
+    /// 真实调用方的输入：`codeBlocks` 也走 `MarkdownStyler.analyze`。
+    ///
+    /// 用得很少：`analyze` 比 `listMarkers` 贵得多，只有需要同时钉住「渲染端认不认」时才用它。
+    private func liveEdit(
+        _ text: String,
+        caret: Int,
+        action: IndentCommand.Action = .indent
+    ) -> IndentCommand.Edit? {
+        IndentCommand.edit(
+            in: text,
+            selection: NSRange(location: caret, length: 0),
+            action: action,
+            codeBlocks: MarkdownStyler.analyze(text).codeBlocks,
+            listMarkers: MarkdownStyler.listMarkers(in: text)
+        )
+    }
+
+    func testDeepLevelsDoNotNeedAParentListItem() {
         // 第 2 级（2 个空格）任何时候都给：2 个空格的段落、标题、引用都还是它们自己。
         // 插入点在列表行起点 = 6（`## 标题` 占 0–4，第 5 个字符是换行符，那一格算上一行）。
         XCTAssertEqual(applied("## 标题\n- 甲", listEdit("## 标题\n- 甲", caret: 6)), "## 标题\n  - 甲")
-        // 第 3 级起（4 个空格）只有在「上一行也是列表行」时才是子项；标题 / 段落 / 空行之后
-        // 那一行 4 个空格是缩进代码块，`swift-markdown` 会把整行当代码上色。
+        // 第 3 级起也不再要「上一行也是列表行」（issue #66 实测：标题下面那行按一次 Tab 就不动了）。
+        // 列表行的层级只看行首缩进；6 / 8 个空格的列表行不进 `codeBlocks`（`excludingListLines`），
+        // 所以不会再出现「Tab 一下变缩进代码块」。
         for text in ["## 标题\n  - 甲", "段落\n  - 甲", "\n  - 甲"] {
             let caret = (text as NSString).range(of: "- 甲").location
-            XCTAssertNil(listEdit(text, caret: caret), "「\(text.debugDescription)」到第 2 级为止")
+            XCTAssertEqual(
+                applied(text, listEdit(text, caret: caret)),
+                (text as NSString).replacingCharacters(in: NSRange(location: caret, length: 0), with: "  "),
+                "「\(text.debugDescription)」还应再升一级"
+            )
         }
-        // 上一行是列表行时可以嵌到第 3 级。
+        // 上一行是列表行的时候照旧能嵌下去。
         XCTAssertEqual(applied("- 甲\n  - 乙", listEdit("- 甲\n  - 乙", caret: 4)), "- 甲\n    - 乙")
-        // 第 4 / 5 级同理：上一行是列表行（深层那一行）才给，否则停在 2 级。
         XCTAssertEqual(applied("- 甲\n    - 乙", listEdit("- 甲\n    - 乙", caret: 4)), "- 甲\n      - 乙")
         XCTAssertEqual(applied("- 甲\n      - 乙", listEdit("- 甲\n      - 乙", caret: 4)), "- 甲\n        - 乙")
-        for text in ["## 标题\n    - 甲", "段落\n      - 甲", "\n        - 甲"] {
-            let caret = (text as NSString).range(of: "- 甲").location
-            XCTAssertNil(
-                listEdit(text, caret: caret),
-                "「\(text.debugDescription)」的上一行不是列表行，不许再往上算"
-            )
+    }
+
+    /// 用户实测的那篇日记：`## 2` 下面紧跟一行 `- 甲`，连按四次 Tab 到 8 个空格，第五次不动。
+    ///
+    /// 与上面几条的区别是它也把**渲染端的判据**带上了：每一步都用真实 `EditorSpans.codeBlocks`
+    /// （`MarkdownStyler.analyze`）喂给 `IndentCommand`，并断言这几行始终不是代码块。
+    /// 只有这样才能同时钉住两件事：Tab 不软插入、没被当成缩进代码块上色。
+    func testListLineUnderHeadingOrParagraphReachesLevelFiveWithoutBecomingCode() {
+        for prefix in ["## 标题\n\n", "段落\n\n", ""] {
+            let why = prefix.isEmpty ? "文首" : "「\(prefix.hasPrefix("#") ? "标题" : "段落") + 空行」之后"
+            var text = prefix + "- 甲"
+            for level in 2...ListLayout.maxLevel {
+                let caret = (text as NSString).range(of: "- 甲").location
+                guard let edit = liveEdit(text, caret: caret) else {
+                    return XCTFail("\(why)：第 \(level - 1) 级还该能再升一级")
+                }
+                text = applied(text, edit)
+                XCTAssertEqual(
+                    text, prefix + IndentCommand.indentText(forLevel: level) + "- 甲",
+                    "\(why)：第 \(level) 级（\(IndentCommand.indentText(forLevel: level).count) 个空格）"
+                )
+                XCTAssertEqual(
+                    MarkdownStyler.analyze(text).codeBlocks, [],
+                    "\(why)：第 \(level) 级的列表行不许被当成代码块"
+                )
+            }
+            // 第 5 级到顶：Tab 一个字符都不动。
+            let top = (text as NSString).range(of: "- 甲").location
+            XCTAssertNil(liveEdit(text, caret: top), "\(why)：第 5 级到顶，Tab 不改正文")
+
+            // ⇧Tab 逐级退回第 1 级，每一级都还不是代码块。
+            for level in stride(from: ListLayout.maxLevel - 1, through: 1, by: -1) {
+                let caret = (text as NSString).range(of: "- 甲").location
+                guard let edit = liveEdit(text, caret: caret, action: .outdent) else {
+                    return XCTFail("\(why)：第 \(level + 1) 级还该能再退一级")
+                }
+                text = applied(text, edit)
+                XCTAssertEqual(text, prefix + IndentCommand.indentText(forLevel: level) + "- 甲")
+                XCTAssertEqual(MarkdownStyler.analyze(text).codeBlocks, [], "\(why)：⇧Tab 之后也不是代码块")
+            }
+            XCTAssertNil(liveEdit(text, caret: (text as NSString).range(of: "- 甲").location, action: .outdent),
+                         "\(why)：第 1 级上 ⇧Tab 不改正文")
         }
     }
 

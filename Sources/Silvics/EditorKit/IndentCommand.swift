@@ -9,13 +9,14 @@ import Foundation
 /// - **行首缩进按「级」算，一级 = 2 个空格。** 行首缩进一律改写成「2 空格 × (级 - 1)」：
 ///   原来用 tab 或 3 个空格缩进的行（S51 / S54）Tab 之后也落在整齐的一级上，
 ///   不会出现「加了 2 个空格却没升级」的假动作（tab 是 1 个字符、4 个宽度）。
-/// - **列表 / 待办 / 有序最多到 `ListLayout.maxLevel` 级**（5 级 = 8 个空格），
-///   而且从第 3 级起只有**上一行也是列表行**时才给（那样它才是子项）；
-///   **标题、引用、普通段落只到第 2 级**（2 个空格）。理由都是同一条：
-///   标题与引用只认 ≤3 个前导空格（S53），其余情况 4 个空格起是**缩进代码块**（CommonMark），
-///   `swift-markdown` 会把整行当代码上色。按一次 Tab 把标题或段落变成代码块不算缩进。
-///   列表行不受这条限制：行首缩进由 `MarkdownStyler` 的逐行扫描认（前缀正则 `^([ \t]*)`），
-///   6 / 8 个空格仍是嵌套列表，`spans.codeBlocks` 里没有它。
+/// - **列表 / 待办 / 有序一律到 `ListLayout.maxLevel` 级**（5 级 = 8 个空格），不看上一行是什么；
+///   **标题、引用、普通段落只到第 2 级**（2 个空格）。
+///   非列表行那条上限的理由是：标题与引用只认 ≤3 个前导空格（S53），其余情况 4 个空格起是
+///   **缩进代码块**（CommonMark），`swift-markdown` 会把整行当代码上色——按一次 Tab 把标题或段落
+///   变成代码块不算缩进。
+///   列表行不吃这条：列表的层级只由行首缩进决定（`MarkdownStyler` 的逐行扫描，前缀正则 `^([ \t]*)`），
+///   6 / 8 个空格仍是嵌套列表。以前这里还要求「上一行也是列表行」才算子项，于是
+///   `## 标题` 或空行下面的 `- 甲` 按一次 Tab 就卡在第 2 级（issue #66 实测报上来的那篇日记）。
 /// - **围栏代码块里不做行级缩进**（那会改代码自己的层级），只在插入点补 2 个空格。
 ///   缩进代码块（4 个空格的段落）同理：它已经是代码，行级缩进没有意义。
 enum IndentCommand {
@@ -41,6 +42,8 @@ enum IndentCommand {
     static let spacesPerLevel = 2
 
     /// 标题、引用、普通段落的缩进上限（级）。上限的理由见类型注释。
+    ///
+    /// 列表行不看它：列表行一律到 `ListLayout.maxLevel`。
     static let nonListMaxLevel = 2
 
     /// 第 `level` 级（从 1 起）对应的行首缩进文本。
@@ -52,7 +55,7 @@ enum IndentCommand {
     ///
     /// - Parameters:
     ///   - codeBlocks: 当前正文的代码块区间（`EditorSpans.codeBlocks`，围栏块与缩进块都算）。
-    ///   - listMarkers: 当前正文解析出的列表标记。只有列表行能缩进到第 3 级及更深。
+    ///   - listMarkers: 当前正文解析出的列表标记。列表行到 `ListLayout.maxLevel`，其余到第 2 级。
     static func edit(
         in text: String,
         selection: NSRange,
@@ -88,9 +91,7 @@ enum IndentCommand {
             let oldIndentText = indentText(in: ns, at: start, length: oldIndent)
             let currentLevel = ListLayout.level(forIndent: Substring(oldIndentText))
             let isListLine = listMarkers.contains { $0.markerRange.location == start }
-            let maxLevel = isListLine && canNest(in: ns, at: start, listMarkers: listMarkers)
-                ? ListLayout.maxLevel
-                : nonListMaxLevel
+            let maxLevel = isListLine ? ListLayout.maxLevel : nonListMaxLevel
             let targetLevel: Int
             switch action {
             case .indent:
@@ -156,32 +157,6 @@ enum IndentCommand {
             replacement: rebuilt,
             selection: NSRange(location: mappedStart, length: max(0, mappedEnd - mappedStart))
         )
-    }
-
-    /// 这一行能不能继续往深嵌（第 3 级起，最多到 `ListLayout.maxLevel`）。
-    ///
-    /// 判据是「往上第一条非空行也是列表行」：`- 甲` 后面跟着 4 / 6 / 8 个空格的 `- 乙` 在 CommonMark 里
-    /// 都是甲的子项；而标题、段落、或空行之后直接来一行 4 个空格缩进的东西，那是**缩进代码块**。
-    /// 后者一旦被 Tab 造出来，`swift-markdown` 会把它当代码上色，列表符号与正文就变成两种排版。
-    private static func canNest(in ns: NSString, at lineStart: Int, listMarkers: [ListMarker]) -> Bool {
-        guard let previous = previousContentLineStart(in: ns, before: lineStart) else { return false }
-        return listMarkers.contains { $0.markerRange.location == previous }
-    }
-
-    /// 往上最近一条非空行的起点。上一行就是空行时接着往上找，找不到返回 nil。
-    private static func previousContentLineStart(in ns: NSString, before lineStart: Int) -> Int? {
-        var index = lineStart
-        while index > 0 {
-            let start = ns.paragraphRange(for: NSRange(location: index - 1, length: 0)).location
-            let end = contentEndOfParagraph(at: start, in: ns)
-            if end > start {
-                let content = ns.substring(with: NSRange(location: start, length: end - start))
-                if !content.trimmingCharacters(in: .whitespaces).isEmpty { return start }
-            }
-            guard start < index else { return nil }
-            index = start
-        }
-        return nil
     }
 
     // MARK: - 围栏 / 缩进代码块：软 Tab
