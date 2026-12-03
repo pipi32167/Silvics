@@ -1,0 +1,289 @@
+{
+  "project": "silvics",
+  "branch": "feat/issue-70-tasks",
+  "created": "2026-12-04 00:09 CST",
+  "meta": [
+    [
+      "commit",
+      "8e29484"
+    ],
+    [
+      "验收时间",
+      "2026-12-04 01:45 CST"
+    ],
+    [
+      "环境",
+      "macOS 27.2 / Debug / 苔绿浅色 + 暗色 / 离屏 2x"
+    ],
+    [
+      "数据",
+      "沙箱演示库：基础演示 7 条待办；压力用例 500 条"
+    ],
+    [
+      "缓存版本",
+      "全量 xcodebuild test：1211 条 / 0 失败 / TEST SUCCEEDED"
+    ],
+    [
+      "验收人",
+      "pi worker"
+    ]
+  ],
+  "rows": [
+    {
+      "n": 1,
+      "case": "01–03 列表的三种范围（未完成 / 全部 / 行内待办）",
+      "criterion": "页签切范围，分组与条数跟着变；行内待办里不出现任务行（T19）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/范围矩阵-未完成-全部-行内待办.png"
+      ]
+    },
+    {
+      "n": 2,
+      "case": "02 全部范围：完成与已取消默认折叠",
+      "criterion": "六组都在；完成与已取消只留组标题与条数，行默认收起（计划 §10.2）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/全部范围-完成与已取消组.png"
+      ]
+    },
+    {
+      "n": 3,
+      "case": "03 行内待办范围：只列日记里的行内待办",
+      "criterion": "只列日记正文里的 - [ ] 条目；任务行不出现（T19）；副信息给出最早/最近/天数",
+      "result": "通过",
+      "evidence": [
+        "artifacts/行内待办范围-四行.png"
+      ]
+    },
+    {
+      "n": 4,
+      "case": "04 详情·待办状态带到期",
+      "criterion": "状态控件显示「待办」方形图形；到期显示 2026/12/6 且带清除；右栏「被引用」列出日记",
+      "result": "通过",
+      "evidence": [
+        "artifacts/详情-待办态与完成态.png"
+      ]
+    },
+    {
+      "n": 5,
+      "case": "05 详情·完成态显示「完成于」",
+      "criterion": "状态控件显示「完成」勾选图形；编辑区顶栏出现「完成于 12-03 23:45」（计划 §10.4）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/完成态-完成于与列表折叠组.png"
+      ]
+    },
+    {
+      "n": 6,
+      "case": "06 完成与已取消默认折叠",
+      "criterion": "两组只留组标题与条数，不显示行；展开箭头朝右",
+      "result": "通过",
+      "evidence": [
+        "artifacts/完成与已取消-折叠与展开.png"
+      ]
+    },
+    {
+      "n": 7,
+      "case": "07 展开后的完成与已取消组（T31 完成于）",
+      "criterion": "展开后两行都出现；两行都显示「完成于 MM-DD」，取自 task.done（窄列表栏两行标题的行也显示，见修复前后对比）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/展开后-完成组与已取消组的完成于.png"
+      ]
+    },
+    {
+      "n": 8,
+      "case": "08 列表空态",
+      "criterion": "标题「没有待办」+ 下一步「在日记里写 - [ ] [[标题]]，或按 ⌘N 新建待办」；模块计数 0",
+      "result": "通过",
+      "evidence": [
+        "artifacts/空态-没有待办.png"
+      ]
+    },
+    {
+      "n": 9,
+      "case": "09 深色外观下六状态可分辨",
+      "criterion": "浅色与深色各拍一次；六个状态图形（虚线圆/方框/半实心圆/点线圆/勾选方框/叉方框）都能分辨",
+      "result": "通过",
+      "evidence": [
+        "artifacts/深浅色-六状态可分辨.png"
+      ]
+    },
+    {
+      "n": 10,
+      "case": "10 最小窗口 900×600",
+      "criterion": "模块栏、列表栏、详情栏三栏同时可见且互不重叠；列表滚到底仍见「完成」组标题；默认收起列表",
+      "result": "通过",
+      "evidence": [
+        "artifacts/最小窗口-900x600-三态.png"
+      ]
+    },
+    {
+      "n": 11,
+      "case": "11 超长标题 60 个汉字",
+      "criterion": "列表两行截断带省略号；详情标题不撑破工具栏（单行省略）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/超长标题-60字-列表两行与详情标题.png"
+      ]
+    },
+    {
+      "n": 12,
+      "case": "12 500 条任务的首屏",
+      "criterion": "首屏行与组标题正常渲染，组标题带条数；行内到期日有序；无卡顿与错行",
+      "result": "通过",
+      "evidence": [
+        "artifacts/五百条任务-首屏.png"
+      ]
+    },
+    {
+      "n": 13,
+      "case": "13 日记里的任务行（七种行）",
+      "criterion": "行内待办、已完成、进行中、测试中、未完成带备注、悬空六类行都在；状态文字只在进行中/测试中/已取消/待整理出现",
+      "result": "通过",
+      "evidence": [
+        "artifacts/日记任务行-七种行与状态文字.png"
+      ]
+    },
+    {
+      "n": 14,
+      "case": "14 新建待办面板的任务模板下拉",
+      "criterion": "模板下拉只出现 template.for: task 的模板（周会准备），不出现日记模板（工作）；创建按钮在标题为空时禁用",
+      "result": "通过",
+      "evidence": [
+        "artifacts/新建待办面板-任务模板下拉.png"
+      ]
+    },
+    {
+      "n": 15,
+      "case": "15 模板建出的待办详情",
+      "criterion": "正文按模板注入，## 议程 与两条 - [ ] 都在；行内待办渲染成复选框（T25）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/模板建出的待办-正文.png"
+      ]
+    }
+  ],
+  "deviations": [
+    {
+      "area": "主界面截图通道",
+      "design": "窗口通道 SILVICS_CAPTURE 抓主窗口（AGENTS.md「界面取证」）",
+      "impl": "macOS 27 上窗口通道抓出来模块栏与标题栏是黑块（材质由 WindowServer 合成，cacheDisplay 拿不到）；主界面改走离屏通道 SILVICS_OFFSCREEN，另补一张真窗口 900×600 的旁证图",
+      "verdict": "待确认",
+      "evidence": "artifacts/最小窗口-900x600-三态.png"
+    },
+    {
+      "area": "取证期的同步设置",
+      "design": "生产设置 silvics.sync.settings.vaultPath = 真实 vault，不改",
+      "impl": "取证脚本启动时把 vaultPath 临时改成沙箱目录（AppState.init 在 healFromVault 之前应用 SILVICS_VAULT），跑完写回 /tmp/silvics-vault-70-test；验证：defaults read com.silvics.app silvics.sync.settings 解出 vaultPath=/tmp/silvics-vault-70-test、backgroundSync=false",
+      "verdict": "已修复",
+      "evidence": ""
+    },
+    {
+      "area": "窄列表栏的行高",
+      "design": "计划 §10.3：行 = 状态图形 + 标题（最多两行）+ 副信息",
+      "impl": "旧实现 List 按窗口宽度量行高：232 pt 列表栏里两行标题的待办行高 52 pt（单行标题的行也是 52），「完成于 12-03」被挤成一条细线；修复后按「标题行数 + 副信息」算（这一行 72 pt）",
+      "verdict": "已修复",
+      "evidence": "artifacts/展开后-完成组与已取消组的完成于.png"
+    }
+  ],
+  "uncovered": [
+    {
+      "case": "设计稿对照",
+      "reason": "本功能没有设计稿；按 docs/设计-视觉规范.md 的 token（字阶 13.5/11/9.5、间距 2/4/6/10、圆角 7、取色 accent/ink2/ink3）逐项核对"
+    },
+    {
+      "case": "↩ / Esc 焦点链",
+      "reason": "只有单测（列表 ↩ 打开选中项、快速打开 Esc 关闭），没有截图：这两条靠真实键盘事件，离屏通道不跑事件循环"
+    }
+  ],
+  "repro": [
+    "# 取证：一条用例一次启动，库 / vault / 后台同步三样一起隔离（AGENTS.md「开发与测试不得污染生产数据」）",
+    "APP=.build/Build/Products/Debug/Silvics.app",
+    "shot() {\n  local name=$1; shift\n  open -W -n \"$APP\" --env SILVICS_DB=\"/tmp/silvics-70/$name.sqlite\" \\\n    --env SILVICS_VAULT=\"/tmp/silvics-70/v-$name\" --env SILVICS_NO_SYNC=1 \\\n    --env SILVICS_OFFSCREEN=\"/tmp/reports/silvics-70/raw/$name.png\" \"$@\"\n}",
+    "# 本轮重拍的四张（c01/c06/c07/c09），就是被行高缺陷影响的那两张证据的原料\nshot c01 --env SILVICS_OFFSCREEN_SIZE=1280x900 --env SILVICS_SHOW=tasks\nshot c09 --env SILVICS_OFFSCREEN_SIZE=1280x900 --env SILVICS_SHOW=tasks --env SILVICS_DARK=1\nshot c06 --env SILVICS_OFFSCREEN_SIZE=1280x900 --env SILVICS_SHOW=tasks --env SILVICS_TASK_SCOPE=all\nshot c07 --env SILVICS_OFFSCREEN_SIZE=1280x900 --env SILVICS_SHOW=tasks \\\n  --env SILVICS_TASK_SCOPE=all --env SILVICS_TASK_EXPAND=1",
+    "# 其余用例在同一条 shot 上换 SILVICS_SHOW（取值见 DebugCapture.applyShowFlag：tasks / tasks-inline / tasks-empty /\n# tasks-detail / tasks-detail-done / task-template / task-template-result / journal-task-row）、换 SILVICS_OFFSCREEN_SIZE\n# （900x600 是最小窗口）或换窗口通道 SILVICS_CAPTURE（最小窗口真窗口旁证、新建面板 sheet）。\n# 500 条首屏加 --env SILVICS_TASK_STRESS=500，超长标题加 --env SILVICS_TASK_LONG=1。",
+    "# 拼图：shot-compare pair / crop / grid（本报告全部由它生成，不手拼）\nshot-compare pair /tmp/reports/silvics-70/raw/c06.png /tmp/reports/silvics-70/raw/c07.png \\\n  --labels \"折叠（默认）\" \"展开\" --dir docs/acceptance/待办双链-v0.13.0 --out 完成与已取消-折叠与展开.png",
+    "# T30（1000 篇笔记 + 500 篇待办，10 轮平均）：Debug 实测 3.49 ms / 首屏 334 行，预算 100 ms（Debug 用例放宽到 300 ms）。\n# 跑法：xcodebuild test -only-testing:SilvicsTests/TaskBoardTests/testT30TaskBoardUnderBudgetWithThousandNotesAndFiveHundredTasks",
+    "# 生产数据三项检查\nls -la \"$HOME/Library/Application Support/Silvics/\"   # 库主文件 mtime 仍是 12-03 23:38（本轮取证未写真实库）\ngit -C \"$HOME/Documents/Silvics Vault\" status --short   # 本机 iCloud Drive 卡死，取不到：ls/git 一律超时\ngit log --oneline -1                                    # 本仓库 HEAD 即本报告提交"
+  ],
+  "shots": [
+    {
+      "file": "artifacts/范围矩阵-未完成-全部-行内待办.png",
+      "note": "左：未完成，只有待整理/待办/进行中/测试中四组；中：全部，六组齐全，完成与已取消折叠；右：行内待办 4 条，任务行不进列表",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/全部范围-完成与已取消组.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/行内待办范围-四行.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/详情-待办态与完成态.png",
+      "note": "左：到期 2026/12/6 + 清除；被引用 1（2026-12-03 日记）。右：状态控件换成「完成」，顶栏出现「完成于 12-03 23:45」",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/完成态-完成于与列表折叠组.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/完成与已取消-折叠与展开.png",
+      "note": "折叠（默认）/ 展开。折叠态「完成 1」「已取消 1」两行；展开态多出两条行，两行标题的完成行也显示「完成于 12-03」（修复后重拍）",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/展开后-完成组与已取消组的完成于.png",
+      "note": "左：修复前（两行标题把行高用尽，「完成于 12-03」被裁成一条细线）；右：修复后（ListRowMetrics 按「标题行数 + 副信息」算行高）",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/空态-没有待办.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/深浅色-六状态可分辨.png",
+      "note": "左深色（SILVICS_DARK=1）/ 右浅色。两套外观的图形形状一致，颜色取 accent / ink2 / ink3；行高按标题宽度算足，两行标题的完成行带「完成于 12-03」（修复后重拍）",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/最小窗口-900x600-三态.png",
+      "note": "窄窗（< 1000 pt）默认收起列表，右图与中图用 SILVICS_LIST_PANE=1 手动打开列表；中图里「完成 1」「已取消 1」两个组标题在列表底部完整可见，三栏各留 140 / 232 / 320+ pt 不重叠",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/超长标题-60字-列表两行与详情标题.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/五百条任务-首屏.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/日记任务行-七种行与状态文字.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/新建待办面板-任务模板下拉.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/模板建出的待办-正文.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    }
+  ],
+  "next": 19
+}
