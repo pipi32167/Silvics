@@ -244,4 +244,46 @@ final class TaskBoardTests: XCTestCase {
         XCTAssertEqual(finished.rows.map(\.id), [task.id])
         XCTAssertNotNil(finished.rows.first?.done)
     }
+
+    // MARK: - T30 任务列表首屏预算（计划 §12）
+
+    /// 1000 篇笔记 + 500 篇待办：`repo.taskBoard()` 与首屏分组计算平均 100 ms 内（Debug 放宽到 300 ms，
+    /// 与 `testSearchFirstScreenUnderBudgetWithThousandNotes` 同一口径）。
+    ///
+    /// 直接写库而不走 `repo.save`：这条用例量的是读与分组，不是写文件。
+    func testT30TaskBoardUnderBudgetWithThousandNotesAndFiveHundredTasks() throws {
+        let statuses: [TaskStatus] = [.backlog, .todo, .workInProgress, .test, .done, .cancel]
+        try db.writer.write { conn in
+            for i in 0..<1000 {
+                var note = Note.draft(title: "第\(i)条关于记忆与写作的断言")
+                note.body = "笔记正文第\(i)条。稀疏重复优于集中突击。"
+                try note.insert(conn)
+            }
+            for i in 0..<500 {
+                var task = Note.draft(title: "第\(i)条待办")
+                task.type = NoteTypes.taskID
+                task.setMetaFields([TaskFields.status: statuses[i % statuses.count].rawValue])
+                try task.insert(conn)
+            }
+        }
+
+        let rounds = 10
+        let start = CFAbsoluteTimeGetCurrent()
+        var firstScreenRows = 0
+        for _ in 0..<rounds {
+            let rows = try repo.taskBoard()
+            firstScreenRows += TaskBoard.groups(rows, scope: .open).reduce(0) { $0 + $1.rows.count }
+        }
+        let averageMs = (CFAbsoluteTimeGetCurrent() - start) * 1000 / Double(rounds)
+        print(String(format: "[TaskBoard] 1000 notes + 500 tasks, avg %.2f ms, first screen rows %d",
+                     averageMs, firstScreenRows / rounds))
+
+        // 500 条按六个状态轮流：待整理与待办各 84 条，其余四个状态各 83 条；首屏到「测试中」为止。
+        XCTAssertEqual(firstScreenRows / rounds, 334)
+        #if DEBUG
+        XCTAssertLessThan(averageMs, 300, "Debug 构建预算 300 ms")
+        #else
+        XCTAssertLessThan(averageMs, 100, "Release 构建预算 100 ms")
+        #endif
+    }
 }

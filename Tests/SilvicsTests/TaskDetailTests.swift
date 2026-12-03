@@ -190,4 +190,19 @@ final class TaskDetailTests: XCTestCase {
         XCTAssertEqual(app.nav.active, .tasks)
         XCTAssertEqual(app.nav.taskScope, .open)
     }
+
+    // MARK: - 中栏空态（issue #70 第 6 步补漏）
+
+    /// 没有选中项时中栏顶部那句话：待办模块说「待办」，其它模块保持「笔记」。
+    func testContentPaneEmptyTitleFollowsModule() {
+        let app = AppState(repo: repo)
+
+        app.selectModule(.tasks)
+        XCTAssertEqual(app.contentPaneEmptyTitle, "没有选中待办")
+
+        for module in [AppModule.notes, .journal, .clips] {
+            app.selectModule(module)
+            XCTAssertEqual(app.contentPaneEmptyTitle, "没有选中笔记", "\(module) 模块不变")
+        }
+    }
 }

@@ -3,7 +3,8 @@ import SwiftUI
 /// 日记模板管理面板（同一个「模板…」入口）。
 ///
 /// 三件事都在这里：
-/// - 列表：vault 里全部模板，按 order 排，显示名字、order 与正文首行摘要。
+/// - 列表：vault 里给日记用的模板（`template.for` 缺省或为 `journal`），按 order 排，
+///   显示名字、order 与正文首行摘要。`template.for: task` 的那份只进新建待办面板。
 /// - 增删改：写 `templates/<名字>.md`，frontmatter 带 `template.name` / `template.order`。
 /// - 勾选：下一次新建日记用哪些。记忆落 `JournalTemplateMemory`（UserDefaults）。
 ///
@@ -283,7 +284,8 @@ struct JournalTemplateView: View {
     // MARK: - 动作
 
     private func reloadChoices() {
-        choices = JournalTemplates.sorted(JournalTemplates.load(in: app.vaultURL))
+        // 只列日记用的：`template.for: task` 的那份只进新建待办面板（计划 §9）。
+        choices = JournalTemplates.templates(for: .journal, in: app.vaultURL)
     }
 
     private func beginCreate() {

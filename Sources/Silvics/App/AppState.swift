@@ -529,7 +529,7 @@ final class AppState: ObservableObject {
             orphanCount = try repo.orphanCount()
             noteCount = try repo.noteCount()
             refreshJournalLists()
-            journalTemplateCount = JournalTemplates.load(in: repo.vaultURL).count
+            journalTemplateCount = JournalTemplates.templates(for: .journal, in: repo.vaultURL).count
             tags = try repo.allTags(types: repo.mainListTypes)
             refreshClips()
             resolvedKeys = Set(summaries.map { TextNormalizer.key($0.title) })
@@ -693,6 +693,13 @@ final class AppState: ObservableObject {
         case .clips: return "新建剪藏…"
         case .tasks: return "新建待办…"
         }
+    }
+
+    /// 中栏顶部那句话：没有选中任何东西时显示。
+    ///
+    /// 待办模块说「待办」不说「笔记」：进了待办模块还在说笔记，看上去就像选错了地方。
+    var contentPaneEmptyTitle: String {
+        nav.active == .tasks ? "没有选中待办" : "没有选中笔记"
     }
 
     /// `⌘P` Quick Open 的查询。
@@ -924,10 +931,17 @@ final class AppState: ObservableObject {
 
     // MARK: - 日记模板（记忆 + 「模板…」）
 
-    /// 「模板…」里的候选：vault 里全部模板，按 order 升序。
+    /// 「模板…」里的候选：vault 里给日记用的模板，按 order 升序。
+    ///
+    /// `template.for: task` 的那一份不在这里出现：它只进新建待办面板（计划 §9）。
     func journalTemplateChoices() -> [JournalTemplate] {
-        JournalTemplates.load(in: repo.vaultURL)
-            .sorted { a, b in a.order != b.order ? a.order < b.order : a.name < b.name }
+        JournalTemplates.templates(for: .journal, in: repo.vaultURL)
+    }
+
+    /// 新建待办面板的模板候选：只列 `template.for: task` 的，按 order 升序。
+    /// 面板自己加一项「空白」（不选模板）。
+    func taskTemplateChoices() -> [JournalTemplate] {
+        JournalTemplates.templates(for: .task, in: repo.vaultURL)
     }
 
     /// 下一次新建日记会用的模板名（记忆优先，失效退回默认）。
@@ -1108,11 +1122,15 @@ final class AppState: ObservableObject {
     }
 
     /// 新建待办。`⌘N` 在待办模块走这里：复用新建面板，落到 `type=task`、`task.status=todo`。
-    func createTask(title: String) -> Note? {
+    ///
+    /// - Parameter template: 面板里选的任务模板名（`template.for: task`）。`nil` 或名字读不出来时
+    ///   正文为空，只写 frontmatter。模板正文原样进正文，`- [ ]` 与 `[[ ]]` 都不改写。
+    func createTask(title: String, template: String? = nil) -> Note? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         do {
-            let note = try repo.createTask(title: trimmed, status: .todo)
+            let body = JournalTemplates.taskBody(named: template, in: repo.vaultURL)
+            let note = try repo.createTask(title: trimmed, body: body, status: .todo)
             loadAll()
             select(note.id)
             isShowingNewNote = false

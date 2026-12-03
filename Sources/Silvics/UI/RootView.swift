@@ -393,7 +393,7 @@ private struct EditorPane: View {
                     .help(isOutlineVisible ? "隐藏大纲" : "显示大纲")
                     .accessibilityIdentifier("editor-outline-toggle")
             } else {
-                Text("没有选中笔记")
+                Text(app.contentPaneEmptyTitle)
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 Spacer()

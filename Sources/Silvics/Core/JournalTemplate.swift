@@ -1,8 +1,8 @@
 import Foundation
 
-/// 一份日记模板。vault 里一个文件：`templates/<名字>.md`。
+/// 一份模板。vault 里一个文件：`templates/<名字>.md`。
 ///
-/// frontmatter 用 `template:` 段给名字与顺序，沿用 `VaultFormat.parse`，不新造格式：
+/// frontmatter 用 `template:` 段给名字、顺序与用途，沿用 `VaultFormat.parse`，不新造格式：
 ///
 /// ```yaml
 /// ---
@@ -14,7 +14,19 @@ import Foundation
 /// ```
 ///
 /// `---` 之后的正文会在新建日记时原样注入骨架（`skeleton(named:in:)`）。
+/// `template.for: task` 的那一份不进日记骨架，只在新建待办面板里出现，正文原样进任务正文。
 struct JournalTemplate: Equatable, Sendable, Identifiable {
+
+    /// 这份模板给谁用：`template.for`。
+    ///
+    /// 缺这个键按 `.journal` 处理，所以加这个键之前写的模板一个字都不用改。
+    enum Purpose: String, Sendable {
+        /// 日记骨架（`⌘⇧J`）。
+        case journal
+        /// 新建待办。
+        case task
+    }
+
     /// 段名。`template.name` 缺省时取文件名。
     var name: String
     /// 拼接顺序。`template.order` 缺省或不是数字时排在最后。
@@ -23,6 +35,8 @@ struct JournalTemplate: Equatable, Sendable, Identifiable {
     var path: String
     /// 正文。骨架里原样注入；空字符串表示这份模板只有标题。
     var body: String = ""
+    /// 用途（`template.for`）。日记骨架与新建待办各读各的那一份。
+    var purpose: Purpose = .journal
 
     /// `ForEach` 用的稳定标识。与 `name` 不同：改名时路径同时变，但同一时刻不会撞。
     var id: String { path }
@@ -67,6 +81,8 @@ enum JournalTemplates {
     }
 
     /// 读 `templates/*.md`。目录不存在、文件解析失败、没有 `template:` 段的都跳过，不抛错。
+    ///
+    /// 两种用途的模板都在这里一起读出来；按用途挑的是 `templates(for:in:)`。
     static func load(in vaultURL: URL) -> [JournalTemplate] {
         let dir = vaultURL.appendingPathComponent(VaultFormat.templatesDir, isDirectory: true)
         let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
@@ -80,11 +96,15 @@ enum JournalTemplates {
             let templateName = (section?["name"]?.trimmingCharacters(in: .whitespacesAndNewlines))
                 .flatMap { $0.isEmpty ? nil : $0 } ?? fallbackName
             let order = section?["order"].flatMap { Int($0.trimmingCharacters(in: .whitespaces)) } ?? unorderedOrder
+            // 不认识的值按 `journal` 算：宁可让新版本的模板落回日记骨架，也不要它凭空消失。
+            let purpose = section?["for"]
+                .flatMap { JournalTemplate.Purpose(rawValue: $0.trimmingCharacters(in: .whitespaces)) } ?? .journal
             templates.append(JournalTemplate(
                 name: templateName,
                 order: order,
                 path: "\(VaultFormat.templatesDir)/\(name)",
-                body: frontmatter.body
+                body: frontmatter.body,
+                purpose: purpose
             ))
         }
         return templates
@@ -95,10 +115,18 @@ enum JournalTemplates {
         templates.sorted { a, b in a.order != b.order ? a.order < b.order : a.name < b.name }
     }
 
+    /// 某一用途的模板，按 order 升序（同 order 按名字）。
+    ///
+    /// 日记侧（骨架、默认、记忆）只认 `.journal`，新建待办面板只认 `.task`：
+    /// `template.for: task` 的那一份不会进 `⌘⇧J` 的骨架列表。
+    static func templates(for purpose: JournalTemplate.Purpose, in vaultURL: URL) -> [JournalTemplate] {
+        sorted(load(in: vaultURL).filter { $0.purpose == purpose })
+    }
+
     /// 新建日记默认用的模板：order 最小的前 `limit` 个（同 order 按名字）。
     /// 目录里没有模板时返回空数组，调用方拿到的骨架就是空字符串。
     static func defaultNames(in vaultURL: URL, limit: Int = 2) -> [String] {
-        sorted(load(in: vaultURL))
+        templates(for: .journal, in: vaultURL)
             .prefix(limit)
             .map(\.name)
     }
@@ -113,7 +141,7 @@ enum JournalTemplates {
         remembered: [String] = JournalTemplateMemory.names,
         limit: Int = 2
     ) -> [String] {
-        let byName = templatesByName(in: vaultURL)
+        let byName = templatesByName(for: .journal, in: vaultURL)
         var picked: [JournalTemplate] = []
         var seen = Set<String>()
         for raw in remembered {
@@ -127,9 +155,12 @@ enum JournalTemplates {
     }
 
     /// 名字 → 模板。重名只取第一份，与 `skeleton` 的口径一致。
-    private static func templatesByName(in vaultURL: URL) -> [String: JournalTemplate] {
+    private static func templatesByName(
+        for purpose: JournalTemplate.Purpose,
+        in vaultURL: URL
+    ) -> [String: JournalTemplate] {
         var byName: [String: JournalTemplate] = [:]
-        for template in load(in: vaultURL) where byName[template.name] == nil {
+        for template in templates(for: purpose, in: vaultURL) where byName[template.name] == nil {
             byName[template.name] = template
         }
         return byName
@@ -144,7 +175,7 @@ enum JournalTemplates {
     /// 名字重复时只取第一份。
     static func skeleton(named names: [String], in vaultURL: URL) -> String {
         guard !names.isEmpty else { return "" }
-        let byName = templatesByName(in: vaultURL)
+        let byName = templatesByName(for: .journal, in: vaultURL)
 
         var picked: [JournalTemplate] = []
         var seen = Set<String>()
@@ -160,6 +191,21 @@ enum JournalTemplates {
             return body.isEmpty ? "## \(template.name)\n" : "## \(template.name)\n\(body)\n"
         }
         return sections.joined(separator: "\n")
+    }
+
+    /// 新建待办时注入的正文：任务模板的正文原样返回，不加 `## 名字` 段标题。
+    ///
+    /// 里面的 `- [ ] X` 是任务自己的行内待办、`[[ ]]` 只是链接，这里都不改写（计划 §9）。
+    /// 名字为空、文件不在、或那份模板不是给任务用的，一律返回空字符串：
+    /// 没有模板时任务正文为空，只写 frontmatter。
+    static func taskBody(named name: String?, in vaultURL: URL) -> String {
+        guard let name else { return "" }
+        let wanted = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !wanted.isEmpty else { return "" }
+        guard let template = templates(for: .task, in: vaultURL).first(where: { $0.name == wanted }) else {
+            return ""
+        }
+        return normalizeBody(template.body)
     }
 
     /// 正文规整：裁掉前后空行，段与段之间只留一个空行，其余行原样。
@@ -193,8 +239,17 @@ enum JournalTemplates {
     static func fileName(for name: String) -> String { "\(name).md" }
 
     /// 模板文件的完整内容。同样输入必得同样字节，方便 git 里看 diff。
-    static func encode(name: String, order: Int, body: String) -> String {
-        var lines = ["---", "template:", "  name: \(name)", "  order: \(order)", "---"]
+    /// `purpose` 为 `.journal` 时不写 `for:`：缺这个键本来就按日记模板算，
+    /// 已存在的模板文件重编码后字节不变。
+    static func encode(
+        name: String,
+        order: Int,
+        purpose: JournalTemplate.Purpose = .journal,
+        body: String
+    ) -> String {
+        var lines = ["---", "template:", "  name: \(name)", "  order: \(order)"]
+        if purpose != .journal { lines.append("  for: \(purpose.rawValue)") }
+        lines.append("---")
         let normalized = normalizeBody(body)
         if !normalized.isEmpty { lines.append(normalized) }
         return lines.joined(separator: "\n") + "\n"
@@ -230,6 +285,7 @@ enum JournalTemplates {
     static func create(
         name rawName: String,
         order rawOrder: String,
+        purpose: JournalTemplate.Purpose = .journal,
         body: String,
         in vaultURL: URL
     ) throws -> JournalTemplate {
@@ -240,12 +296,16 @@ enum JournalTemplates {
         let url = vaultURL
             .appendingPathComponent(VaultFormat.templatesDir, isDirectory: true)
             .appendingPathComponent(fileName)
-        try VaultFormat.writeAtomic(Data(encode(name: name, order: order, body: body).utf8), to: url)
+        try VaultFormat.writeAtomic(
+            Data(encode(name: name, order: order, purpose: purpose, body: body).utf8),
+            to: url
+        )
         return JournalTemplate(
             name: name,
             order: order,
             path: "\(VaultFormat.templatesDir)/\(fileName)",
-            body: normalizeBody(body)
+            body: normalizeBody(body),
+            purpose: purpose
         )
     }
 
@@ -255,17 +315,23 @@ enum JournalTemplates {
         _ existing: JournalTemplate,
         name rawName: String,
         order rawOrder: String,
+        purpose: JournalTemplate.Purpose? = nil,
         body: String,
         in vaultURL: URL
     ) throws -> JournalTemplate {
         let name = try validatedName(rawName)
         let order = try validatedOrder(rawOrder)
+        // 没指定用途就沿用这一份原来的：改正文不能把 `template.for` 写没。
+        let purpose = purpose ?? existing.purpose
         try ensureUnique(name: name, in: vaultURL, excluding: existing)
         let fileName = fileName(for: name)
         let newURL = vaultURL
             .appendingPathComponent(VaultFormat.templatesDir, isDirectory: true)
             .appendingPathComponent(fileName)
-        try VaultFormat.writeAtomic(Data(encode(name: name, order: order, body: body).utf8), to: newURL)
+        try VaultFormat.writeAtomic(
+            Data(encode(name: name, order: order, purpose: purpose, body: body).utf8),
+            to: newURL
+        )
         let oldURL = vaultURL.appendingPathComponent(existing.path)
         if oldURL.path != newURL.path, FileManager.default.fileExists(atPath: oldURL.path) {
             try FileManager.default.removeItem(at: oldURL)
@@ -274,7 +340,8 @@ enum JournalTemplates {
             name: name,
             order: order,
             path: "\(VaultFormat.templatesDir)/\(fileName)",
-            body: normalizeBody(body)
+            body: normalizeBody(body),
+            purpose: purpose
         )
     }
 
@@ -314,7 +381,8 @@ enum JournalTemplates {
                 name: template.name,
                 order: order,
                 path: template.path,
-                body: template.body
+                body: template.body,
+                purpose: template.purpose
             ))
         }
         return written

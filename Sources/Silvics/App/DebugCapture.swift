@@ -13,6 +13,7 @@ import SwiftUI
 /// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note|keys-demo`：启动后直接打开对应面板，便于截取。
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
+/// - `SILVICS_TASK_TEMPLATE=<名字>`：新建待办面板默认选中的任务模板（`NewNoteSheet` 里读，截图用）。
 enum DebugCapture {
 
     static var path: String? {
@@ -28,7 +29,7 @@ enum DebugCapture {
         "quickopen", "mentions", "mentions-preview", "todos", "todo-overview", "todo-jump",
         "settings", "settings-providers", "settings-providers-demo", "settings-about",
         "sync", "journal-templates", "journal-template", "templates", "templates-result",
-        "alias", "rename", "backdate", "backdate-result",
+        "alias", "rename", "backdate", "backdate-result", "task-template",
     ]
 
     /// `SILVICS_SHOW` 里会建演示笔记或写 vault 的场景。沙箱判定不放行时这些整块跳过；
@@ -39,7 +40,7 @@ enum DebugCapture {
         "inline-images", "inline-images-note", "ai-link-demo", "indent", "indent-demo",
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
-        "tasks", "tasks-detail", "tasks-detail-done",
+        "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
     ]
 
     // MARK: - 演示数据沙箱
@@ -278,6 +279,19 @@ enum DebugCapture {
             case "tasks-detail-done":
                 seedTaskDetailDemo(app)
                 selectTask(app, title: "核对迁移后的行数与校验和", scope: .all)
+            // 任务模板与新建待办面板（issue #70 第 6 步、计划 §9）。
+            case "task-template":
+                seedTaskTemplateDemo(app)
+                app.selectModule(.tasks)
+                app.isShowingNewNote = true
+            case "task-template-result":
+                seedTaskTemplateDemo(app)
+                app.selectModule(.tasks)
+                if let task = app.createTask(title: "周三周会", template: "周会准备") {
+                    print("[Silvics] 任务模板演示：待办《\(task.title)》正文 \(task.body.count) 字")
+                } else {
+                    print("[Silvics] 任务模板演示：待办没建出来")
+                }
             case "todos", "todo-overview": app.openTaskBoard()
             case "todo-jump":
                 // 取证用：打开行内待办范围并按文本跳转，走的是列表里点击的同一路径。
@@ -1298,6 +1312,33 @@ enum DebugCapture {
                 _ = try? app.repo.setTaskStatus(id: note.id, status: item.status)
             }
         }
+        app.loadAll()
+    }
+
+    /// 仅取证：`SILVICS_SHOW=task-template` 的两张图（issue #70 第 6 步、计划 §9）。
+    ///
+    /// 写两份模板：一份日记模板（工作，不写 `for`）与一份 `template.for: task` 的周会准备。
+    /// 新建待办面板的下拉里只该出现后者；`task-template-result` 用同一份模板建一条待办并选中它，
+    /// 正文里能看到 `## 议程` 与 `- [ ]` 行。只在这个场景里播种，不碰正常启动。
+    @MainActor
+    private static func seedTaskTemplateDemo(_ app: AppState) {
+        _ = try? JournalTemplates.create(
+            name: "工作",
+            order: "1",
+            body: "- [ ] 写批次 7 的测试",
+            in: app.vaultURL
+        )
+        _ = try? JournalTemplates.create(
+            name: "周会准备",
+            order: "2",
+            purpose: .task,
+            body: """
+            ## 议程
+            - [ ] 收集上周数据
+            - [ ] 列出阻塞项
+            """,
+            in: app.vaultURL
+        )
         app.loadAll()
     }
 
