@@ -145,6 +145,10 @@ final class AppState: ObservableObject {
 
     var repo: GRDBNoteRepository
     private let database: AppDatabase
+
+    /// 库文件位置。内存库（测试）没有路径。演示数据播种前按它判沙箱。
+    var databasePath: String? { database.fileURL?.path }
+
     /// 模型服务的读写与校验。密钥走 Keychain。
     let providerService = ProviderService()
     private var saveTask: Task<Void, Never>?
@@ -236,6 +240,12 @@ final class AppState: ObservableObject {
     /// 定时同步 + 启动后一次。判定在 `SyncScheduler`，这里只负责触发。
     private func startSyncTimers() {
         syncStartedAt = Date()
+        // 演示模式（`SILVICS_NO_SYNC=1`）：后台同步整个不起，免得演示数据被推到真实 vault。
+        // 状态栏留一行说明，让人知道同步是被关掉的，而不是坏了。
+        guard !SyncScheduler.isSuppressed else {
+            syncStatusLine = "演示模式：同步已关闭"
+            return
+        }
         syncTimer?.invalidate()
         syncTimer = Timer.scheduledTimer(withTimeInterval: 30, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.runScheduledSyncIfDue() }
@@ -247,25 +257,47 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// 自动同步（启动一次、定时间格、失焦节流）的唯一判定。
+    ///
+    /// 演示模式由 `SyncScheduler.shouldRun` 的 `suppressed` 一票否决（issue #70 事故：
+    /// 沙箱库挡不住 UserDefaults 里的后台同步开关，演示日记被推进了真实 vault）。
+    private func shouldRunBackgroundSync(
+        lastAttempt: Date?,
+        enabled: Bool,
+        intervalMinutes: Int
+    ) -> Bool {
+        SyncScheduler.shouldRun(
+            now: Date(),
+            startedAt: syncStartedAt,
+            lastAttempt: lastAttempt,
+            consecutiveFailures: consecutiveSyncFailures,
+            enabled: enabled,
+            intervalMinutes: intervalMinutes,
+            isSyncing: isSyncing,
+            hasConflicts: !syncConflicts.isEmpty,
+            suppressed: SyncScheduler.isSuppressed
+        )
+    }
+
     private func runStartupSyncIfNeeded() {
         guard syncSettings.isReadyToSync, !isSyncing else { return }
+        // 启动一次：过了启动延迟就跑，不等满一个间隔；也不受「后台同步」开关约束（原行为）。
+        guard shouldRunBackgroundSync(
+            lastAttempt: nil,
+            enabled: true,
+            intervalMinutes: syncSettings.syncIntervalMinutes
+        ) else { return }
         performSyncWork({ sync in [try sync.sync().summary] }, done: { _ in })
     }
 
     private func runScheduledSyncIfDue() {
         let settings = syncSettings
         guard settings.isReadyToSync else { return }
-        let due = SyncScheduler.shouldRun(
-            now: Date(),
-            startedAt: syncStartedAt,
+        guard shouldRunBackgroundSync(
             lastAttempt: lastSyncAttempt,
-            consecutiveFailures: consecutiveSyncFailures,
             enabled: settings.backgroundSync,
-            intervalMinutes: settings.syncIntervalMinutes,
-            isSyncing: isSyncing,
-            hasConflicts: !syncConflicts.isEmpty
-        )
-        guard due else { return }
+            intervalMinutes: settings.syncIntervalMinutes
+        ) else { return }
         performSyncWork({ sync in [try sync.sync().summary] }, done: { _ in })
     }
 
@@ -277,8 +309,12 @@ final class AppState: ObservableObject {
     /// 失焦后再同步一次的节流：距上次至少 5 分钟，避免每次切窗口都拉一遍。
     func syncOnResignActiveIfDue() {
         guard syncSettings.isReadyToSync, !isSyncing, syncConflicts.isEmpty else { return }
-        if let last = lastSyncAttempt, Date().timeIntervalSince(last) < 300 { return }
-        syncNow()
+        guard shouldRunBackgroundSync(
+            lastAttempt: lastSyncAttempt,
+            enabled: true,
+            intervalMinutes: SyncScheduler.resignActiveIntervalMinutes
+        ) else { return }
+        performSyncWork({ sync in [try sync.sync().summary] }, done: { _ in })
     }
 
     /// 设置页改完开关或间隔后调用，避免刚开就要等满一个周期。

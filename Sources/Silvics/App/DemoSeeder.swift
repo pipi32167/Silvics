@@ -1,7 +1,7 @@
 #if DEBUG
 import Foundation
 
-/// 开发用演示数据。仅在设置了 `SILVICS_SEED=1` 且库为空时写入。
+/// 开发用演示数据。仅在设置了 `SILVICS_SEED=1`、库为空，且库与 vault 都在沙箱里时写入。
 /// Release 构建不包含这个文件。
 enum DemoSeeder {
 
@@ -259,9 +259,22 @@ enum DemoSeeder {
     ]
 
     /// 库为空时写入演示数据。返回写入条数。
+    ///
+    /// `requested` 与 `sandbox` 只给测试注入，生产一律走启动环境。
     @MainActor
-    static func seedIfEmpty(_ app: AppState) -> Int {
-        guard isRequested else { return 0 }
+    static func seedIfEmpty(_ app: AppState, requested: Bool? = nil, sandbox: DebugCapture.Sandbox? = nil) -> Int {
+        guard requested ?? isRequested else { return 0 }
+        // 播种前先判沙箱：库、vault、`SILVICS_NO_SYNC` 三样缺一不可（AGENTS.md
+        // 「开发与测试不得污染生产数据」）。被拒就只打印原因，启动照常。
+        let input = sandbox ?? DebugCapture.launchSandbox(app)
+        if let reason = DebugCapture.sandboxCheck(
+            databasePath: input.databasePath,
+            vaultPath: input.vaultPath,
+            noSync: input.noSync
+        ) {
+            print("[Silvics] 播种已跳过：\(reason)")
+            return 0
+        }
         guard app.summaries.isEmpty else { return 0 }
 
         var count = 0

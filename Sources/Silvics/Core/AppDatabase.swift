@@ -4,9 +4,12 @@ import GRDB
 /// 数据库句柄与迁移。
 final class AppDatabase {
     let writer: any DatabaseWriter
+    /// 磁盘库的文件位置。内存库为 `nil`。
+    let fileURL: URL?
 
-    init(_ writer: any DatabaseWriter) throws {
+    init(_ writer: any DatabaseWriter, fileURL: URL? = nil) throws {
         self.writer = writer
+        self.fileURL = fileURL
         try Self.migrator.migrate(writer)
     }
 
@@ -51,7 +54,7 @@ final class AppDatabase {
         config.journalMode = .wal
         config.busyMode = .timeout(5)
         let queue = try DatabaseQueue(path: url.path, configuration: config)
-        return try AppDatabase(queue)
+        return try AppDatabase(queue, fileURL: url)
     }
 
     static func makeInMemory() throws -> AppDatabase {

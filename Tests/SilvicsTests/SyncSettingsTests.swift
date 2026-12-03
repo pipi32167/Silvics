@@ -65,7 +65,8 @@ final class SyncSchedulerTests: XCTestCase {
         enabled: Bool = true,
         interval: Int = 15,
         syncing: Bool = false,
-        conflicts: Bool = false
+        conflicts: Bool = false,
+        suppressed: Bool = false
     ) -> Bool {
         SyncScheduler.shouldRun(
             now: start.addingTimeInterval(nowOffset),
@@ -75,7 +76,8 @@ final class SyncSchedulerTests: XCTestCase {
             enabled: enabled,
             intervalMinutes: interval,
             isSyncing: syncing,
-            hasConflicts: conflicts
+            hasConflicts: conflicts,
+            suppressed: suppressed
         )
     }
 
@@ -106,6 +108,23 @@ final class SyncSchedulerTests: XCTestCase {
         XCTAssertFalse(shouldRun(nowOffset: 3600, enabled: false))
         XCTAssertFalse(shouldRun(nowOffset: 3600, syncing: true))
         XCTAssertFalse(shouldRun(nowOffset: 3600, conflicts: true))
+    }
+
+    /// AGENTS.md「开发与测试不得污染生产数据」第 3 条：启动必须带 `SILVICS_NO_SYNC=1`。
+    /// 带了这个变量时后台同步一律不跑：启动定时（还没尝试过）与定时间格两种都不跑。
+    func testSuppressedNeverRuns() {
+        XCTAssertFalse(shouldRun(nowOffset: 3600, suppressed: true), "启动定时不跑")
+        XCTAssertFalse(
+            shouldRun(nowOffset: 3600, lastAttemptOffset: 10, suppressed: true),
+            "定时间格不跑"
+        )
+        XCTAssertFalse(
+            shouldRun(nowOffset: 10 + 60 * 60, lastAttemptOffset: 10, failures: 1, suppressed: true),
+            "失败退避到点也不跑"
+        )
+        // 同样的时间点在没抑制时是要跑的：证明上面的红不是时间算错。
+        XCTAssertTrue(shouldRun(nowOffset: 3600))
+        XCTAssertTrue(shouldRun(nowOffset: 3600, lastAttemptOffset: 10))
     }
 }
 

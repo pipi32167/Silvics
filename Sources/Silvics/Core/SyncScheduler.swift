@@ -3,6 +3,7 @@ import Foundation
 /// 定时同步的判定。纯函数，方便单测。
 ///
 /// 规则：
+/// - 演示模式（`SILVICS_NO_SYNC=1`）一律不跑。
 /// - 关掉开关、正在同步、有未处理冲突时都不跑。
 /// - 正常间隔用用户设置的分钟数；失败后按 5 / 15 / 60 分钟退避。
 /// - 启动后先等 10 秒，避开首次启动的索引重建。
@@ -10,6 +11,15 @@ enum SyncScheduler {
 
     static let startupDelay: TimeInterval = 10
     static let backoffMinutes = [5, 15, 60]
+
+    /// 失焦同步的节流：距上次至少 5 分钟，同样走 `shouldRun` 判定。
+    static let resignActiveIntervalMinutes = 5
+
+    /// 演示模式：`SILVICS_NO_SYNC=1`。
+    ///
+    /// 沙箱库挡不住后台同步开关（它在 UserDefaults 里），所以演示与取证启动必须带这个变量。
+    /// 全仓只有这里读它，别处一律读这个属性，不要各判一遍。
+    static let isSuppressed = ProcessInfo.processInfo.environment["SILVICS_NO_SYNC"] == "1"
 
     static func backoff(failures: Int) -> TimeInterval {
         guard failures > 0 else { return 0 }
@@ -25,8 +35,11 @@ enum SyncScheduler {
         enabled: Bool,
         intervalMinutes: Int,
         isSyncing: Bool,
-        hasConflicts: Bool
+        hasConflicts: Bool,
+        suppressed: Bool = false
     ) -> Bool {
+        // 演示模式一票否决：它挡的是「演示数据被推到真实 vault」（issue #70 事故）。
+        guard !suppressed else { return false }
         guard enabled, !isSyncing, !hasConflicts else { return false }
         guard intervalMinutes > 0 else { return false }
 

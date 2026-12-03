@@ -155,6 +155,9 @@ struct RootView: View {
     #if DEBUG
     /// 仅 DEBUG：演示数据与取证钩子。放在 onAppear 里跑，顺序保持不变。
     private func runDebugHooks() {
+        // `SILVICS_VAULT` 要先落进同步设置：笔记一保存就写文件到 `repo.vaultURL`，
+        // 播种要是比它早，演示笔记会写进真实 vault（issue #70）。
+        DebugCapture.applyVaultOverride(app)
         if DemoSeeder.isRequested {
             let n = DemoSeeder.seedIfEmpty(app)
             if n > 0 { print("[Silvics] seeded \(n) notes") }
@@ -166,7 +169,7 @@ struct RootView: View {
         DebugCapture.seedConflictDemo(app)
         DebugCapture.applyCaretProbe()
         DebugCapture.applyScrollProbe()
-        DebugCapture.typeIfRequested()
+        DebugCapture.typeIfRequested(app)
         DebugCapture.startCursorProbe()
         DebugCapture.schedule()
     }

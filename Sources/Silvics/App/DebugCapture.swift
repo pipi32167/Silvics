@@ -31,6 +31,98 @@ enum DebugCapture {
         "alias", "rename", "backdate", "backdate-result",
     ]
 
+    /// `SILVICS_SHOW` 里会建演示笔记或写 vault 的场景。沙箱判定不放行时这些整块跳过；
+    /// 其余场景只改界面状态（开面板、切模块、选中），取证要看它们，不拦。
+    static let writingPanels: Set<String> = [
+        "clips-demo", "journal-task-row", "clip-pdf", "lists", "lists-demo", "link-demo",
+        "clip-images", "image-demo", "fence-demo", "keys-demo", "lv5-demo",
+        "inline-images", "inline-images-note", "ai-link-demo", "indent", "indent-demo",
+        "tables", "tables-demo", "journal-templates", "journal-template", "templates",
+        "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
+    ]
+
+    // MARK: - 演示数据沙箱
+
+    /// 演示数据写入前的沙箱输入：库、vault、`SILVICS_NO_SYNC` 三样。
+    ///
+    /// 单独成值是为了让测试直接传参判规则，不碰进程环境（环境变量只在启动时读一次）。
+    struct Sandbox {
+        var databasePath: String
+        var vaultPath: String
+        var noSync: Bool
+    }
+
+    /// 本次启动的沙箱输入。环境变量只在这里读。
+    @MainActor
+    static func launchSandbox(_ app: AppState) -> Sandbox {
+        let env = ProcessInfo.processInfo.environment
+        return Sandbox(
+            databasePath: app.databasePath ?? "",
+            // vault 按写入真用的目录算（笔记一保存就写文件到 `repo.vaultURL`），
+            // 不看环境变量：`SILVICS_VAULT` 已经由 `applyVaultOverride` 落进同步设置。
+            vaultPath: app.vaultURL.path,
+            noSync: env["SILVICS_NO_SYNC"] == "1"
+        )
+    }
+
+    /// 沙箱判定：返回拒绝原因，允许时 `nil`。纯函数，参数全由调用方传。
+    ///
+    /// 生产库 `~/Library/Application Support/Silvics/silvics.sqlite` 与生产 vault
+    /// `~/Documents/Silvics Vault` 都不在临时目录里，所以「不在临时目录」这一条同时挡掉两处默认位置。
+    /// `SILVICS_NO_SYNC` 单独判：它挡的是后台同步把演示数据推到真实远端。
+    static func sandboxCheck(databasePath: String, vaultPath: String, noSync: Bool) -> String? {
+        guard isTemporaryLocation(databasePath) else { return "库不在沙箱（\(databasePath)）" }
+        guard isTemporaryLocation(vaultPath) else { return "vault 不在沙箱（\(vaultPath)）" }
+        guard noSync else { return "没设 SILVICS_NO_SYNC=1，后台同步会写真实 vault" }
+        return nil
+    }
+
+    /// 临时目录白名单：`/tmp`、`/private/tmp`、`NSTemporaryDirectory()`。
+    /// 路径按真身比（`/tmp` 是 `/private/tmp` 的符号链接），前缀要落在目录分隔符上。
+    static func isTemporaryLocation(_ path: String, temporaryDirectory: String = NSTemporaryDirectory()) -> Bool {
+        let expanded = (path as NSString).expandingTildeInPath
+        guard !expanded.isEmpty else { return false }
+        let target = canonicalPath(expanded)
+        for root in ["/tmp", "/private/tmp", temporaryDirectory] where !root.isEmpty {
+            let trimmed = root.count > 1 && root.hasSuffix("/") ? String(root.dropLast()) : root
+            let base = canonicalPath(trimmed)
+            if target == base || target.hasPrefix(base + "/") { return true }
+        }
+        return false
+    }
+
+    /// 符号链接解到底、`..` 归一化，再去掉开头的 `/private`。
+    ///
+    /// `standardizedFileURL` 只把 `/private/tmp` 本身收成 `/tmp`，不收它下面的路径，
+    /// 所以 `/private/tmp/x` 与 `/tmp/x` 要靠去掉 `/private` 才比得上。
+    private static func canonicalPath(_ path: String) -> String {
+        let resolved = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL.path
+        return resolved.hasPrefix("/private/")
+            ? String(resolved.dropFirst("/private".count))
+            : resolved
+    }
+
+    /// 写演示数据前的闸口。允许返回 `true`；被拒时打印一行原因就返回 `false`。
+    ///
+    /// 拒绝不改任何状态：不弹窗、不改设置，启动照常，只是不写演示数据。
+    @MainActor
+    static func demoWritesAllowed(_ app: AppState) -> Bool {
+        let sandbox = launchSandbox(app)
+        guard let reason = sandboxCheck(
+            databasePath: sandbox.databasePath,
+            vaultPath: sandbox.vaultPath,
+            noSync: sandbox.noSync
+        ) else { return true }
+        if printedSandboxRejection != reason {
+            printedSandboxRejection = reason
+            print("[Silvics] 演示数据已跳过：\(reason)")
+        }
+        return false
+    }
+
+    /// 已打印过的拒绝原因。同一进程只打印一次，免得每个演示入口各刷一行。
+    private static var printedSandboxRejection: String?
+
     /// 启动时按环境变量打开面板。
     ///
     /// `offscreen` 为 true 时走离屏通道：sheet 类面板没有窗口挂不住，跳过并写日志。
@@ -95,11 +187,13 @@ enum DebugCapture {
             app.select(match.id)
         }
         // `SILVICS_CLIP_LONG=<段数>`：先造一篇长剪藏（issue #50 的性能取证）。
-        if let raw = ProcessInfo.processInfo.environment["SILVICS_CLIP_LONG"], let count = Int(raw), count > 0 {
+        // 会写库的开关都把沙箱判定放在条件最后一项：只有真要用时才判，纯截图不刷日志。
+        if let raw = ProcessInfo.processInfo.environment["SILVICS_CLIP_LONG"], let count = Int(raw), count > 0,
+           demoWritesAllowed(app) {
             seedLongClip(app, paragraphs: count)
         }
         // `SILVICS_EDGE_NOTE=1`：造一篇「行宽边界」笔记（issue #57 的验收用例 4）。
-        if ProcessInfo.processInfo.environment["SILVICS_EDGE_NOTE"] == "1" {
+        if ProcessInfo.processInfo.environment["SILVICS_EDGE_NOTE"] == "1", demoWritesAllowed(app) {
             seedLineWidthEdgeNote(app)
         }
         // `SILVICS_SELECT_CLIP=<关键字>`：取证时选中某篇剪藏（剪藏不在 `summaries` 里，故单独一个开关）。
@@ -109,7 +203,8 @@ enum DebugCapture {
                 app.select(match.id)
             }
         }
-        // 先切 vault 再播种 / 开面板：`SILVICS_VAULT` 换目录后，后面的写入要落到新目录。
+        // 切 vault + 落远端：`SILVICS_VAULT` 换目录后，后面的写入要落到新目录。
+        // （播种比这里早，`RootView` 已经先调过一次 `applyVaultOverride`。）
         applySyncFlags(app)
 
         // `SILVICS_AI_PROVIDER=1`：预置一个假的对话服务商并绑到「对话」用途。
@@ -121,7 +216,7 @@ enum DebugCapture {
         // `SILVICS_JOURNAL_MERGE=1`：取证「未完成待办按标题路径并进同名段」。
         // 先备好上一篇日记与今天的骨架（同步），再走 `mergePreviousTodos` 的真实链路。
         // 截图里要能看出昨天那两条分别落在今天的「工作」「生活」下，顶上没有承接段。
-        if ProcessInfo.processInfo.environment["SILVICS_JOURNAL_MERGE"] == "1" {
+        if ProcessInfo.processInfo.environment["SILVICS_JOURNAL_MERGE"] == "1", demoWritesAllowed(app) {
             seedMergeDemo(app)
             DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) {
                 print("[merge-demo] 结果：\(app.mergePreviousTodos())")
@@ -161,6 +256,8 @@ enum DebugCapture {
     /// `SILVICS_SHOW` 的实际动作。抽出来是为了让离屏通道能整块跳过 sheet 类面板。
     @MainActor
     private static func applyPanelFlag(_ app: AppState, panel: String?) {
+        // 演示场景里 `SILVICS_SHOW` 一半会建笔记或写 vault，沙箱判定不放行就整块跳过。
+        if let panel, writingPanels.contains(panel), !demoWritesAllowed(app) { return }
         switch panel {
             case "quickopen": app.isShowingQuickOpen = true
             case "mentions", "mentions-preview":
@@ -1355,8 +1452,37 @@ enum DebugCapture {
 
     /// `SILVICS_VAULT` / `SILVICS_REMOTE` 预置同步配置，`SILVICS_SYNC=1` 启动即同步一次。
     /// 只用于取证：不预置的话，面板里的路径和远端要人手动填。
+    /// `SILVICS_NO_SYNC=1` 时只落配置，不同步。
     @MainActor
     private static func applySyncFlags(_ app: AppState) {
+        applyVaultOverride(app)
+        let env = ProcessInfo.processInfo.environment
+
+        guard env["SILVICS_SYNC"] == "1" else { return }
+        // 演示模式（`SILVICS_NO_SYNC=1`）下这一次性同步也不跑，否则演示数据会被推到真实远端。
+        if SyncScheduler.isSuppressed {
+            print("[Silvics] SILVICS_NO_SYNC=1：跳过 SILVICS_SYNC 的一次性同步")
+            return
+        }
+        app.performSyncWork({ sync in
+            let report = try sync.sync()
+            DebugLog.write(
+                "sync: imported=\(report.importedNotes) removed=\(report.removedNotes) "
+                + "exported=\(report.exportedFiles) pushed=\(report.pushed) "
+                + "conflicts=\(report.conflicts.count)"
+            )
+            return [report.summary] + report.conflicts
+        }, done: { lines in
+            DebugLog.write("sync-done: " + lines.joined(separator: " | "))
+        })
+    }
+
+    /// `SILVICS_VAULT` / `SILVICS_REMOTE` 写进同步设置。
+    ///
+    /// 必须比播种早：笔记一保存就把文件写到 `repo.vaultURL`，晚一步演示笔记就落进真实 vault
+    /// （issue #70 事故）。`RootView` 在建演示数据前先调一次，`applySyncFlags` 里再调一次（幂等）。
+    @MainActor
+    static func applyVaultOverride(_ app: AppState) {
         let env = ProcessInfo.processInfo.environment
         var settings = app.syncSettings
         var touched = false
@@ -1369,20 +1495,6 @@ enum DebugCapture {
             touched = true
         }
         if touched { app.saveSyncSettings(settings) }
-
-        if env["SILVICS_SYNC"] == "1" {
-            app.performSyncWork({ sync in
-                let report = try sync.sync()
-                DebugLog.write(
-                    "sync: imported=\(report.importedNotes) removed=\(report.removedNotes) "
-                    + "exported=\(report.exportedFiles) pushed=\(report.pushed) "
-                    + "conflicts=\(report.conflicts.count)"
-                )
-                return [report.summary] + report.conflicts
-            }, done: { lines in
-                DebugLog.write("sync-done: " + lines.joined(separator: " | "))
-            })
-        }
     }
 
     /// 把 `NSVisualEffectView` 临时改成不透明背景色。
@@ -1438,10 +1550,11 @@ enum DebugCapture {
     @MainActor
     static func runSelfTest(_ app: AppState) {
         let raw = ProcessInfo.processInfo.environment["SILVICS_SELFTEST"] ?? ""
+        guard !raw.isEmpty else { return }
         // 只在真的跑自检时打印：测试宿主也会走 onAppear，否则每个测试日志里都多一行噪声。
-        if !raw.isEmpty {
-            print("[Silvics] selftest=\(raw) seed=\(DemoSeeder.isRequested) window=\(NSApp.windows.count)")
-        }
+        print("[Silvics] selftest=\(raw) seed=\(DemoSeeder.isRequested) window=\(NSApp.windows.count)")
+        // 自检都会改正文（键入、转换、改名），沙箱判定不放行时不跑。
+        guard demoWritesAllowed(app) else { return }
         switch raw {
         case "convert": runConvertSelfTest(app)
         case "tables": runTableSelfTest()
@@ -3237,21 +3350,24 @@ enum DebugCapture {
     /// - 文本里的 `\n` 当回车处理（环境变量写 `\\n`）。
     /// - `SILVICS_TYPE_AT=<关键字>`：先把光标挪到含该关键字的**行尾**，再开始键入。
     @MainActor
-    static func typeIfRequested(after delay: TimeInterval = 1.2) {
+    static func typeIfRequested(_ app: AppState, after delay: TimeInterval = 1.2) {
         guard ProcessInfo.processInfo.environment["SILVICS_TYPE"] != nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             guard let textView = findEditorTextView() else {
                 print("[type] 找不到编辑器，跳过")
                 return
             }
-            typeIntoEditor(textView)
+            typeIntoEditor(textView, app: app)
         }
     }
 
     /// 把 `SILVICS_TYPE` 的文本键入给定编辑区。离屏通道直接调这个（那边没有窗口可查）。
+    ///
+    /// 键入会改正文，沙箱判定不放行就不敲。
     @MainActor
-    static func typeIntoEditor(_ textView: EditorTextView) {
+    static func typeIntoEditor(_ textView: EditorTextView, app: AppState) {
         guard let escaped = ProcessInfo.processInfo.environment["SILVICS_TYPE"], !escaped.isEmpty else { return }
+        guard demoWritesAllowed(app) else { return }
         // 环境变量里写不了真换行，`\n` 两个字符当回车。
         let raw = escaped.replacingOccurrences(of: "\\n", with: "\n")
         // 插入点只在 key 窗口里画，而取证进程是后台启动的：先激活再键入，

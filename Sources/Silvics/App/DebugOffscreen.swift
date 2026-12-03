@@ -195,7 +195,7 @@ enum OffscreenCapture {
             app.clearStatus()
             // `SILVICS_TYPE`：渲染前把正文键完，截的是「输入之后」的态（issue #58 E1 / E3）。
             if let editor = largestTextView(in: hosting) as? EditorTextView {
-                DebugCapture.typeIntoEditor(editor)
+                DebugCapture.typeIntoEditor(editor, app: app)
             }
             // `SILVICS_SCROLLBARS=legacy`：先切滚动条再走最后一轮布局，宽度才会进排版。
             if legacyScrollersRequested {
