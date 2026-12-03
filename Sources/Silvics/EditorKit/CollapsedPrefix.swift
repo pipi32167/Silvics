@@ -9,7 +9,7 @@ import Foundation
 /// 最后剩下 `[ ]甲` 这种半截形状（issue #61 的两条症状）。
 ///
 /// 这里只有区间计算与判定，纯函数，不碰 `NSTextView`。吸附与整段删除由 UI 层调
-/// （`EditorView` 的 `textViewDidChangeSelection` / `deleteBackward` / `deleteForward`）。
+/// （`EditorView` 的 `textViewDidChangeSelection` / `doCommand` / `deleteBackward` / `deleteForward`）。
 ///
 /// **不参与的一套**（别往这里加）：围栏代码行与表格分隔行是整行折叠、光标进段落就露原文
 /// （S65 / S66）；行内标记（`**`、`` ` ``、`[文字](url)`、`[[ ]]`）按 S62 只在光标落进该段时露定界符，
@@ -53,6 +53,8 @@ enum CollapsedPrefix {
     /// - `movingBackward`（这次往左移：`←`、`⌘←`、Shift+`←`）落进前缀时归到前缀**之前**，
     ///   也就是上一行行尾。一律归到前缀末尾的话，正文起点就成了这一行的死胡同，
     ///   方向键再也出不了这一行。
+    ///   从正文第一格之后往左走到这里 == 「跳过正文起点」，所以那两格由
+    ///   `backwardCaret(from:in:extending:)` 在按键那一层直接给落点（issue #66）。
     /// - 其余情况（点击、往右移、程序化写入）归到前缀末尾 = 正文起点。
     static func snapCaret(_ index: Int, in prefixes: [NSRange], movingBackward: Bool = false) -> Int {
         for prefix in prefixes {
@@ -118,6 +120,33 @@ enum CollapsedPrefix {
             return nil
         }
         return index + 1
+    }
+
+    /// 插入点停在前缀末尾两格（正文起点 / 正文第一格之后）时，`←` / `⇧←` 的活动端该落到哪；
+    /// 别的位置返回 `nil`，交回 AppKit。
+    ///
+    /// 为什么要单独算：前缀压到 ≈ 0 宽之后，前缀内部几个插入位的 x 与实际位置**不单调**
+    /// （实测 `- 12334` 的前缀 {4,2}：位 5 的 x=36.08 反而在位 6 的 x=33.02 右边），
+    /// TextKit 2 的 `←` 按几何取左邻，于是从正文第一格之后（位 7）直接落进前缀内部（位 5），
+    /// 正文起点（位 6）这一档被跳过 —— 吸附再按「往左就归到前缀之前」把插入点送到位 3，
+    /// 用户看到的是「光标跳到上一行」（issue #66）。深缩进前缀上 `⇧←` 还会干脆原地不动
+    /// （位 12 → `{12, 0}`），整段前缀根本带不进选区。
+    ///
+    /// - 正文第一格之后（`index == 末尾 + 1`）：`←` / `⇧←` 都退到正文起点。
+    /// - 正文起点（`index == 末尾`）：`⇧←` 把整段前缀带进选区（活动端落到前缀起点）；
+    ///   `←` 返回 `nil` —— 那一档要退出这一行，落到上一行行尾由 `snapCaret(movingBackward:)` 给。
+    ///
+    /// `⌘←` / `⌥←` / `⌘↑` 不在这一条里：它们的落点是「行首 / 词首 / 段首」，
+    /// 与「往左一格」不是同一件事。实测它们从正文第一格之后仍会经吸附落到上一行行尾
+    /// （同一个几何原因），本轮没改，留给 issue #66 的后续。
+    static func backwardCaret(from index: Int, in prefixes: [NSRange], extending: Bool) -> Int? {
+        for prefix in prefixes {
+            let start = prefix.location
+            let end = start + prefix.length
+            if index == end + 1 { return end }
+            if index == end, extending { return start }
+        }
+        return nil
     }
 
     /// 前向删除该整段删掉的区间：插入点正好在前缀起点时给出整段前缀。

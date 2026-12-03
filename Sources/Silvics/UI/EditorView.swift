@@ -1442,11 +1442,45 @@ final class EditorTextView: NSTextView {
         if selector == #selector(NSResponder.cancelOperation(_:)), onEscape?() == true {
             return
         }
+        if stepBackwardFromCollapsedPrefix(selector) { return }
         if stepForwardFromCollapsedPrefix(selector) { return }
         // 这一位只在键盘「往左」命令期间为真，供折叠前缀吸附判断方向（issue #61）。
         isMovingLeftward = Self.leftwardCommands.contains(selector)
         super.doCommand(by: selector)
         isMovingLeftward = false
+    }
+
+    /// 插入点停在前缀末尾两格时，`←` / `⇧←` 自己走一格（issue #66）。
+    ///
+    /// AppKit 按几何取左邻：前缀的 x 与实际位置不单调，从正文第一格之后按 `←` 会跳过
+    /// 正文起点直接落进前缀内部，吸附再把插入点送到上一行行尾（用户看到的「跳到上一行」）；
+    /// 深缩进前缀上 `⇧←` 在正文起点干脆原地不动。落点规则见
+    /// `CollapsedPrefix.backwardCaret(from:in:extending:)`。
+    ///
+    /// 有选区时不拦：`←` 收缩到选区左端、`⇧←` 收放选区，都不该把这个端点再往左挪一格。
+    /// 返回 true 表示已经处理，不再交给 AppKit。
+    private func stepBackwardFromCollapsedPrefix(_ selector: Selector) -> Bool {
+        let extendsSelection: Bool
+        switch selector {
+        case #selector(NSResponder.moveLeft(_:)), #selector(NSResponder.moveBackward(_:)):
+            extendsSelection = false
+        case #selector(NSResponder.moveLeftAndModifySelection(_:)),
+             #selector(NSResponder.moveBackwardAndModifySelection(_:)):
+            extendsSelection = true
+        default:
+            return false
+        }
+        guard !hasMarkedText(), !isComposingText else { return false }
+        let selection = selectedRange()
+        guard selection.length == 0,
+              let target = CollapsedPrefix.backwardCaret(
+                  from: selection.location, in: insertionPrefixes, extending: extendsSelection
+              ) else { return false }
+        // ⇧←：锚点留在原处，活动端往左一格；前缀整段进选区，不留半个标记。
+        setSelectedRange(extendsSelection
+            ? NSRange(location: target, length: selection.location - target)
+            : NSRange(location: target, length: 0))
+        return true
     }
 
     /// 插入点停在前缀末尾（正文起点）时，`→` / `⇧→` 自己走一格（issue #66）。
