@@ -117,6 +117,18 @@ extension GRDBNoteRepository {
         try createTask(title: title, body: "", status: .todo, now: now)
     }
 
+    /// 改到期日。`nil` 删掉这个键，不留空值。
+    ///
+    /// 任务字段的第二个写入入口（第一个是 `setTaskStatus`）：同样走 `save`，刷新 `updated`、
+    /// 写文件、重算索引，正文一个字都不碰。
+    @discardableResult
+    func setTaskDue(id: String, due: String?) throws -> Note {
+        guard var note = try task(id: id) else { throw TaskError.notATask(id) }
+        // 与 `task.done` 同理：`nil` 要跟着同一个字典进 `mergeMetaFields`，那才是「删掉这个键」。
+        note.mergeMetaFields([TaskFields.due: due])
+        return try save(note)
+    }
+
     /// 改状态。任务的唯一状态入口：界面与编辑器勾选不许另写一条写入路径。
     ///
     /// 三步：读任务（不是任务就抛错）→ 改 `task.status`，进入 `done` / `cancel` 时写

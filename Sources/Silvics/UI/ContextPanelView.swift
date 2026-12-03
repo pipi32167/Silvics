@@ -112,6 +112,12 @@ struct ContextPanelView: View {
                         .font(PanelFont.text())
                         .foregroundStyle(.secondary)
                         .padding(.top, 20)
+                } else if app.current?.type == NoteTypes.taskID {
+                    // 任务不跑提及扫描（描述符 `scanMentions = false`），右栏只留连接：
+                    // 被引用、引用出去、悬空。
+                    backlinkSection
+                    outgoingSection
+                    danglingSection
                 } else {
                     backlinkSection
                     mentionSection

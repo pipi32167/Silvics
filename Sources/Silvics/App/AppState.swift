@@ -503,6 +503,16 @@ final class AppState: ObservableObject {
         collapsedTaskGroups.contains(status)
     }
 
+    /// 列表栏顶部那行范围头（「未完成 5」）要不要显示。
+    ///
+    /// 待办模块只有「行内待办」范围保留它：未完成与全部的组标题自己带条数，页签就在正上方，
+    /// 再加一行是重复（issue #70 第 5b 步）。搜索时保留，标题换成「搜索结果」，不是重复。
+    var showsListRangeHeader: Bool {
+        guard nav.active == .tasks else { return true }
+        if !searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return true }
+        return nav.taskScope == .inline
+    }
+
     /// 折叠或展开一组。只有完成与已取消可折叠：两组默认收起，其余四个状态不收起。
     func toggleTaskGroup(_ status: TaskStatus) {
         guard status.isFinished else { return }
@@ -1205,6 +1215,21 @@ final class AppState: ObservableObject {
             if current?.id == saved.id { current = saved }
         } catch {
             statusMessage = "改任务状态失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 改任务到期日（`task.due`，`YYYY-MM-DD`）。`nil` 删掉这个键。
+    ///
+    /// 与 `setTaskStatus` 同一条链路：`repo.setTaskDue` 改 frontmatter，`save` 负责刷 `updated`、
+    /// 写文件与重算索引，正文不动。列表副信息（「到期 12-06」）读 `taskBoardRows`，写后要跟着刷。
+    func setTaskDue(id: String, due: String?) {
+        flushPendingSave()
+        do {
+            let saved = try repo.setTaskDue(id: id, due: due)
+            refreshTaskBoard()
+            if current?.id == saved.id { current = saved }
+        } catch {
+            statusMessage = "改到期日失败：\(error.localizedDescription)"
         }
     }
 

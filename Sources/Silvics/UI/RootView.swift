@@ -293,6 +293,10 @@ private struct EditorPane: View {
         VStack(spacing: 0) {
             header
             Divider()
+            if let note = app.current, note.type == NoteTypes.taskID {
+                TaskDetailBar(note: note)
+                Divider()
+            }
             if let note = app.current {
                 if note.type == NoteTypes.clipID {
                     ClipReaderView(note: note, isOutlineVisible: isOutlineVisible)
@@ -357,10 +361,11 @@ private struct EditorPane: View {
                       ? "重命名。正文里的旧引用会跟着改。"
                       : "日记的标题就是日期，不能改。")
 
-                if note.type == NoteTypes.clipID {
-                    clipStatusLabel(note)
-                } else {
-                    statusPicker
+                // 工具栏中段的控件按类型选：任务看任务状态，剪藏看阅读状态，其余看成熟度。
+                switch DetailStatusControl.forType(note.type) {
+                case .clipReading: clipStatusLabel(note)
+                case .taskStatus: TaskStatusMenu(note: note)
+                case .maturity: statusPicker
                 }
 
                 if note.type == NoteTypes.journalID {

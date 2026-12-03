@@ -62,6 +62,58 @@ enum TaskStatus: String, Codable, CaseIterable, Sendable {
     }
 }
 
+/// 任务的两个日期字段：`task.due` 是 `YYYY-MM-DD`（只显示，不提醒），
+/// `task.done` 是 ISO 8601（由 `VaultFormat.timestamp` 写）。
+///
+/// 格式转换只在这里做：详情里的日期选择器、列表副信息、「完成于」那一行都读同一份。
+enum TaskDate {
+
+    /// 日期 → `task.due` 的写法。
+    static func due(from date: Date, timeZone: TimeZone = .current) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: date)
+    }
+
+    /// `task.due` → 日期选择器用的值。没写或写坏了都返回 nil（那一格显示「设置到期日」）。
+    static func date(fromDue raw: String?, timeZone: TimeZone = .current) -> Date? {
+        guard let raw, !raw.isEmpty else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.date(from: raw)
+    }
+
+    /// 详情顶部的「完成于 12-04 10:20」（计划 §10.4）。
+    ///
+    /// 只有 `done` / `cancel` 才显示：其它状态底下没有可解释的完成时刻。
+    /// 状态是终态但没有 `task.done`（外部写坏、旧文件）时也不显示，不编一个时间出来。
+    static func finishedLabel(
+        status: TaskStatus?,
+        done: String?,
+        timeZone: TimeZone = .current
+    ) -> String? {
+        guard status?.isFinished == true, let done, let date = timestamp(done) else { return nil }
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = timeZone
+        formatter.dateFormat = "MM-dd HH:mm"
+        return "完成于 \(formatter.string(from: date))"
+    }
+
+    /// 解析 `task.done`。带毫秒是正常写法，不带也认（手写的文件）。
+    private static func timestamp(_ raw: String) -> Date? {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = formatter.date(from: raw) { return date }
+        formatter.formatOptions = [.withInternetDateTime]
+        return formatter.date(from: raw)
+    }
+}
+
 extension Note {
     /// 类型段里非空的键。空值等同没写（`task.done` 不允许留空值）。
     func taskField(_ key: String) -> String? {

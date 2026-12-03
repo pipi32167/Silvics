@@ -39,7 +39,7 @@ enum DebugCapture {
         "inline-images", "inline-images-note", "ai-link-demo", "indent", "indent-demo",
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
-        "tasks",
+        "tasks", "tasks-detail", "tasks-detail-done",
     ]
 
     // MARK: - 演示数据沙箱
@@ -270,6 +270,14 @@ enum DebugCapture {
                 app.openTaskBoard()
                 applyTaskCaptureFlags(app)
             case "tasks-empty": app.openTaskBoard()
+            // 待办详情页（issue #70 第 5b 步、计划 §10.4）。两张：一条带到期的未完成、
+            // 一条已完成（详情顶部要出现「完成于 …」）。
+            case "tasks-detail":
+                seedTaskDetailDemo(app)
+                selectTask(app, title: "确认 PG 版本", scope: .open)
+            case "tasks-detail-done":
+                seedTaskDetailDemo(app)
+                selectTask(app, title: "核对迁移后的行数与校验和", scope: .all)
             case "todos", "todo-overview": app.openTaskBoard()
             case "todo-jump":
                 // 取证用：打开行内待办范围并按文本跳转，走的是列表里点击的同一路径。
@@ -1291,6 +1299,58 @@ enum DebugCapture {
             }
         }
         app.loadAll()
+    }
+
+    /// 仅取证：`SILVICS_SHOW=tasks-detail` / `tasks-detail-done` 的演示数据（计划 §10.4）。
+    ///
+    /// 一条带到期与正文的未完成待办（正文里有行内待办与双链，能看出与笔记同一个编辑器），
+    /// 一条已完成的；另在今天的日记里写一行指向第一条，右栏「被引用」才有内容。
+    @MainActor
+    private static func seedTaskDetailDemo(_ app: AppState) {
+        guard var note = try? app.repo.createTask(title: "确认 PG 版本", status: .todo) else { return }
+        note.mergeMetaFields([TaskFields.due: "2026-12-06"])
+        note.body = """
+        ## 背景
+        迁移脚本卡在导出的 JSON 编码上。
+
+        - [ ] 补一个回滚脚本
+        - [ ] 核对迁移后的行数
+        """
+        _ = try? app.repo.save(note)
+
+        if let done = try? app.repo.createTask(
+            title: "核对迁移后的行数与校验和",
+            body: """
+            ## 结论
+            行数与校验和对上了，迁移可以收尾。
+
+            - [x] 导出前先备份
+            - [x] 核对行数
+            """,
+            status: .todo
+        ) {
+            _ = try? app.repo.setTaskStatus(id: done.id, status: .done)
+        }
+
+        if app.openJournal(on: JournalDate.today()) != nil {
+            app.bodyDidChange("## 迁移\n- [ ] [[确认 PG 版本]]\n- [ ] 补一个回滚脚本\n")
+            app.flushPendingSave()
+        }
+        app.loadAll()
+    }
+
+    /// 仅取证：打开待办模块的指定范围，并选中标题匹配的那一条。
+    ///
+    /// 按标题找，不按行号或组序：演示数据的排序会随到期日与 `updated` 变（同审计里的做法）。
+    @MainActor
+    private static func selectTask(_ app: AppState, title: String, scope: TaskScope) {
+        app.openTaskBoard()
+        app.applyScope(.task(scope))
+        guard let row = app.taskBoardRows.first(where: { $0.title == title }) else {
+            print("[Silvics] 待办详情演示：没找到「\(title)」")
+            return
+        }
+        app.select(row.id)
     }
 
     /// 仅取证：`SILVICS_SHOW=journal-task-row` 拍日记里的任务行与状态文字（issue #70 §6.3）。
