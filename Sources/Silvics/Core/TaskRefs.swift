@@ -37,6 +37,10 @@ struct TaskRowRef: Equatable {
     /// （与 `Note.isOpenTask` 同一口径）。
     var isOpen: Bool { status?.isOpen ?? true }
 
+    /// 算不算进日记的「未完成」数（计划 §7）。悬空行不计入：它还没有任务，也没有状态，
+    /// 计进去就是在算一件不存在的事。有任务但没写 `task.status` 的行照旧算未完成。
+    var countsAsOpen: Bool { !isDangling && isOpen }
+
     /// 点复选框要写的新状态（§5、§6.4）：未完成 → `done`，`done` → `todo`，`cancel` 不动。
     ///
     /// 返回 nil 表示「这次点击什么都不做」：悬空行没有任务可写，`cancel` 要先在详情里改状态。

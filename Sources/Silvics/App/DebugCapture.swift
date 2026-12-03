@@ -189,7 +189,7 @@ enum DebugCapture {
             case "clips-archived": app.selectModule(.clips); app.applyScope(.clip(.archived))
             case "clips-pending": app.selectModule(.clips); app.applyScope(.clip(.pending))
             case "journal-todos", "journal-todo": app.selectModule(.journal); app.applyScope(.journal(.todos))
-            // issue #70 §6.3：日记里的四种待办行（行内待办 / 已完成 / 未完成任务行 / 悬空任务行）。
+            // issue #70 §6.3：日记里的七种行（行内待办 ×2 / 已完成 / 进行中 / 测试中 / 未完成带备注 / 悬空）。
             case "journal-task-row": seedJournalTaskRowDemo(app)
             case "journal-templates-nav": app.selectModule(.journal); app.applyScope(.journal(.templates))
             case "note-tag":
@@ -1143,15 +1143,19 @@ enum DebugCapture {
         }
     }
 
-    /// 仅取证：`SILVICS_SHOW=journal-task-row` 拍日记里的四种待办行（issue #70 §6.3）。
+    /// 仅取证：`SILVICS_SHOW=journal-task-row` 拍日记里的任务行与状态文字（issue #70 §6.3）。
     ///
-    /// 一篇日记里放齐：行内待办、已完成任务行、未完成任务行（带行内备注）、悬空任务行，
-    /// 另一段再加一条行内待办做对照。两条待办走 `repo.createTask` 真落 `tasks/`，
+    /// 一篇日记里放齐七行：行内待办、已完成任务行（`done`）、进行中（`work_in_progress`）、
+    /// 测试中（`test`）、未完成任务行（`todo`，带行内备注）、悬空任务行，
+    /// 另一段再加一条行内待办做对照。四条任务行走 `repo.createTask` 真落 `tasks/`，
     /// 悬空那一条故意不建（它行尾挂的是「新建待办」）。
+    /// 未完成数 = 2 条行内待办 + 3 条未完成任务行 = 5：`done` 与悬空行不计入（计划 §7）。
     /// 只在这个场景里播种，不碰正常启动。
     @MainActor
     private static func seedJournalTaskRowDemo(_ app: AppState) {
         _ = try? app.repo.createTask(title: "对齐 PG 版本", status: .done)
+        _ = try? app.repo.createTask(title: "排查导出超时", status: .workInProgress)
+        _ = try? app.repo.createTask(title: "重跑回归用例", status: .test)
         _ = try? app.repo.createTask(title: "确认导出格式", status: .todo)
 
         guard app.openJournal(on: JournalDate.today()) != nil else {
@@ -1162,6 +1166,8 @@ enum DebugCapture {
         ## 迁移
         - [ ] 补一个回滚脚本
         - [x] [[对齐 PG 版本]]
+        - [ ] [[排查导出超时]]
+        - [ ] [[重跑回归用例]]
         - [ ] [[确认导出格式]] 等运维确认
         - [ ] [[给迁移写回归用例]]
 
@@ -1171,7 +1177,7 @@ enum DebugCapture {
         app.bodyDidChange(body)
         app.flushPendingSave()
 
-        // 光标停在末行（光标段落会露源码，四行待办才能保持渲染态），
+        // 光标停在末行（光标段落会露源码，前六行待办才能保持渲染态），
         // 再把第一处任务行滚进可见区。截图在 2.2 s 后拍，这里提前 1.2 s 做完。
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
             guard let textView = findEditorTextView() else {
@@ -1183,7 +1189,8 @@ enum DebugCapture {
             let range = (textView.string as NSString).range(of: "[[对齐 PG 版本]]")
             if range.location != NSNotFound { textView.scrollRangeToVisible(range) }
             print("[Silvics] 日记待办行演示：复选框 \(textView.todoCheckboxCount) 个，"
-                + "新建待办 \(textView.newTaskButtonCount) 个")
+                + "新建待办 \(textView.newTaskButtonCount) 个，"
+                + "状态文字 \(textView.taskStatusLabelCount) 个")
         }
     }
 

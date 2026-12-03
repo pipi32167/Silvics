@@ -104,6 +104,58 @@ final class NewTaskButton: NSButton {
     }
 }
 
+/// 任务行行尾的状态文字（§6.3）。
+///
+/// 与 `TodoCheckbox`、`NewTaskButton` 一样是浮层：正文一个字符不改。只有带文案的状态才挂
+/// （见 `TaskStatus.rowLabel`：`todo` 不挂、`done` 由复选框的勾选表达），
+/// 字阶取 `Tokens.TypeScale.meta`、颜色取 `ink3`，由 `EditorTextView` 右对齐到正文列右缘。
+final class TaskStatusLabel: NSView {
+
+    /// 文案 → 尺寸。每次重排（滚动、改列宽）都要先知道宽度才决定摆哪；
+    /// 字阶固定，量一次就够。
+    private static var sizeCache: [String: NSSize] = [:]
+
+    /// 当前画出来的文案。空 = 还没挂上。
+    private(set) var text = ""
+
+    static func measuredSize(for text: String) -> NSSize {
+        if let cached = sizeCache[text] { return cached }
+        let size = attributedText(text).size()
+        let measured = NSSize(width: ceil(size.width) + 1, height: ceil(size.height) + 1)
+        sizeCache[text] = measured
+        return measured
+    }
+
+    static func attributedText(_ text: String) -> NSAttributedString {
+        NSAttributedString(string: text, attributes: [
+            .font: NSFont.systemFont(ofSize: Tokens.TypeScale.meta.size),
+            .foregroundColor: Tokens.theme.palette.ink3(Tokens.isDark),
+        ])
+    }
+
+    func setText(_ text: String) {
+        guard text != self.text else { return }
+        self.text = text
+        setAccessibilityLabel("任务状态：\(text)")
+        needsDisplay = true
+    }
+
+    init() {
+        super.init(frame: .zero)
+        setAccessibilityRole(.staticText)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not supported") }
+
+    /// 只是标注，不参与点击：放行给下面的正文，光标才能落到这一行的行尾。
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+    override func draw(_ dirtyRect: NSRect) {
+        Self.attributedText(text).draw(at: .zero)
+    }
+}
+
 /// 编辑用的 NSTextView，处理 Markdown 链接、编辑快捷键与渲染装饰。
 final class EditorTextView: NSTextView {
 
@@ -571,8 +623,14 @@ final class EditorTextView: NSTextView {
     /// 悬空任务行行尾的「新建待办」。键也是行首偏移。
     private var newTaskButtons: [Int: NewTaskButton] = [:]
 
+    /// 任务行行尾的状态文字。键也是行首偏移。
+    private var taskStatusLabels: [Int: TaskStatusLabel] = [:]
+
     /// 已画出的「新建待办」数量（测试与取证用）。
     var newTaskButtonCount: Int { newTaskButtons.count }
+
+    /// 已画出的状态文字数量（测试与取证用）。
+    var taskStatusLabelCount: Int { taskStatusLabels.count }
 
     private var isLayingOutCheckboxes = false
     private var scrollObserver: NSObjectProtocol?
@@ -688,6 +746,7 @@ final class EditorTextView: NSTextView {
         }
 
         relayoutNewTaskButtons(rows: taskRowAt, wanted: wanted, visible: visible)
+        relayoutTaskStatusLabels(rows: taskRowAt, wanted: wanted, visible: visible)
     }
 
     /// 悬空任务行行尾的「新建待办」：位置跟链接文字的末段走，可见范围内才建控件。
@@ -722,6 +781,63 @@ final class EditorTextView: NSTextView {
             button.removeFromSuperview()
             newTaskButtons.removeValue(forKey: key)
         }
+    }
+
+    /// 任务行行尾的状态文字：右对齐到正文列右缘（§6.3 的样例）。
+    ///
+    /// 与复选框、「新建待办」同一批行（`wanted`）：源码态一个不挂，光标段落照常挂
+    /// （与复选框同一口径，§6.3）。正文已经顶到标签位置时不画：叠字比缺一段状态更难认。
+    private func relayoutTaskStatusLabels(
+        rows: [Int: TaskRowRef],
+        wanted: [ListMarker],
+        visible: NSRect
+    ) {
+        let ns = string as NSString
+        let right = textColumnMaxX
+        var keep: Set<Int> = []
+        for marker in wanted {
+            let location = marker.markerRange.location
+            guard let status = rows[location]?.status, let text = status.rowLabel else { continue }
+            let size = TaskStatusLabel.measuredSize(for: text)
+            let minX = right - size.width
+            guard minX > 0 else { continue }
+            let lineRange = ns.paragraphRange(for: NSRange(location: location, length: 0))
+            if let textEnd = lastSegmentFrame(for: lineRange)?.maxX,
+               minX < textEnd + ListLayout.markerGap {
+                continue
+            }
+            guard let line = firstLineFrame(forCharacterAt: location) else { continue }
+            let box = NSRect(
+                x: minX,
+                y: textContainerOrigin.y + line.midY - size.height / 2,
+                width: size.width,
+                height: size.height
+            )
+            guard box.intersects(visible) else { continue }
+            keep.insert(location)
+
+            let label = taskStatusLabels[location] ?? makeTaskStatusLabel(at: location)
+            label.setText(text)
+            if label.frame != box { label.frame = box }
+        }
+
+        for (key, label) in taskStatusLabels where !keep.contains(key) {
+            label.removeFromSuperview()
+            taskStatusLabels.removeValue(forKey: key)
+        }
+    }
+
+    /// 正文列的右缘（视图坐标）：容器右缘去掉 `lineFragmentPadding`。
+    private var textColumnMaxX: CGFloat {
+        guard let container = textContainer else { return bounds.width }
+        return textContainerOrigin.x + container.size.width - container.lineFragmentPadding
+    }
+
+    private func makeTaskStatusLabel(at lineLocation: Int) -> TaskStatusLabel {
+        let label = TaskStatusLabel()
+        addSubview(label)
+        taskStatusLabels[lineLocation] = label
+        return label
     }
 
     private func makeNewTaskButton(at lineLocation: Int) -> NewTaskButton {

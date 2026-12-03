@@ -62,6 +62,20 @@ final class TaskRowCompatTests: XCTestCase {
         XCTAssertEqual(entry.openTodoCount, 3, "2 条行内待办 + 1 条未完成任务行")
     }
 
+    // MARK: - T18 悬空行不计入
+
+    func testT18SidebarCountSkipsDanglingRow() throws {
+        _ = try repo.createTask(title: "已建出来的任务", body: "", status: .todo)
+        _ = try seedJournal(date: "2026-11-24", body: """
+        - [ ] 行内一
+        - [ ] [[已建出来的任务]]
+        - [ ] [[还没建出来的任务]]
+        """)
+
+        let entry = try XCTUnwrap(try repo.journalEntries().first { $0.date == "2026-11-24" })
+        XCTAssertEqual(entry.openTodoCount, 2, "1 条行内待办 + 1 条未完成任务行；悬空行不计入")
+    }
+
     // MARK: - T19 「行内待办」总览不含任务行
 
     func testT19TodoOverviewExcludesTaskRows() throws {

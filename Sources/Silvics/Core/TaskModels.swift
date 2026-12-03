@@ -38,6 +38,15 @@ enum TaskStatus: String, Codable, CaseIterable, Sendable {
         }
     }
 
+    /// 任务行行尾的状态文字（计划 §6.3）。只在这四种状态出现：`todo` 由复选框的空框表达、
+    /// `done` 由勾选表达，再挂一段字只是重复。
+    var rowLabel: String? {
+        switch self {
+        case .workInProgress, .test, .backlog, .cancel: return label
+        case .todo, .done: return nil
+        }
+    }
+
     /// 终态：完成与已取消。进入终态写 `task.done`，离开时删掉。
     var isFinished: Bool { self == .done || self == .cancel }
 

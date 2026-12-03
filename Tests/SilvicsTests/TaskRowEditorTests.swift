@@ -216,6 +216,32 @@ final class TaskRowEditorTests: XCTestCase {
         XCTAssertEqual(editor.string, body, "点击不改正文")
     }
 
+    // MARK: - §6.3 状态文字只在四种状态出现
+
+    /// 行尾状态文字：`work_in_progress` / `test` / `backlog` / `cancel` 挂，`todo` 与 `done` 不挂
+    /// （后两个由复选框自己表达）。字与实际画出来的文案都对。
+    func testStatusTextOnlyForFourStates() throws {
+        let cases: [(title: String, status: TaskStatus, expected: [String])] = [
+            ("待整理的任务", .backlog, ["待整理"]),
+            ("进行中的任务", .workInProgress, ["进行中"]),
+            ("测试中的任务", .test, ["测试中"]),
+            ("已取消的任务", .cancel, ["已取消"]),
+            ("未完成的任务", .todo, []),
+            ("已完成的任务", .done, []),
+        ]
+        for item in cases {
+            _ = try repo.createTask(title: item.title, status: item.status)
+            let body = "- [ ] [[\(item.title)]]"
+            let journal = try seedDiary(body)
+            let app = AppState(repo: repo)
+            app.select(journal.id)
+            let (editor, _, _) = makeEditor(body, app: app)
+
+            let labels = editor.subviews.compactMap { $0 as? TaskStatusLabel }
+            XCTAssertEqual(labels.map(\.text), item.expected, "\(item.status.rawValue) 的状态文字")
+        }
+    }
+
     // MARK: - 命令链路：手改方括号 → 状态命令（§6.4 第 5 条）
 
     func testTypingXInTaskRowWritesDone() throws {

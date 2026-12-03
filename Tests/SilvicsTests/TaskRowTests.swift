@@ -100,6 +100,7 @@ final class TaskRowTests: XCTestCase {
         XCTAssertNil(row.status)
         XCTAssertTrue(row.isDangling, "第 3 步的「新建待办」靠它")
         XCTAssertTrue(row.isOpen, "没有状态的行按未完成算")
+        XCTAssertFalse(row.countsAsOpen, "但不算进日记的未完成数：它还没有任务，也没有状态")
     }
 
     // MARK: - T07 围栏代码块里的不算

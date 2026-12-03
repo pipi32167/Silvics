@@ -426,13 +426,22 @@ final class AppState: ObservableObject {
 
     // MARK: - 载入
 
+    /// 日记列表与未完成数。整表加载、每次保存、改任务状态之后都从这里刷新。
+    ///
+    /// 未完成数要跟着正文走（计划 §7）：编辑完还是旧数字，看上去就像功能坏了。
+    /// 侧栏日记行与右栏「当天·未完成」读的都是 `journalEntries`，一处刷两处就一齐变。
+    private func refreshJournalLists() {
+        journalEntries = (try? repo.journalEntries()) ?? journalEntries
+        todoOverview = (try? repo.todoOverview()) ?? todoOverview
+        journalOpenTodoCount = todoOverview.count
+    }
+
     func loadAll(selectFirst: Bool = false) {
         do {
             summaries = try repo.summaries()
             orphanCount = try repo.orphanCount()
             noteCount = try repo.noteCount()
-            journalEntries = try repo.journalEntries()
-            journalOpenTodoCount = (try? repo.todoOverview())?.count ?? 0
+            refreshJournalLists()
             journalTemplateCount = JournalTemplates.load(in: repo.vaultURL).count
             tags = try repo.allTags(types: repo.mainListTypes)
             refreshClips()
@@ -1047,6 +1056,7 @@ final class AppState: ObservableObject {
                 mentions = try repo.mentions(in: id)
             }
             refreshMentionGroups()
+            refreshJournalLists()
         } catch {
             statusMessage = "保存失败：\(error.localizedDescription)"
         }
@@ -1077,7 +1087,7 @@ final class AppState: ObservableObject {
         do {
             let saved = try repo.setTaskStatus(id: id, status: status)
             taskRowTable = (try? repo.taskRowTable()) ?? .empty
-            journalEntries = (try? repo.journalEntries()) ?? journalEntries
+            refreshJournalLists()
             if current?.id == saved.id { current = saved }
         } catch {
             statusMessage = "改任务状态失败：\(error.localizedDescription)"

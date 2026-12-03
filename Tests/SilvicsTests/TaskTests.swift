@@ -117,6 +117,16 @@ final class TaskTests: XCTestCase {
         XCTAssertNil(TaskStatus(rawValue: "doing"), "不认识的值不映射到任何状态")
     }
 
+    // MARK: - 状态文字（§6.3）
+
+    func testRowLabelOnlyForFourStates() {
+        XCTAssertEqual(
+            TaskStatus.allCases.compactMap(\.rowLabel),
+            ["待整理", "进行中", "测试中", "已取消"],
+            "`todo` 由空框、`done` 由勾选表达，行尾不再挂字"
+        )
+    }
+
     // MARK: - T11 未完成任务改 done
 
     func testT11CompletingOpenTaskWritesDoneAndKeepsBody() throws {

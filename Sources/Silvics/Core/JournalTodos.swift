@@ -30,7 +30,8 @@ struct JournalEntry: Identifiable, Equatable, Hashable {
     var date: String
     /// `周一` 这种形式。
     var weekday: String
-    /// 未完成的条数：正文行内待办未完成数 + 该篇里未完成的任务行数。来源见 `journalEntries()`。
+    /// 未完成的条数：正文行内待办未完成数 + 该篇里未完成的任务行数（悬空行不计）。
+    /// 来源见 `journalEntries()`。
     var openTodoCount: Int
 }
 

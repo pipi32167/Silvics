@@ -51,7 +51,8 @@ extension GRDBNoteRepository {
     /// 侧栏「日记」列表：按日期倒序，带星期与未完成条数。
     ///
     /// 未完成数 = 行内待办未完成数 + 任务行里未完成的条数（计划 §7）。两部分分开算再相加：
-    /// 任务状态不来自正文，混在一起会让任务行被当成行内待办。
+    /// 任务状态不来自正文，混在一起会让任务行被当成行内待办。悬空任务行不计入
+    /// （`TaskRowRef.countsAsOpen`）。
     /// 标题表与任务状态表一次读全，不在每篇日记里再查库。
     func journalEntries() throws -> [JournalEntry] {
         let (journals, table) = try db.reader.read { conn -> ([Note], TaskRowTable) in
@@ -70,7 +71,7 @@ extension GRDBNoteRepository {
                     id: note.id,
                     date: date,
                     weekday: JournalDate.weekday(date),
-                    openTodoCount: inline + taskRows.filter(\.isOpen).count
+                    openTodoCount: inline + taskRows.filter(\.countsAsOpen).count
                 )
             }
             .sorted { $0.date > $1.date }
