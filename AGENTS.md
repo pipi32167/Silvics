@@ -228,6 +228,37 @@ open .build/Build/Products/Debug/Silvics.app \
 
 截图默认放 `/tmp/reports/silvics-*`。要贴进 issue 时，把报告与截图拷到 `docs/acceptance/<功能>-v<版本>/`（`report.md` + `artifacts/*.png`，图先 `sips -Z 1280` 压一遍），再链 GitHub 地址。
 
+### 开发与测试不得污染生产数据
+
+真实数据在这两处。任何开发、测试、取证动作都不要写进去：
+
+| 数据 | 真实位置 |
+| --- | --- |
+| 库 | `~/Library/Application Support/Silvics/silvics.sqlite` |
+| vault | `~/Documents/Silvics Vault`，远端 `git@github.com:pipi32167/silvics-vault.git` |
+
+规则：
+
+1. 三样一起隔离：`SILVICS_DB`、`SILVICS_VAULT`、后台同步。少一样都会漏。
+2. 只设 `SILVICS_VAULT` 等于没隔离。索引照样写真实库，真实库里就会出现演示笔记。
+3. 后台同步开关存在 UserDefaults（`silvics.sync.settings`），沙箱库隔离不了它。启动必须带 `SILVICS_NO_SYNC=1`。
+4. 播放演示数据（`SILVICS_SEED`、`SILVICS_SHOW=<场景>`）时，库与 vault 必须都在沙箱内。`DebugCapture` 自己再挡一层，不满足就拒绝播种并打印原因。
+5. 取证的标准启动：
+
+```bash
+SANDBOX=/tmp/silvics-sandbox
+rm -rf "$SANDBOX"; mkdir -p "$SANDBOX"
+open .build/Build/Products/Debug/Silvics.app \
+  --env SILVICS_DB="$SANDBOX/silvics.sqlite" \
+  --env SILVICS_VAULT="$SANDBOX/vault" \
+  --env SILVICS_NO_SYNC=1 \
+  --env SILVICS_SHOW=<场景>
+```
+
+6. 收尾要检查真实数据没被动过：`ls -la "$HOME/Library/Application Support/Silvics/"` 的修改时间、`git -C "$HOME/Documents/Silvics Vault" status --short` 为空、`git -C "$HOME/Documents/Silvics Vault" log --oneline -1` 没有新提交。
+
+事故事实（issue #70）：取证时只隔离了 vault，库与后台同步留在真实环境。同步把演示任务与演示日记推到真实 vault 远端，覆盖了当天日记，删除了 5 个模板。恢复提交在 vault 仓库 `772c6f3`。
+
 ## 发版与验收
 
 每次功能做完做两件事：发 release，把验收报告贴到 issue 评论。
