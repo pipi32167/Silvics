@@ -165,6 +165,29 @@ final class TaskRowTests: XCTestCase {
         XCTAssertEqual(unchanged.updatedAt, created.updatedAt)
     }
 
+    // MARK: - §6.3 状态文字挂在末段可见文字之后
+
+    /// 有备注就跟到备注末尾：状态文字挂在备注后面，不横跨半屏去找自己属于哪一行。
+    func testLastTextRangeCoversTrailingRemark() throws {
+        _ = try task("确认导出格式", status: .workInProgress)
+        let body = "- [ ] [[确认导出格式]] 等运维确认\n"
+        let row = try XCTUnwrap(try refs(body).first)
+
+        XCTAssertEqual(row.trailing, "等运维确认", "夹具：备注解析出来了")
+        let text = (body as NSString).substring(with: row.lastTextRange(in: body))
+        XCTAssertEqual(text, "[[确认导出格式]] 等运维确认", "行尾空白与换行不算可见文字")
+    }
+
+    /// 没有备注就紧跟链接标题：区间只能是 `[[ ]]` 本身。
+    func testLastTextRangeStopsAtLinkWhenNoTrailing() throws {
+        _ = try task("确认导出格式", status: .workInProgress)
+        let body = "- [ ] [[确认导出格式]]\n\n下一段"
+        let row = try XCTUnwrap(try refs(body).first)
+
+        let text = (body as NSString).substring(with: row.lastTextRange(in: body))
+        XCTAssertEqual(text, "[[确认导出格式]]")
+    }
+
     // MARK: - T10b 状态 done 而原文仍是 `[ ]`
 
     func testT10bDoneStatusIgnoresUncheckedBox() throws {

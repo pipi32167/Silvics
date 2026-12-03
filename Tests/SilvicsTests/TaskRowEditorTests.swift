@@ -242,6 +242,46 @@ final class TaskRowEditorTests: XCTestCase {
         }
     }
 
+    // MARK: - §6.3 状态文字紧跟行内文字，间隔 6 pt
+
+    /// 状态文字挂在行内末段可见文字之后 6 pt，有备注就跟在备注后面，不再右对齐到列右缘。
+    func testStatusLabelFollowsRowTextGap() throws {
+        _ = try repo.createTask(title: "排查导出超时", status: .workInProgress)
+        let body = "- [ ] [[排查导出超时]] 等运维确认"
+        let journal = try seedDiary(body)
+        let app = AppState(repo: repo)
+        app.select(journal.id)
+        let (editor, _, _) = makeEditor(body, app: app)
+
+        let row = try XCTUnwrap(editor.taskRows.first)
+        let textEnd = try XCTUnwrap(
+            editor.lastSegmentFrame(for: row.lastTextRange(in: editor.string)),
+            "夹具：这一行要排出版来"
+        )
+        let label = try XCTUnwrap(editor.subviews.compactMap { $0 as? TaskStatusLabel }.first)
+
+        XCTAssertEqual(label.frame.minX, textEnd.maxX + 6, accuracy: 0.5, "间隔固定 6 pt")
+        XCTAssertEqual(label.frame.midY, textEnd.midY, accuracy: 0.5, "与这一行同一水平")
+        XCTAssertLessThan(label.frame.minX, textEnd.maxX + 40, "不再被推到列右缘")
+    }
+
+    /// 没有备注就跟紧 `[[ ]]` 本身。
+    func testStatusLabelFollowsLinkWhenNoTrailing() throws {
+        _ = try repo.createTask(title: "重跑回归用例", status: .test)
+        let body = "- [ ] [[重跑回归用例]]"
+        let journal = try seedDiary(body)
+        let app = AppState(repo: repo)
+        app.select(journal.id)
+        let (editor, _, _) = makeEditor(body, app: app)
+
+        let row = try XCTUnwrap(editor.taskRows.first)
+        let textEnd = try XCTUnwrap(editor.lastSegmentFrame(for: row.lastTextRange(in: editor.string)))
+        let label = try XCTUnwrap(editor.subviews.compactMap { $0 as? TaskStatusLabel }.first)
+
+        XCTAssertEqual(label.text, "测试中")
+        XCTAssertEqual(label.frame.minX, textEnd.maxX + 6, accuracy: 0.5)
+    }
+
     // MARK: - 命令链路：手改方括号 → 状态命令（§6.4 第 5 条）
 
     func testTypingXInTaskRowWritesDone() throws {

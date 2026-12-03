@@ -33,6 +33,25 @@ struct TaskRowRef: Equatable {
     /// 悬空：目标解析不到任务 id。第 3 步的「新建待办」用它。
     var isDangling: Bool { taskId == nil }
 
+    /// 这一行最后一段可见文字的区间（整篇 UTF-16）：有备注取到备注末尾，没有就是 `[[ ]]` 本身。
+    ///
+    /// 行尾的状态文字按它定位（§6.3：紧跟这一行的文字，间隔 6 pt），所以行尾空白与换行
+    /// 都不算「可见文字」——按段落末字符算会把标签推到右边去。备注为空时不能取到段落末尾：
+    /// 那段区间只有空白，`lastSegmentFrame` 量出来的右缘会把标签带远。
+    func lastTextRange(in body: String) -> NSRange {
+        let ns = body as NSString
+        let linkEnd = NSMaxRange(linkRange)
+        guard !trailing.isEmpty, linkEnd < ns.length else { return linkRange }
+        var end = NSMaxRange(ns.paragraphRange(for: NSRange(location: linkEnd, length: 0)))
+        while end > linkEnd {
+            let ch = ns.character(at: end - 1)
+            guard ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D else { break }
+            end -= 1
+        }
+        guard end > linkEnd else { return linkRange }
+        return NSRange(location: linkRange.location, length: end - linkRange.location)
+    }
+
     /// 未完成。`done` / `cancel` 之外都算；悬空与未知状态也归入未完成
     /// （与 `Note.isOpenTask` 同一口径）。
     var isOpen: Bool { status?.isOpen ?? true }

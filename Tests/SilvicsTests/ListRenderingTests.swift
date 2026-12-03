@@ -397,6 +397,32 @@ final class ListRenderingTests: XCTestCase {
         XCTAssertEqual(box.width, ListLayout.checkboxSize, accuracy: 0.1)
     }
 
+    // MARK: - §6.3 行尾状态文字的位置（issue #70）
+
+    /// 状态文字紧跟行内末段可见文字 6 pt，与它同一水平。
+    func testTrailingOverlaySitsAfterTextWithSixPointGap() throws {
+        let textEnd = NSRect(x: 100, y: 40, width: 80, height: 20)
+        let size = NSSize(width: 40, height: 15)
+        let box = try XCTUnwrap(
+            ListLayout.trailingOverlayFrame(textEnd: textEnd, size: size, columnMaxX: 480)
+        )
+
+        XCTAssertEqual(box.minX, 186, accuracy: 0.1, "文字右缘 180 + 6")
+        XCTAssertEqual(box.midY, textEnd.midY, accuracy: 0.1, "与这一行同一水平")
+        XCTAssertEqual(box.width, size.width, accuracy: 0.1)
+    }
+
+    /// 行尾放不下就返回 nil：调用方整条不画，不换行、不叠字。
+    func testTrailingOverlaySkipsWhenColumnEndIsTooClose() {
+        let textEnd = NSRect(x: 100, y: 40, width: 80, height: 20)
+        let size = NSSize(width: 40, height: 15)
+
+        // 186 + 40 = 226，正好收在列内。
+        XCTAssertNotNil(ListLayout.trailingOverlayFrame(textEnd: textEnd, size: size, columnMaxX: 226))
+        // 列右缘再收 1 pt 就放不下。
+        XCTAssertNil(ListLayout.trailingOverlayFrame(textEnd: textEnd, size: size, columnMaxX: 225.5))
+    }
+
     // MARK: - S41 列表项里的加粗
 
     func testS41BoldInsideListItemKeepsMarkerSeparate() {

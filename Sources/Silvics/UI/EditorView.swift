@@ -57,7 +57,8 @@ final class TodoCheckbox: NSButton {
 ///
 /// 与 `TodoCheckbox` 一样是浮层：正文一个字符不改，只在渲染态挂一个可点的文字按钮。
 /// 位置由 `EditorTextView` 按 `[[ ]]` 的文字末段算；字阶取 `Tokens.TypeScale.label`，
-/// 颜色取现有的 `Theme.secondaryText`，不新增语义色。
+/// 颜色取现有的 `Theme.secondaryText`，不新增语义色。字阶与颜色都与正文小字接近，
+/// 所以再给一条下划线当「能点」的线索。
 final class NewTaskButton: NSButton {
 
     /// 按钮文案。宽度也按它量（`measuredSize`），两处只能有一份。
@@ -77,9 +78,11 @@ final class NewTaskButton: NSButton {
     )
 
     private static func attributedTitle(size: CGFloat) -> NSAttributedString {
+        // 下划线是「这里能点」的线索：字阶与颜色跟正文小字一样，不加下划线看不出是控件。
         NSAttributedString(string: title, attributes: [
             .font: NSFont.systemFont(ofSize: size, weight: .medium),
             .foregroundColor: Theme.secondaryText,
+            .underlineStyle: NSUnderlineStyle.single.rawValue,
         ])
     }
 
@@ -108,7 +111,8 @@ final class NewTaskButton: NSButton {
 ///
 /// 与 `TodoCheckbox`、`NewTaskButton` 一样是浮层：正文一个字符不改。只有带文案的状态才挂
 /// （见 `TaskStatus.rowLabel`：`todo` 不挂、`done` 由复选框的勾选表达），
-/// 字阶取 `Tokens.TypeScale.meta`、颜色取 `ink3`，由 `EditorTextView` 右对齐到正文列右缘。
+/// 字阶取 `Tokens.TypeScale.meta`、颜色取 `ink3`，由 `EditorTextView` 挂在行内最后一段
+/// 可见文字之后（间隔 6 pt）。
 final class TaskStatusLabel: NSView {
 
     /// 文案 → 尺寸。每次重排（滚动、改列宽）都要先知道宽度才决定摆哪；
@@ -783,36 +787,27 @@ final class EditorTextView: NSTextView {
         }
     }
 
-    /// 任务行行尾的状态文字：右对齐到正文列右缘（§6.3 的样例）。
+    /// 任务行行尾的状态文字：紧跟这一行最后一段可见文字之后（`ListLayout.markerGap`，6 pt）。
     ///
     /// 与复选框、「新建待办」同一批行（`wanted`）：源码态一个不挂，光标段落照常挂
-    /// （与复选框同一口径，§6.3）。正文已经顶到标签位置时不画：叠字比缺一段状态更难认。
+    /// （与复选框同一口径，§6.3）。行尾空间不够就整条不画，也不换行：状态文字掉到下一行或
+    /// 叠在正文上都比缺一段状态更难认。
     private func relayoutTaskStatusLabels(
         rows: [Int: TaskRowRef],
         wanted: [ListMarker],
         visible: NSRect
     ) {
-        let ns = string as NSString
         let right = textColumnMaxX
         var keep: Set<Int> = []
         for marker in wanted {
             let location = marker.markerRange.location
-            guard let status = rows[location]?.status, let text = status.rowLabel else { continue }
+            guard let row = rows[location], let status = row.status, let text = status.rowLabel else { continue }
+            // 挂在文字的末段上：软换行时跟着最后一行走，而不是这一行的第一行。
+            guard let textEnd = lastSegmentFrame(for: row.lastTextRange(in: string)) else { continue }
             let size = TaskStatusLabel.measuredSize(for: text)
-            let minX = right - size.width
-            guard minX > 0 else { continue }
-            let lineRange = ns.paragraphRange(for: NSRange(location: location, length: 0))
-            if let textEnd = lastSegmentFrame(for: lineRange)?.maxX,
-               minX < textEnd + ListLayout.markerGap {
-                continue
-            }
-            guard let line = firstLineFrame(forCharacterAt: location) else { continue }
-            let box = NSRect(
-                x: minX,
-                y: textContainerOrigin.y + line.midY - size.height / 2,
-                width: size.width,
-                height: size.height
-            )
+            guard let box = ListLayout.trailingOverlayFrame(
+                textEnd: textEnd, size: size, columnMaxX: right
+            ) else { continue }
             guard box.intersects(visible) else { continue }
             keep.insert(location)
 
@@ -856,8 +851,8 @@ final class EditorTextView: NSTextView {
     }
 
     /// 一个区间最后一个视觉片段的矩形（视图坐标，已含 `textContainerOrigin`）。
-    /// 行尾的「新建待办」按它定位：软换行时挂在最后一个片段后面。
-    private func lastSegmentFrame(for range: NSRange) -> NSRect? {
+    /// 行尾的「新建待办」与状态文字按它定位：软换行时挂在最后一个片段后面。
+    func lastSegmentFrame(for range: NSRange) -> NSRect? {
         guard let manager = textLayoutManager,
               let storage = textStorage, storage.length > 0,
               range.length > 0, range.location >= 0,
