@@ -120,6 +120,8 @@ scripts/release.sh --check-upload    # 验证上传通道
 
 `EditorKit/` 与 `Core/` 不得导入 SwiftUI 或 AppKit 的 UI 部分。改这两个目录时先补失败测试再改实现。
 
+测试进程一律用自己的临时 vault 与库（`TestEnvironment.isRunningTests`，路径 `<TMPDIR>/silvics-tests-<pid>/`）。显式给的 `SILVICS_DB` / `SILVICS_VAULT` 仍然优先。测试也不改写 `silvics.sync.settings`，也不跑后台同步。原因：测试宿主启动会走 `healFromVault`，它去数真实 vault 的文件；真实目录一慢（实测 iCloud Drive 卡死），`xcodebuild test` 直接报「test runner hung before establishing connection」。
+
 不许删的回归测试：
 
 - `testStrongRangeUsesUTF8Columns` —— `SourceLocation.column` 的单位是 UTF-8 字节。
