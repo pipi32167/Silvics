@@ -58,6 +58,10 @@ struct ListPaneView: View {
         }
     }
 
+    /// 标题在列表行里拿到的宽度。行自己记不住（`List` 问行高那一趟按 0 宽摆行），
+    /// 由这里收下再发回给行：见 `ListRowMetrics`。
+    @State private var titleWidth: CGFloat = 0
+
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: Tokens.Space.sm) {
@@ -101,6 +105,14 @@ struct ListPaneView: View {
             }
         }
         .background(Tokens.rail)
+        // 窄列表栏里两行标题会把副信息挤掉（issue #70 验收）：行高必须按标题实际宽度算。
+        // 报回来的 0 要丢掉——那是 `List` 问行高时按 0 宽摆行量到的，不是真宽度。
+        .environment(\.listTitleWidth, titleWidth > 0 ? titleWidth : nil)
+        .onPreferenceChange(ListRowTitleWidthKey.self) { width in
+
+            guard width > 0, abs(width - titleWidth) > 0.5 else { return }
+            titleWidth = width
+        }
     }
 
     /// 列表顶部的范围头：「未完成 5」。待办的未完成与全部两个范围不显示（见 `body`）。
@@ -531,6 +543,9 @@ struct ListPaneView: View {
 // MARK: - 行
 
 /// 模块列表与快速打开共用标题、辅助行、图标列及选中标记。
+///
+/// 正文与待办行是同一个 `ListRowBody`：行高按标题实际宽度算足，窄栏里两行标题
+/// 不会把副信息挤掉（见 `ListRowMetrics`）。
 struct BrowsingRow: View {
     let title: String
     let detail: String
@@ -540,41 +555,14 @@ struct BrowsingRow: View {
     var titleLines = 1
 
     var body: some View {
-        HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
-            Image(systemName: symbol)
-                .font(.system(size: Tokens.TypeScale.label.size))
-                .foregroundStyle(foreground(emphasizesSymbol ? Tokens.accent : Tokens.ink2))
-                .frame(width: 16)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: Tokens.Space.xxs) {
-                Text(title)
-                    .font(Tokens.serif(Tokens.TypeScale.listTitle.size, isSelected ? .semibold : .regular))
-                    .foregroundStyle(foreground(Tokens.ink))
-                    .lineLimit(titleLines)
-                    .multilineTextAlignment(.leading)
-                    .layoutPriority(1)
-                if !detail.isEmpty {
-                    Text(detail)
-                        .font(.system(size: Tokens.TypeScale.label.size))
-                        .foregroundStyle(foreground(Tokens.ink2))
-                        .lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            Image(systemName: "checkmark")
-                .font(.system(size: Tokens.TypeScale.label.size, weight: .semibold))
-                .foregroundStyle(.primary)
-                .opacity(isSelected ? 1 : 0)
-                .accessibilityHidden(true)
-        }
-        .padding(.vertical, Tokens.Space.xs)
-        .frame(minHeight: 34)
-        .contentShape(Rectangle())
-    }
-
-    private func foreground(_ color: Color) -> AnyShapeStyle {
-        // 选中项用系统主要文字色，原生列表高亮时会随背景反转。
-        isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(color)
+        ListRowBody(
+            symbol: symbol,
+            symbolTint: emphasizesSymbol ? Tokens.accent : Tokens.ink2,
+            title: title,
+            detail: detail,
+            titleLines: titleLines,
+            isSelected: isSelected
+        )
     }
 }
 
