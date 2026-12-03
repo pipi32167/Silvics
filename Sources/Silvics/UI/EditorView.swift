@@ -181,6 +181,54 @@ final class EditorTextView: NSTextView {
         listMarkers = markers
     }
 
+    /// 正文里的任务行（`- [ ] [[任务]]`）。勾选态取任务状态，点击不改正文，见
+    /// `docs/计划-待办任务双链.md` §6.3 / §6.4。
+    ///
+    /// 与 `listMarkers` 同一条管线：判定（`TaskRefs`）用的是外部一次读好的两张表，
+    /// 这里只拿结果，不查库。区间必须来自当前正文，否则宁可退回方括号的旧口径。
+    var taskRows: [TaskRowRef] = [] {
+        didSet {
+            if oldValue != taskRows { relayoutTodoCheckboxes() }
+        }
+    }
+
+    /// `taskRows` 是解析自多长的正文。按过期偏移把复选框接到错的任务上比画错还糟。
+    private(set) var taskRowsLength: Int = 0
+
+    /// 换一批任务行，同时记下它是从哪份正文解析出来的。
+    func setTaskRows(_ rows: [TaskRowRef], parsedFrom text: String) {
+        taskRowsLength = (text as NSString).length
+        taskRows = rows
+    }
+
+    /// 这一批任务行还能不能用来判断：长度一致，且每条的行首确实落在段落起始位置。
+    /// 组字期间只刷了列表标记（`refreshDecorationsDuringComposition`），任务行会停在上一份正文上。
+    private var taskRowsMatchCurrentText: Bool {
+        let ns = string as NSString
+        guard taskRowsLength == ns.length else { return false }
+        for row in taskRows {
+            let location = row.markerRange.location
+            guard location >= 0, location < ns.length else { return false }
+            guard ns.paragraphRange(for: NSRange(location: location, length: 0)).location == location else {
+                return false
+            }
+        }
+        return true
+    }
+
+    /// 行首偏移 → 任务行。点击与勾选态都按它查。
+    private var taskRowByLocation: [Int: TaskRowRef] {
+        guard taskRowsMatchCurrentText else { return [:] }
+        var out: [Int: TaskRowRef] = [:]
+        for row in taskRows where out[row.markerRange.location] == nil {
+            out[row.markerRange.location] = row
+        }
+        return out
+    }
+
+    /// 任务行复选框被点：回调任务 id 与要写入的新状态。由 `Coordinator` 接到 `AppState`。
+    var onTaskToggle: ((String, TaskStatus) -> Void)?
+
     /// 标记与当前正文是否还能对上：长度一致，且每行首偏移确实落在段落起始位置。
     ///
     /// 只比长度也够挡住组字这种情况，但同长度改写（选中后重打一个词）不会变长度，
@@ -534,6 +582,7 @@ final class EditorTextView: NSTextView {
         defer { isLayingOutCheckboxes = false }
 
         let wanted = showsSource ? [] : ListLayout.checkboxTodos(listMarkers, caretParagraph: caretParagraph)
+        let taskRowAt = taskRowByLocation
         let visible = visibleRect.insetBy(dx: 0, dy: -60)
         var keep: Set<Int> = []
 
@@ -550,7 +599,14 @@ final class EditorTextView: NSTextView {
             let checkbox = todoCheckboxes[marker.markerRange.location]
                 ?? makeTodoCheckbox(at: marker.markerRange.location)
             checkbox.lineLocation = marker.markerRange.location
-            checkbox.isChecked = marker.kind == .todo(checked: true)
+            // 任务行的勾选态取任务状态，不取正文方括号（§6.3）；行内待办仍看方括号。
+            if let row = taskRowAt[marker.markerRange.location] {
+                checkbox.isChecked = row.status == .done
+                checkbox.toolTip = row.status == .cancel ? "已取消，先在详情里改状态" : nil
+            } else {
+                checkbox.isChecked = marker.kind == .todo(checked: true)
+                checkbox.toolTip = nil
+            }
             if checkbox.frame != box { checkbox.frame = box }
         }
 
@@ -574,11 +630,20 @@ final class EditorTextView: NSTextView {
         toggleTodo(at: sender.lineLocation)
     }
 
-    /// 勾选 / 取消勾选：改正文的 `[ ]` ↔ `[x]`，走 `shouldChangeText` + `didChangeText`，可撤销（S39）。
+    /// 勾选 / 取消勾选。两种行为，先看这一行是不是任务行（§6.4）：
+    ///
+    /// - 任务行：正文一个字节不改，也不调 `shouldChangeText`，只回一个状态动作。
+    /// - 行内待办：改正文的 `[ ]` ↔ `[x]`，走 `shouldChangeText` + `didChangeText`，可撤销（S39）。
     @discardableResult
     func toggleTodo(at location: Int) -> Bool {
         guard isEditable else { return false }
         guard let storage = textStorage else { return false }
+        if let row = taskRowByLocation[location] {
+            // 悬空行没任务可写，`cancel` 要先在详情里改状态：两种都是「这次不写」。
+            guard let next = row.checkboxToggleStatus, let taskId = row.taskId else { return false }
+            onTaskToggle?(taskId, next)
+            return true
+        }
         guard let range = MarkdownStyler.todoCheckRange(in: string, at: location) else { return false }
         let current = (string as NSString).substring(with: range)
         let next = (current == "x" || current == "X") ? " " : "x"
@@ -1600,6 +1665,11 @@ struct NoteEditorView: NSViewRepresentable {
     var liveText: (() -> String)?
     /// 已解析的引用目标键集合。决定引用是实线还是虚线。
     let resolvedKeys: Set<String>
+    /// 任务行判定用的两张表（标题 → 目标笔记、任务 id → 状态），由 `AppState` 一次读好。
+    ///
+    /// nil 表示这一面不认任务行（剪藏阅读、AI 气泡）：那一面没有任务语境，
+    /// `- [ ] [[标题]]` 照旧按行内待办处理，也不会把未解析的标题当成悬空任务行。
+    var taskTable: TaskRowTable? = nil
     /// 当前笔记的未链接提及。画点状下划线，`⌘⇧K` 转换。
     let mentions: [MentionDecoration]
     /// 外观设置。变化时重排样式（字号、行距、字体族）。
@@ -1617,6 +1687,8 @@ struct NoteEditorView: NSViewRepresentable {
     var vaultURL: URL? = nil
     /// 用户每改一个字就回报一次。
     var onChange: (String) -> Void
+    /// 任务行复选框被点：任务 id 与要写入的新状态。正文不动，写的是任务笔记（§6.4）。
+    var onTaskStatusChange: (String, TaskStatus) -> Void = { _, _ in }
     /// 补全查询。
     var completionProvider: (String, Int) -> [CompletionItem]
     /// 采纳「新建《X》」时先建笔记，返回标题。
@@ -1753,7 +1825,9 @@ struct NoteEditorView: NSViewRepresentable {
         } else if context.coordinator.lastResolvedKeys != resolvedKeys
                     || context.coordinator.lastMentions != mentions
                     || context.coordinator.lastAppearance != appearance
-                    || context.coordinator.lastFontRevision != fontRevision {
+                    || context.coordinator.lastFontRevision != fontRevision
+                    || context.coordinator.lastTaskTable != taskTable {
+            // 任务表变了（建 / 改名 / 改状态）：任务行的勾选态跟着重算（§6.3）。
             context.coordinator.restyle(force: true)
         }
 
@@ -1806,6 +1880,19 @@ struct NoteEditorView: NSViewRepresentable {
         private(set) var restyleCount = 0
         /// 正在执行撤销/重做：此时正文变化不再记成新操作。
         private var isApplyingUndo = false
+        /// 本次正文变化是不是用户键入。
+        ///
+        /// 命令链路（手改任务行的方括号 = 一次状态命令，§6.4 第 5 条）只解释用户编辑：
+        /// 外部整体替换正文（`applyExternalText`：改名、导入、同步合并）与撤销 / 重做重放
+        /// 都直接写 `textView.string`，不经 `shouldChangeText`，这里因此是 false。
+        /// 没有这条边界，远端旧日记正文就能把任务状态改回去（§6.1）。
+        private var isUserTypedEdit = false
+        /// 上一次看到的任务行方括号：任务 id → `[x]` 为 true。命令链路拿它当「改之前」。
+        ///
+        /// 按任务 id 比，不按行号：回车续行、插一行、改一行标题都会挪行号。
+        private var lastTaskCheckboxCharacters: [String: Bool] = [:]
+        /// 上一次 restyle 用的任务行判定表。变了就说明有任务被建 / 改名 / 改状态。
+        fileprivate var lastTaskTable: TaskRowTable?
         /// 上一次改动后的正文。新操作的第一步拿它当 before。
         private var lastChangeLength = 0
         /// 自本次操作开始以来改动过的字符数（取绝对值）。
@@ -1917,6 +2004,52 @@ struct NoteEditorView: NSViewRepresentable {
             lastPublishedText = text
         }
 
+        /// 正文里的任务行。判定表由外部一次读好传进来，这里不查库（§6.4 第 1 条）。
+        private func taskRows(in text: String) -> [TaskRowRef] {
+            guard let table = parent.taskTable else { return [] }
+            return TaskRefs.rows(in: text, table: table)
+        }
+
+        /// 任务 id → 方括号字符。只收有任务 id 的行：悬空行没有可写的任务。
+        private func taskCheckboxCharacters(_ rows: [TaskRowRef]) -> [String: Bool] {
+            var out: [String: Bool] = [:]
+            for row in rows {
+                guard let taskId = row.taskId else { continue }
+                out[taskId] = row.checked
+            }
+            return out
+        }
+
+        /// 外部写入（外部替换 / 撤销重放）之后把命令链路的「改之前」快照对齐到这份正文。
+        ///
+        /// 外部写入不解释成状态命令（§6.1），但下一枚用户键入要跟这里比，
+        /// 否则一笔外部写入会被误判成「方括号变了」，把远端旧状态又写回去。
+        private func resetTaskCommandSnapshot(to text: String) {
+            lastTaskCheckboxCharacters = taskCheckboxCharacters(taskRows(in: text))
+        }
+
+        /// 用户在源码里手改任务行的方括号 = 一次状态命令：`[x]` → `done`，`[ ]` → `todo`。
+        ///
+        /// 两道闸：
+        /// ① 只解释用户键入（`isUserTypedEdit`，由 `shouldChangeText` 那条路置位）。
+        ///    外部整体替换与撤销重放直接写 `textView.string`，不走那条路。
+        /// ② 只比「同一个任务」的前后值：按任务 id，不按行号（回车、插行都会挪行号）。
+        /// 字符已经改了才对，正文一个字节不回写；状态已经是目标值也不写（§6.1）。
+        private func interpretTaskStatusCommands(in text: String, textView: EditorTextView) {
+            guard !textView.hasMarkedText() else { return }
+            let previous = lastTaskCheckboxCharacters
+            let rows = taskRows(in: text)
+            lastTaskCheckboxCharacters = taskCheckboxCharacters(rows)
+            guard isUserTypedEdit, parent.editable else { return }
+            for row in rows {
+                guard let taskId = row.taskId,
+                      let before = previous[taskId], before != row.checked else { continue }
+                let target = TaskStatus.checkboxCommand(checked: row.checked)
+                guard row.status != target else { continue }
+                parent.onTaskStatusChange(taskId, target)
+            }
+        }
+
         /// 外部整体替换正文（改名、别名、批量转换、冲突合并）。
         ///
         /// 替换前必须清空撤销栈（issue #35）：旧栈里的键入动作带着旧正文的 range，
@@ -1930,10 +2063,13 @@ struct NoteEditorView: NSViewRepresentable {
             resetUndoState(text: text)
             let caret = min(textView.selectedRange().location, (text as NSString).length)
             // `textView.string =` 会走一次 `textDidChange`，别把它记成一步（issue #35）。
+            // 同一次写入对外也是「不是用户键入」：方括号不当命令解释（§6.1）。
             isApplyingUndo = true
+            isUserTypedEdit = false
             textView.string = text
             textView.setSelectedRange(NSRange(location: caret, length: 0))
             isApplyingUndo = false
+            resetTaskCommandSnapshot(to: text)
             didReceiveExternalText(text)
             restyle(force: true)
         }
@@ -2017,6 +2153,7 @@ struct NoteEditorView: NSViewRepresentable {
             textView?.onUndo = nil
             textView?.onRedo = nil
             textView?.onWillChange = nil
+            textView?.onTaskToggle = nil
             textView?.delegate = nil
             textView = nil
             scrollView = nil
@@ -2041,12 +2178,17 @@ struct NoteEditorView: NSViewRepresentable {
             textView.onImageWidthChanged = { [weak self] maxWidth in
                 self?.refitInlineImages(maxWidth: maxWidth)
             }
+            // 任务行复选框：正文不动，回调交给上层写任务笔记（§6.4）。
+            textView.onTaskToggle = { [weak self] taskId, status in
+                self?.parent.onTaskStatusChange(taskId, status)
+            }
         }
 
         func attach(textView: EditorTextView, scrollView: NSScrollView) {
             self.textView = textView
             self.scrollView = scrollView
             resetUndoState(text: textView.string, clearStack: false)
+            resetTaskCommandSnapshot(to: textView.string)
         }
 
         // MARK: 撤销（issue #35）
@@ -2066,6 +2208,7 @@ struct NoteEditorView: NSViewRepresentable {
         /// `shouldChangeText` 回调：记下改动前光标与这次插入的文字。
         func willChangeText(caret: NSRange, inserted: String?) {
             guard !isApplyingUndo, parent.editable else { return }
+            isUserTypedEdit = true
             caretBeforeChange = caret.location
             insertedTail = String((inserted ?? "").suffix(4))
             if pendingEdit == nil {
@@ -2159,6 +2302,8 @@ struct NoteEditorView: NSViewRepresentable {
         /// 外部改过正文也不会删错位置。
         private func apply(text: String, caret: Int, to textView: EditorTextView) {
             isApplyingUndo = true
+            // 撤销 / 重做重放的方括号不是命令：状态不跟着回退（§11「撤销不覆盖状态变化」）。
+            isUserTypedEdit = false
             let location = min(max(0, caret), (text as NSString).length)
             textView.string = text
             textView.setSelectedRange(NSRange(location: location, length: 0))
@@ -2168,6 +2313,7 @@ struct NoteEditorView: NSViewRepresentable {
             charactersSinceBreak = 0
             pendingEdit = nil
             lastEditParagraph = paragraphRange(at: location)
+            resetTaskCommandSnapshot(to: text)
             didReceiveExternalText(text)
             restyle(force: true)
             parent.onChange(text)
@@ -2396,6 +2542,10 @@ struct NoteEditorView: NSViewRepresentable {
             textView.codeBlockRanges = spans.codeBlocks
             textView.inlineCodeRanges = spans.inlineCodes
             textView.setListMarkers(listMarkers, parsedFrom: text)
+            // 任务行：勾选态取任务状态，点击只发状态命令（§6.3 / §6.4）。
+            // 判定表由外部一次读好传进来，这里不查库；同一份判定也供命令链路用。
+            textView.setTaskRows(taskRows(in: text), parsedFrom: text)
+            lastTaskTable = parent.taskTable
             // 折叠前缀：插入点吸附与整段删除的区间来源（issue #61）。
             textView.setCollapsedPrefixes(CollapsedPrefix.ranges(in: scan), parsedFrom: text)
             textView.quoteMarks = quoteMarks
@@ -3253,6 +3403,11 @@ struct NoteEditorView: NSViewRepresentable {
             }
             restyle(force: false)
             parent.onChange(text)
+            // 手改任务行方括号 = 一次状态命令（§6.1、§6.4 第 5 条）。放在 `onChange` 之后：
+            // 上层写入前会先把当前正文交掉，再改任务笔记。
+            interpretTaskStatusCommands(in: text, textView: textView)
+            // 本次变化已经消费掉「用户键入」这个判断，不要留给下一笔外部写入。
+            isUserTypedEdit = false
             refreshCompletionIfNeeded()
             // 输入法组合期间不记：组合完成后一次记成一步，撤销才不会退到半截拼音。
             if !textView.hasMarkedText() {

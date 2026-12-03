@@ -34,12 +34,24 @@ struct TaskRowRef: Equatable {
     /// 未完成。`done` / `cancel` 之外都算；悬空与未知状态也归入未完成
     /// （与 `Note.isOpenTask` 同一口径）。
     var isOpen: Bool { status?.isOpen ?? true }
+
+    /// 点复选框要写的新状态（§5、§6.4）：未完成 → `done`，`done` → `todo`，`cancel` 不动。
+    ///
+    /// 返回 nil 表示「这次点击什么都不做」：悬空行没有任务可写，`cancel` 要先在详情里改状态。
+    var checkboxToggleStatus: TaskStatus? {
+        guard taskId != nil else { return nil }
+        if status == .cancel { return nil }
+        return status == .done ? .todo : .done
+    }
 }
 
 /// 判断任务行需要的两张表，**一次读全**。
 ///
 /// 日记篇数多，任务行判断不能每行查一次库：标题解析表与任务状态表各读一次就够。
-struct TaskRowTable {
+struct TaskRowTable: Equatable {
+    /// 两张空表：还没有载入任何笔记时用它。
+    static let empty = TaskRowTable(targets: [:], statuses: [:])
+
     /// 标题键（`TextNormalizer.key`）→ 目标笔记。
     var targets: [String: LinkTargetRecord]
     /// 任务 id → `task.status` 原值。没写 `task.status` 的任务不在表里。

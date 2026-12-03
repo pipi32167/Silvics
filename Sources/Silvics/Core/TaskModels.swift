@@ -43,6 +43,14 @@ enum TaskStatus: String, Codable, CaseIterable, Sendable {
 
     /// 未完成。四个进行中的状态都算。
     var isOpen: Bool { !isFinished }
+
+    /// 任务行方括号写成的状态命令：`[x]` → `done`，`[ ]` → `todo`。
+    ///
+    /// 方括号是命令，不是状态（`docs/计划-待办任务双链.md` §6.1）。只在用户编辑正文时
+    /// 解释这一条，外部写进来的正文不解释，否则远端旧日记能把状态改回去。
+    static func checkboxCommand(checked: Bool) -> TaskStatus {
+        checked ? .done : .todo
+    }
 }
 
 extension Note {

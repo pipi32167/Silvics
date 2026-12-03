@@ -31,6 +31,11 @@ final class AppState: ObservableObject {
     @Published private(set) var journalOpenTodoCount: Int = 0
     /// 模板个数。模块导航的「模板」用。
     @Published private(set) var journalTemplateCount: Int = 0
+    /// 任务行判定表：标题 → 目标笔记、任务 id → `task.status` 原值。
+    ///
+    /// 编辑器随每次 restyle 拿它判任务行（不查库）；它一变，编辑器就重排一次，
+    /// 勾选态跟着任务状态走（issue #70 §6.3）。`loadAll` 与状态写入后刷新。
+    @Published private(set) var taskRowTable: TaskRowTable = .empty
     /// 当前模块的搜索词。各模块各存各的，切走不丢。
     var searchQuery: String {
         get { nav.query }
@@ -432,6 +437,7 @@ final class AppState: ObservableObject {
             tags = try repo.allTags(types: repo.mainListTypes)
             refreshClips()
             resolvedKeys = Set(summaries.map { TextNormalizer.key($0.title) })
+            taskRowTable = (try? repo.taskRowTable()) ?? .empty
             if case .tag(let name) = nav.noteScope, !tags.contains(where: { $0.name == name }) {
                 nav.setScope(.note(.all))
             }
@@ -1055,6 +1061,26 @@ final class AppState: ObservableObject {
             loadAll()
         } catch {
             statusMessage = "状态保存失败：\(error.localizedDescription)"
+        }
+    }
+
+    /// 改任务状态。正文不动：状态存在任务笔记的 frontmatter 里。
+    ///
+    /// 两个入口都打到这里：渲染态点任务行复选框、源码态手改方括号
+    /// （`docs/计划-待办任务双链.md` §6.1、§6.4）。下游只有 `repo.setTaskStatus` 一条写入路径。
+    ///
+    /// 写前先把当前笔记的待写正文交掉：状态写入读的是库里的那一篇，不交会把刚敲的字
+    /// 留在内存里。写后刷新编辑器判任务行用的表（勾选态跟着状态走）与日记列表的未完成数；
+    /// 当前笔记正好是这篇任务时，也换成写入后的版本。
+    func setTaskStatus(id: String, status: TaskStatus) {
+        flushPendingSave()
+        do {
+            let saved = try repo.setTaskStatus(id: id, status: status)
+            taskRowTable = (try? repo.taskRowTable()) ?? .empty
+            journalEntries = (try? repo.journalEntries()) ?? journalEntries
+            if current?.id == saved.id { current = saved }
+        } catch {
+            statusMessage = "改任务状态失败：\(error.localizedDescription)"
         }
     }
 
