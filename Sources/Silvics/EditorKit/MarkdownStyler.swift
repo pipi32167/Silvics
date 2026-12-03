@@ -191,7 +191,7 @@ enum MarkdownStyler {
         spans.strongs = collector.strongs.compactMap(inlineRange)
         spans.emphases = collector.emphases.compactMap(inlineRange)
         spans.inlineCodes = collector.inlineCodes.compactMap(inlineRange)
-        spans.codeBlocks = collector.codeBlocks.compactMap(nsRange)
+        spans.codeBlocks = excludingListLines(collector.codeBlocks.compactMap(nsRange), in: text)
         spans.blockQuotes = collector.blockQuotes.compactMap(nsRange)
         spans.listItems = collector.listItems.compactMap(nsRange)
         for link in collector.links {
@@ -627,6 +627,62 @@ enum MarkdownStyler {
         let box = match.range(at: 4)
         guard box.location != NSNotFound else { return nil }
         return NSRange(location: paragraph.location + box.location, length: 1)
+    }
+
+    /// 行首是列表标记的行不算代码块（issue #66）。
+    ///
+    /// `swift-markdown` 按 CommonMark 判：没有列表祖先、前导 ≥4 个空格、行首是 `- ` 的行是
+    /// **缩进代码块**（实测 `## 甲\n\n    - 乙` → `codeBlocks = [{10, 3}]`）。
+    /// 而编辑器的列表是另一个真相 —— 逐行扫描（`^([ \t]*)([-*+])([ \t]+)`）不看前导空格数，
+    /// 同一行认成第 3 级列表。两边打架的结果是「列表符号照画、正文却是等宽字 + 灰底」，半个代码块。
+    ///
+    /// 这里让逐行扫描当唯一真相：把列表行从 `codeBlocks` 里挖掉。挖得很窄——
+    /// 只挖行首确实带列表标记的那些行，同一个缩进块里的其余行仍是代码，
+    /// 「段落 + 空行 + 4 个空格」这类真正的缩进代码块不受影响。
+    static func excludingListLines(_ codeBlocks: [NSRange], in text: String) -> [NSRange] {
+        guard !codeBlocks.isEmpty else { return [] }
+        let ns = text as NSString
+        // 只有「行首带缩进」的块才可能装着一个被误报的列表行（缩进代码块的区间从内容起，
+        // 围栏块从反引号起）。没有这种块就不做逐行扫描：`analyze` 每次重排都要跑一遍。
+        let mayHoldListLine = codeBlocks.contains { block in
+            guard block.location >= 0, block.location < ns.length else { return false }
+            let lineStart = ns.paragraphRange(for: NSRange(location: block.location, length: 0)).location
+            return lineStart < block.location
+        }
+        guard mayHoldListLine else { return codeBlocks }
+
+        let listLines = scan(text).lines.filter { $0.list != nil }.map(\.lineRange)
+        guard !listLines.isEmpty else { return codeBlocks }
+        return codeBlocks.flatMap { subtracting(listLines, from: $0) }
+            // 挖剩的残片可能只剩换行 / 空格：cmark 的块区间会吃到块后的空行，
+            // 挖掉列表行之后剩下的就是那个空行。它没有可上色的字符，
+            // 留着只会按 `Theme.codeBackground` 画一条空灰条（issue #66 截图复核发现）。
+            .filter { !ns.substring(with: $0).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    /// 从 `range` 里挖掉 `holes`，剩下的片段按位置升序（可能 0 段，也可能被挖成两段）。
+    private static func subtracting(_ holes: [NSRange], from range: NSRange) -> [NSRange] {
+        var pieces = [range]
+        for hole in holes {
+            var next: [NSRange] = []
+            for piece in pieces {
+                let hit = NSIntersectionRange(piece, hole)
+                guard hit.length > 0 else {
+                    next.append(piece)
+                    continue
+                }
+                if hit.location > piece.location {
+                    next.append(NSRange(location: piece.location, length: hit.location - piece.location))
+                }
+                let tail = NSMaxRange(hit)
+                if tail < NSMaxRange(piece) {
+                    next.append(NSRange(location: tail, length: NSMaxRange(piece) - tail))
+                }
+            }
+            pieces = next
+            if pieces.isEmpty { break }
+        }
+        return pieces
     }
 
     /// 围栏行的反引号（` ``` ` / ` ```swift ` / `~~~`），S17 / S23 / S24 / S26 / S27。

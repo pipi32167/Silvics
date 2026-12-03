@@ -57,8 +57,10 @@ enum ListLayout {
 
     /// 支持的最大层级。更深的缩进按第 5 级排（不做无限缩进）。
     ///
-    /// 5 级 = 8 个前导空格（issue #66 追加需求）。列表行的前导空格由 `MarkdownStyler`
-    /// 的逐行扫描认（正则前缀是 `^([ \t]*)`），不受 CommonMark「4 个空格是缩进代码块」的限制。
+    /// 5 级 = 8 个前导空格（issue #66 追加需求）。列表行的层级只由行首缩进决定，
+    /// 不受 CommonMark「4 个空格是缩进代码块」的限制：`swift-markdown` 确实会把无列表祖先的
+    /// 这种行报进 `codeBlocks`，但 `MarkdownStyler.analyze` 会把列表行从那里挖掉，
+    /// 以逐行扫描为唯一真相（`excludingListLines`）。
     static let maxLevel = 5
 
     /// 紧凑排版（AI 气泡）留出的左边距：装饰物挂在正文左缘左侧，边距给 0 会被裁掉。

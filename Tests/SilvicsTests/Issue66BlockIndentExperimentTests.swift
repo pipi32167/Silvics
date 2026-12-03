@@ -4,9 +4,18 @@ import XCTest
 /// issue #66 追加需求 A 第 1 步：块级组件落在列表项内部时，两种解析各认成什么。
 ///
 /// 这不是功能验收，是**判据表**：`IndentCommand` 能不能把标题 / 引用 / 围栏放宽到第 4、5 级，
-/// 取决于这里的每一格。表在 `/tmp/issue66-blockindent/notes.md`，结论是
-/// **第 4 / 5 级（6 / 8 个空格）认不出来**（cmark 当段落续行或缩进代码块，逐行扫描却仍认引用 / 围栏），
-/// 所以缩进上限没有放宽，这几条用例把「为什么不能放宽」钉在测试里。
+/// 取决于这里的每一格。表在 `/tmp/issue66-blockindent/notes.md`，结论分两半：
+/// - **标题 / 引用 / 围栏（非列表行）的第 4 / 5 级（6 / 8 个空格）认不出来**：cmark 当段落续行或
+///   缩进代码块，逐行扫描却仍认引用 / 围栏，所以这些行的缩进上限仍是 2 级。
+/// - **列表行不受同一条约束**：行首扫描不看前导空格数，6 / 8 个空格仍是第 4 / 5 级列表。
+///   唯一的阻碍是 cmark 把无列表祖先的这类行报进 `codeBlocks`，
+///   `MarkdownStyler.excludingListLines` 把列表行挖掉之后两边就一致了，
+///   所以列表行的上限放到了 `ListLayout.maxLevel`（见 `testListLineWithoutAncestorIsNotACodeBlock`）。
+///
+/// 两种解析各管一半屏幕：
+/// - `MarkdownStyler.analyze`（`swift-markdown`）给字号、`codeBlocks`、`outline`；
+/// - `MarkdownStyler.scan`（逐行）给前缀压宽、列表符号、引用竖线、围栏折殁。
+/// 两边不一致时用户看到的就是「标题字号 + `## ` 露原文」「围栏隐形但正文不像代码」这类半拉状态。
 ///
 /// 两种解析各管一半屏幕：
 /// - `MarkdownStyler.analyze`（`swift-markdown`）给字号、`codeBlocks`、`outline`；
@@ -114,6 +123,63 @@ final class Issue66BlockIndentExperimentTests: XCTestCase {
                 "祖先第 2 级（内容列 = 4）时 \(width) 个空格还认不认标题"
             )
         }
+    }
+
+    // MARK: - 无列表祖先的深缩进列表行
+
+    /// 上面三张表的缺口正在这里：**没有列表祖先**、行首是列表标记、缩进 4 / 6 / 8 个空格。
+    ///
+    /// 实测（本用例前身直接打印 `MarkdownStyler.analyze` 的结果，表在 `notes.md`）：
+    /// `## 甲` 或 `甲段` 后面隔一个空行、再来一行 `    - 乙`，cmark 会把 `- 乙` 报进
+    /// `codeBlocks`（`[{10, 3}]`）；紧跟标题不隔空行时也一样；紧跟段落时是段落续行、不报。
+    /// 而逐行扫描（真正决定列表符号与左缘的那条路）一律认成第 3 / 4 / 5 级列表。
+    ///
+    /// 两条解析打架时用户看到的是「列表符号照画、正文是等宽字 + 灰底」的半个代码块，
+    /// 所以 `analyze` 把列表行从 `codeBlocks` 里挖掉（`excludingListLines`），
+    /// 让行首扫描当唯一真相。这条用例就是那个门禁的判据：新旧任一版本回退都会红。
+    func testListLineWithoutAncestorIsNotACodeBlock() {
+        for parent in ["## 甲", "甲段", "> 甲"] {
+            for width in [4, 6, 8] {
+                for blankLine in [false, true] {
+                    let text = parent + (blankLine ? "\n\n" : "\n") + pad(width) + "- 乙"
+                    let why = "「\(parent)\(blankLine ? " + 空行" : "")」下面 \(width) 个空格的 `- 乙`"
+                    let spans = MarkdownStyler.analyze(text)
+                    XCTAssertEqual(spans.codeBlocks, [], "\(why)：列表行不算代码块")
+                    let listLine = (text as NSString).range(of: "- 乙")
+                    XCTAssertFalse(
+                        spans.codeBlocks.contains { NSIntersectionRange($0, listLine).length > 0 },
+                        "\(why)：那一行本身不得落在代码块里"
+                    )
+                    XCTAssertEqual(
+                        MarkdownStyler.scan(text).listMarkers.map(\.level),
+                        [ListLayout.level(forIndent: Substring(pad(width)))],
+                        "\(why)：逐行扫描按前导空格算级"
+                    )
+                }
+            }
+        }
+    }
+
+    /// 挖的只是列表行：同一个缩进块里的非列表行仍是代码。
+    ///
+    /// 这一条是上面那条的对称面——没有它，「列表行不算代码块」很可能被写成「有列表行就整块不算」，
+    /// 于是用户在缩进代码块里写一句 `- 甲` 就把上下文的代码样式一起弄丢了。
+    func testOnlyTheListLineIsRemovedFromAnIndentedCodeBlock() {
+        let text = "甲段\n\n    乙行\n    - 丙"
+        let spans = MarkdownStyler.analyze(text)
+        let ns = text as NSString
+        let codeLine = ns.range(of: "乙行")
+        let listLine = ns.range(of: "- 丙")
+        XCTAssertTrue(
+            spans.codeBlocks.contains { NSIntersectionRange($0, codeLine).length > 0 },
+            "缩进代码块里的普通行还在代码块里（段落 + 空行 + 4 个空格那条限制不变）"
+        )
+        XCTAssertFalse(
+            spans.codeBlocks.contains { NSIntersectionRange($0, listLine).length > 0 },
+            "同一块里的列表行被挖掉"
+        )
+        // 整块就是一个段落时不许被挖（`Issue66IndentCommandTests` 里那条 6 空格段落用例同口径）。
+        XCTAssertFalse(MarkdownStyler.analyze("甲\n\n      乙").codeBlocks.isEmpty)
     }
 
     // MARK: - 引用
