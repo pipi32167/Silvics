@@ -1,4 +1,5 @@
 import Foundation
+import GRDB
 
 /// 任务的读写。任务是 `type = task` 的普通 note，落 `tasks/<id>.md`。
 ///
@@ -23,6 +24,26 @@ extension GRDBNoteRepository {
     func task(id: String) throws -> Note? {
         guard let note = try note(id: id), note.type == NoteTypes.taskID else { return nil }
         return note
+    }
+
+    /// 全部任务的 `task.status` 原值，按 id 索引。
+    ///
+    /// 日记列表与任务行判断一次读全，避免每篇日记、每行再查一次库。只取 `id` 与 `meta`，
+    /// 不拉整篇正文（任务数量按 500 篇算）。
+    /// 没写 `task.status` 的任务不进表（与 `Note.taskStatusRaw` 同口径）。
+    static func taskStatuses(in db: Database) throws -> [String: String] {
+        var out: [String: String] = [:]
+        let rows = try Row.fetchAll(
+            db,
+            sql: "SELECT id, meta FROM note WHERE type = ?",
+            arguments: [NoteTypes.taskID]
+        )
+        for row in rows {
+            let meta: String = row["meta"]
+            guard let raw = Note.metaFields(fromJSON: meta)[TaskFields.status], !raw.isEmpty else { continue }
+            out[row["id"]] = raw
+        }
+        return out
     }
 
     // MARK: - 写

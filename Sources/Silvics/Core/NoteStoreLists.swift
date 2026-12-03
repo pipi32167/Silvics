@@ -48,34 +48,48 @@ extension GRDBNoteRepository {
         }
     }
 
-    /// 侧栏「日记」列表：按日期倒序，带星期与未完成待办条数。
+    /// 侧栏「日记」列表：按日期倒序，带星期与未完成条数。
+    ///
+    /// 未完成数 = 行内待办未完成数 + 任务行里未完成的条数（计划 §7）。两部分分开算再相加：
+    /// 任务状态不来自正文，混在一起会让任务行被当成行内待办。
+    /// 标题表与任务状态表一次读全，不在每篇日记里再查库。
     func journalEntries() throws -> [JournalEntry] {
-        let journals: [Note] = try db.reader.read { conn in
-            try Note.filter(Column("type") == NoteTypes.journalID).fetchAll(conn)
+        let (journals, table) = try db.reader.read { conn -> ([Note], TaskRowTable) in
+            let journals = try Note.filter(Column("type") == NoteTypes.journalID).fetchAll(conn)
+            return (journals, try Self.taskRowTable(in: conn))
         }
         return journals
             .compactMap { note -> JournalEntry? in
                 guard let date = Self.journalDay(of: note) else { return nil }
+                let taskRows = TaskRefs.rows(in: note.body, table: table)
+                let inline = JournalTodos.openCount(
+                    in: note.body,
+                    skippingLines: Set(taskRows.map(\.lineIndex))
+                )
                 return JournalEntry(
                     id: note.id,
                     date: date,
                     weekday: JournalDate.weekday(date),
-                    openTodoCount: JournalTodos.openCount(in: note.body)
+                    openTodoCount: inline + taskRows.filter(\.isOpen).count
                 )
             }
             .sorted { $0.date > $1.date }
     }
 
     /// 待办总览：跨全部日记聚合未完成项，同一条目取最近一天的状态。
+    ///
+    /// 只服务「行内待办」范围：任务行不出现（任务有自己的列表，见计划 §7）。
     func todoOverview() throws -> [JournalTodo] {
-        let journals: [Note] = try db.reader.read { conn in
-            try Note.filter(Column("type") == NoteTypes.journalID).fetchAll(conn)
+        let (journals, table) = try db.reader.read { conn -> ([Note], TaskRowTable) in
+            let journals = try Note.filter(Column("type") == NoteTypes.journalID).fetchAll(conn)
+            return (journals, try Self.taskRowTable(in: conn))
         }
-        let pairs = journals.compactMap { note -> (date: String, body: String)? in
+        let rows = journals.compactMap { note -> (date: String, body: String, taskLines: Set<Int>)? in
             guard let date = Self.journalDay(of: note) else { return nil }
-            return (date, note.body)
+            let taskLines = Set(TaskRefs.rows(in: note.body, table: table).map(\.lineIndex))
+            return (date, note.body, taskLines)
         }
-        return JournalTodos.aggregate(pairs)
+        return JournalTodos.aggregate(rows)
     }
 
     /// 日记日期：优先读类型段，缺了按 id 推。两处都没有就当不是日记，跳过。

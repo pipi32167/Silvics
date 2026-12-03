@@ -172,8 +172,11 @@ extension Note {
     }
 
     /// 类型段字段（解析 `meta`）。解析失败返回空字典，不抛错。
-    var metaFields: [String: String] {
-        guard let data = meta.data(using: .utf8),
+    var metaFields: [String: String] { Self.metaFields(fromJSON: meta) }
+
+    /// 解析 `meta` 列的 JSON。只读一小段时不用把整篇 `Note`（含正文）取出来。
+    static func metaFields(fromJSON json: String) -> [String: String] {
+        guard let data = json.data(using: .utf8),
               let decoded = try? JSONDecoder().decode([String: String].self, from: data)
         else { return [:] }
         return decoded

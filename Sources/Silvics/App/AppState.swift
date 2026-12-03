@@ -632,6 +632,13 @@ final class AppState: ObservableObject {
         _ = openJournal(on: JournalDate.today())
     }
 
+    /// 正文里任务行的行号。融合与未完成计数要跳过这些行。
+    ///
+    /// 读库失败时当作「没有任务行」：融合是可选动作，不能因为它整个失败。
+    private func taskRowLines(in body: String) -> Set<Int> {
+        (try? repo.taskRowLines(in: body)) ?? []
+    }
+
     // MARK: - 日记补记（issue #59）
 
     /// 补记面板的预演结论。视图只读它，不自己算。
@@ -681,7 +688,10 @@ final class AppState: ObservableObject {
         let next = (try? repo.nextJournal(after: normalized)) ?? nil
         let templateNames = JournalTemplates.newJournalNames(in: repo.vaultURL)
         // 与 `journalNote(on:using:)` 完全同一套：骨架取自同名模板，融合走同一个 `merge`。
-        let items = previous.map { JournalMerge.openTodos(in: $0.body) } ?? []
+        // 任务行不搬，行号先算好传进去（计划 §7）。
+        let items = previous.map { source in
+            JournalMerge.openTodos(in: source.body, skippingLines: taskRowLines(in: source.body))
+        } ?? []
         let carried = JournalMerge.merge(
             into: JournalTemplates.skeleton(named: templateNames, in: repo.vaultURL),
             from: items
@@ -765,13 +775,21 @@ final class AppState: ObservableObject {
             return false
         }
         let short = JournalTodo.short(previousDay)
-        let items = JournalMerge.openTodos(in: previous.body)
+        // 任务行不搬：任务跨天常驻，与行内待办分开算（计划 §7）。
+        let items = JournalMerge.openTodos(
+            in: previous.body,
+            skippingLines: taskRowLines(in: previous.body)
+        )
         guard !items.isEmpty else {
             statusMessage = "\(short) 没有未完成项。"
             return false
         }
 
-        let result = JournalMerge.merge(into: note.body, from: items)
+        let result = JournalMerge.merge(
+            into: note.body,
+            from: items,
+            skippingLines: taskRowLines(in: note.body)
+        )
         guard result.added > 0 else {
             statusMessage = "\(short) 的未完成项已经在正文里了。"
             return false

@@ -30,14 +30,17 @@ struct JournalEntry: Identifiable, Equatable, Hashable {
     var date: String
     /// `周一` 这种形式。
     var weekday: String
-    /// 未完成的待办条数。
+    /// 未完成的条数：正文行内待办未完成数 + 该篇里未完成的任务行数。来源见 `journalEntries()`。
     var openTodoCount: Int
 }
 
 /// 日记正文里的待办解析与跨日聚合。
 ///
-/// 与 `JournalMerge` 同一条行解析规则（`[-*+] [ ]`，代码块内不算），
+/// 与 `JournalMerge` 同一条行解析（`TodoLineSyntax`，代码块内不算），
 /// 但各算各的：融合只要「未完成 + 整块原文」，总览还要行区间与完成状态。
+///
+/// **任务行不算行内待办。** 任务状态不来自正文，混进来会让「最近一天状态」判错。
+/// 任务行的行号由调用方传入（`TaskRefs` 读库算），这里保持纯函数。
 enum JournalTodos {
 
     struct Item: Equatable {
@@ -52,7 +55,9 @@ enum JournalTodos {
     }
 
     /// 正文里的全部待办，按出现顺序。代码块里的 `- [ ]` 不算。
-    static func items(in body: String) -> [Item] {
+    ///
+    /// - Parameter skippingLines: 不算行内待办的行号（任务行）。默认空集。
+    static func items(in body: String, skippingLines: Set<Int> = []) -> [Item] {
         var out: [Item] = []
         var offset = 0
         var inFence = false
@@ -65,9 +70,10 @@ enum JournalTodos {
                 inFence.toggle()
                 continue
             }
-            guard !inFence, let parsed = parse(line) else { continue }
+            guard !inFence, !skippingLines.contains(index) else { continue }
+            guard let parsed = TodoLineSyntax.parse(line) else { continue }
             out.append(Item(
-                done: parsed.done,
+                done: parsed.checked,
                 text: parsed.text.trimmingCharacters(in: .whitespaces),
                 range: NSRange(location: offset, length: length),
                 lineIndex: index
@@ -76,9 +82,9 @@ enum JournalTodos {
         return out
     }
 
-    /// 未完成的待办条数。侧栏日记行用。
-    static func openCount(in body: String) -> Int {
-        items(in: body).filter { !$0.done }.count
+    /// 未完成的待办条数。侧栏日记行用（还要另外加上未完成的任务行，见 `journalEntries()`）。
+    static func openCount(in body: String, skippingLines: Set<Int> = []) -> Int {
+        items(in: body, skippingLines: skippingLines).filter { !$0.done }.count
     }
 
     /// 跨日聚合。
@@ -86,7 +92,8 @@ enum JournalTodos {
     /// - 输入按日期升序（调用方负责排序，这里也再排一次，避免依赖调用顺序）。
     /// - 同一条目在一天里出现多次只算一天，状态取该天最后一次出现。
     /// - 最终只保留「最近一次出现仍未完成」的条目，按最近日期倒序。
-    static func aggregate(_ journals: [(date: String, body: String)]) -> [JournalTodo] {
+    /// - `taskLines` 是那天不算行内待办的行号（任务行）：任务行不进「行内待办」总览。
+    static func aggregate(_ journals: [(date: String, body: String, taskLines: Set<Int>)]) -> [JournalTodo] {
         struct Record {
             var text: String
             var firstDate: String
@@ -97,7 +104,7 @@ enum JournalTodos {
 
         var map: [String: Record] = [:]
         for journal in journals.sorted(by: { $0.date < $1.date }) {
-            for item in items(in: journal.body) where !item.text.isEmpty {
+            for item in items(in: journal.body, skippingLines: journal.taskLines) where !item.text.isEmpty {
                 var record = map[item.text] ?? Record(
                     text: item.text,
                     firstDate: journal.date,
@@ -119,28 +126,5 @@ enum JournalTodos {
                 if a.lastDate != b.lastDate { return a.lastDate > b.lastDate }
                 return a.text < b.text
             }
-    }
-
-    // MARK: - 行解析
-
-    /// 解析 `[-*+] [ ] 文本`。与 `JournalMerge.todoText` 的规则一致：`]` 后必须有一个空白。
-    private static func parse(_ line: String) -> (done: Bool, text: String)? {
-        var rest = Substring(line)
-        while let c = rest.first, c == " " || c == "\t" { rest = rest.dropFirst() }
-        guard let marker = rest.first, marker == "-" || marker == "*" || marker == "+" else { return nil }
-        rest = rest.dropFirst()
-        guard let spacer = rest.first, spacer == " " || spacer == "\t" else { return nil }
-        while let c = rest.first, c == " " || c == "\t" { rest = rest.dropFirst() }
-
-        guard rest.first == "[" else { return nil }
-        rest = rest.dropFirst()
-        guard let mark = rest.first, mark == " " || mark == "x" || mark == "X" else { return nil }
-        rest = rest.dropFirst()
-        guard rest.first == "]" else { return nil }
-        rest = rest.dropFirst()
-        guard let separator = rest.first, separator == " " || separator == "\t" else { return nil }
-        rest = rest.dropFirst()
-
-        return (mark != " ", String(rest))
     }
 }

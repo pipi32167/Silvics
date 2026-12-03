@@ -39,7 +39,10 @@ extension GRDBNoteRepository {
         var meta = ["date": day]
 
         if let previous = try previousJournal(before: day), let previousDay = previous.metaFields["date"] {
-            let items = JournalMerge.openTodos(in: previous.body)
+            // 任务行不搬：任务住在 `tasks/`，跨天常驻，搬会让每天的日记挂着同一批链接
+            // （计划 §7）。行号由这里算好传进去，`JournalMerge` 保持纯函数。
+            let taskLines = try taskRowLines(in: previous.body)
+            let items = JournalMerge.openTodos(in: previous.body, skippingLines: taskLines)
             let merged = JournalMerge.merge(into: body, from: items)
             if merged.added > 0 {
                 body = merged.body

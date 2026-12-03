@@ -315,16 +315,30 @@ struct GRDBNoteRepository: NoteRepository {
     ///
     /// `linkable = false` 的类型（日记）不进表：指向它的 `[[ ]]` 保持悬空。
     static func linkTargets(in db: Database) throws -> [String: String] {
-        var idByKey: [String: String] = [:]
+        try linkTargetRecords(in: db).mapValues(\.id)
+    }
+
+    /// 与 `linkTargets` 同一张表，多带类型。任务行要知道目标是不是 `type = task`。
+    ///
+    /// 只有一份查询：两边共用「note 表 + alias 表」的口径，改一处两边同步。
+    static func linkTargetRecords(in db: Database) throws -> [String: LinkTargetRecord] {
+        var byKey: [String: LinkTargetRecord] = [:]
+        var typeById: [String: String] = [:]
         for row in try Row.fetchAll(db, sql: "SELECT id, titleKey, type FROM note") {
+            let id: String = row["id"]
             let type: String = row["type"] ?? NoteTypes.noteID
+            typeById[id] = type
             guard NoteTypes.descriptor(for: type).linkable else { continue }
-            idByKey[row["titleKey"]] = row["id"]
+            byKey[row["titleKey"]] = LinkTargetRecord(id: id, type: type)
         }
         for row in try Row.fetchAll(db, sql: "SELECT noteId, nameKey FROM alias") {
-            idByKey[row["nameKey"]] = row["noteId"]
+            let noteId: String = row["noteId"]
+            byKey[row["nameKey"]] = LinkTargetRecord(
+                id: noteId,
+                type: typeById[noteId] ?? NoteTypes.noteID
+            )
         }
-        return idByKey
+        return byKey
     }
 
     /// 从正文重解析引用边。正文是唯一真相。

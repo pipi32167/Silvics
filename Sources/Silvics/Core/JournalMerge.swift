@@ -52,10 +52,13 @@ enum JournalMerge {
     // MARK: - 读取来源
 
     /// 正文里全部未完成的待办，按出现顺序。围栏代码块里的不算（AST 天然排除）。
-    static func openTodos(in body: String) -> [Carried] {
+    ///
+    /// - Parameter skippingLines: 不搬的行号（任务行）。任务住在 `tasks/`，跨天常驻，
+    ///   搬过去只会让每天的日记挂着同一批链接（计划 §7）。行号由调用方算，这里保持纯函数。
+    static func openTodos(in body: String, skippingLines: Set<Int> = []) -> [Carried] {
         let lines = body.components(separatedBy: "\n")
         return todoNodes(in: body)
-            .filter { !$0.done }
+            .filter { !$0.done && !skippingLines.contains($0.startLine) }
             .compactMap { node in
                 guard let text = todoText(fromLine: node.firstLine), !text.isEmpty else { return nil }
                 let block = Array(lines[node.startLine...node.endLine])
@@ -64,9 +67,12 @@ enum JournalMerge {
     }
 
     /// 正文里全部待办的文本（不管勾没勾），判重用。
-    static func todoTexts(in body: String) -> Set<String> {
+    ///
+    /// `skippingLines` 里的行（任务行）不参与判重：它们的文字是 `[[标题]]`，
+    /// 与行内待办不是同一件事，拿来判重会误跳过同名条目。
+    static func todoTexts(in body: String, skippingLines: Set<Int> = []) -> Set<String> {
         var out = Set<String>()
-        for node in todoNodes(in: body) {
+        for node in todoNodes(in: body) where !skippingLines.contains(node.startLine) {
             guard let text = todoText(fromLine: node.firstLine), !text.isEmpty else { continue }
             out.insert(text)
         }
@@ -76,11 +82,17 @@ enum JournalMerge {
     // MARK: - 融合
 
     /// 把 `items` 并进 `body`。已存在的条目跳过，缺的段按层级补到文末。
-    static func merge(into body: String, from items: [Carried]) -> Merge {
+    ///
+    /// - Parameter skippingLines: `body` 里的任务行行号，不参与判重（见 `todoTexts`）。
+    static func merge(
+        into body: String,
+        from items: [Carried],
+        skippingLines: Set<Int> = []
+    ) -> Merge {
         guard !items.isEmpty else { return Merge(body: body, added: 0, skipped: 0, placements: []) }
 
         var lines = body.components(separatedBy: "\n")
-        var existing = todoTexts(in: body)
+        var existing = todoTexts(in: body, skippingLines: skippingLines)
         var added = 0
         var skipped = 0
         var placements: [Placement] = []
@@ -351,33 +363,10 @@ enum JournalMerge {
 
     /// 解析 `[-*+] [ ] 文本` 或 `1. [ ] 文本`，返回条目文本（去首尾空白）。
     ///
-    /// 与 `JournalTodos.parse` 口径一致：`]` 后面必须有一个空白，之后的文本原样保留。
+    /// 行解析本身在 `TodoLineSyntax`：与 `JournalTodos.items` 同一份实现，
+    /// 区别只是这里也认有序列表（跨天要搬的编号清单不能掉）。
     static func todoText(fromLine line: String) -> String? {
-        var rest = Substring(line)
-        while let c = rest.first, c == " " || c == "\t" { rest = rest.dropFirst() }
-
-        if let marker = rest.first, marker == "-" || marker == "*" || marker == "+" {
-            rest = rest.dropFirst()
-        } else if rest.first?.isNumber == true {
-            while let c = rest.first, c.isNumber { rest = rest.dropFirst() }
-            guard let punct = rest.first, punct == "." || punct == ")" else { return nil }
-            rest = rest.dropFirst()
-        } else {
-            return nil
-        }
-
-        guard let spacer = rest.first, spacer == " " || spacer == "\t" else { return nil }
-        while let c = rest.first, c == " " || c == "\t" { rest = rest.dropFirst() }
-
-        guard rest.first == "[" else { return nil }
-        rest = rest.dropFirst()
-        guard let mark = rest.first, mark == " " || mark == "x" || mark == "X" else { return nil }
-        rest = rest.dropFirst()
-        guard rest.first == "]" else { return nil }
-        rest = rest.dropFirst()
-        guard let separator = rest.first, separator == " " || separator == "\t" else { return nil }
-        rest = rest.dropFirst()
-
-        return String(rest).trimmingCharacters(in: .whitespaces)
+        guard let parsed = TodoLineSyntax.parse(line, allowsOrderedList: true) else { return nil }
+        return parsed.text.trimmingCharacters(in: .whitespaces)
     }
 }
