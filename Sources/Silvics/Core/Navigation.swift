@@ -1,10 +1,12 @@
 import Foundation
 
-/// 主窗口的三个内容模块。设置是独立窗口，不在这里。
+/// 主窗口的四个内容模块。设置是独立窗口，不在这里。
 enum AppModule: String, CaseIterable, Identifiable, Equatable {
     case notes
     case journal
     case clips
+    /// 待办。数据与代码叫 task，界面叫「待办」（计划 §10.1）。
+    case tasks
 
     var id: String { rawValue }
 
@@ -13,6 +15,7 @@ enum AppModule: String, CaseIterable, Identifiable, Equatable {
         case .notes: return "笔记"
         case .journal: return "日记"
         case .clips: return "剪藏"
+        case .tasks: return "待办"
         }
     }
 
@@ -22,6 +25,7 @@ enum AppModule: String, CaseIterable, Identifiable, Equatable {
         case .notes: return "📝"
         case .journal: return "📅"
         case .clips: return "🔖"
+        case .tasks: return "✅"
         }
     }
 
@@ -31,6 +35,7 @@ enum AppModule: String, CaseIterable, Identifiable, Equatable {
         case .notes: return "1"
         case .journal: return "2"
         case .clips: return "3"
+        case .tasks: return "4"
         }
     }
 
@@ -90,17 +95,37 @@ enum ClipScope: Equatable, Hashable {
     }
 }
 
-/// 某个模块当前停在哪。三种范围不能互换，跨模块切换要走 `NavigationState.enter`。
+/// 待办的范围（计划 §10.2）。
+enum TaskScope: Equatable, Hashable {
+    /// 未完成：待整理、待办、进行中、测试中四组。默认范围。
+    case open
+    /// 全部：六个状态都列，完成与已取消默认折叠。
+    case all
+    /// 行内待办：日记正文里的 `- [ ] 文字`，数据来自 `GRDBNoteRepository.todoOverview()`。
+    case inline
+
+    var title: String {
+        switch self {
+        case .open: return "未完成"
+        case .all: return "全部"
+        case .inline: return "行内待办"
+        }
+    }
+}
+
+/// 某个模块当前停在哪。四种范围不能互换，跨模块切换要走 `NavigationState.enter`。
 enum ModuleScope: Equatable, Hashable {
     case note(NoteScope)
     case journal(JournalScope)
     case clip(ClipScope)
+    case task(TaskScope)
 
     var module: AppModule {
         switch self {
         case .note: return .notes
         case .journal: return .journal
         case .clip: return .clips
+        case .task: return .tasks
         }
     }
 
@@ -109,6 +134,7 @@ enum ModuleScope: Equatable, Hashable {
         case .note(let scope): return scope.title
         case .journal(let scope): return scope.title
         case .clip(let scope): return scope.title
+        case .task(let scope): return scope.title
         }
     }
 }
@@ -128,6 +154,7 @@ struct NavigationState: Equatable {
     var notes = ModuleMemory<NoteScope>(scope: .all)
     var journal = ModuleMemory<JournalScope>(scope: .today)
     var clips = ModuleMemory<ClipScope>(scope: .unread)
+    var tasks = ModuleMemory<TaskScope>(scope: .open)
 
     // MARK: - 当前模块的读写口
 
@@ -136,6 +163,7 @@ struct NavigationState: Equatable {
         case .notes: return notes.selection
         case .journal: return journal.selection
         case .clips: return clips.selection
+        case .tasks: return tasks.selection
         }
     }
 
@@ -144,6 +172,7 @@ struct NavigationState: Equatable {
         case .notes: notes.selection = id
         case .journal: journal.selection = id
         case .clips: clips.selection = id
+        case .tasks: tasks.selection = id
         }
     }
 
@@ -152,6 +181,7 @@ struct NavigationState: Equatable {
         case .notes: return notes.query
         case .journal: return journal.query
         case .clips: return clips.query
+        case .tasks: return tasks.query
         }
     }
 
@@ -160,6 +190,7 @@ struct NavigationState: Equatable {
         case .notes: notes.query = text
         case .journal: journal.query = text
         case .clips: clips.query = text
+        case .tasks: tasks.query = text
         }
     }
 
@@ -168,6 +199,7 @@ struct NavigationState: Equatable {
         case .notes: return .note(notes.scope)
         case .journal: return .journal(journal.scope)
         case .clips: return .clip(clips.scope)
+        case .tasks: return .task(tasks.scope)
         }
     }
 
@@ -178,6 +210,7 @@ struct NavigationState: Equatable {
         case .note(let value): notes.scope = value
         case .journal(let value): journal.scope = value
         case .clip(let value): clips.scope = value
+        case .task(let value): tasks.scope = value
         }
     }
 
@@ -200,4 +233,5 @@ struct NavigationState: Equatable {
     var noteScope: NoteScope { notes.scope }
     var journalScope: JournalScope { journal.scope }
     var clipScope: ClipScope { clips.scope }
+    var taskScope: TaskScope { tasks.scope }
 }

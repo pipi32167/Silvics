@@ -556,6 +556,8 @@ struct ContextPanelView: View {
             return "选一篇剪藏查看来源与被引用"
         case .notes:
             return "选一条笔记查看连接"
+        case .tasks:
+            return "选一条待办查看连接"
         }
     }
 

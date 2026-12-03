@@ -50,12 +50,21 @@ struct ListPaneView: View {
             case .today, .all: return journalEntries.count
             }
         case .clips: return app.visibleClips.count
+        case .tasks:
+            if !query.isEmpty { return rows.count }
+            return app.nav.taskScope == .inline
+                ? app.todoOverview.count
+                : app.taskBoardGroups.reduce(0) { $0 + $1.rows.count }
         }
     }
 
     var body: some View {
         VStack(spacing: 0) {
-            searchField
+            VStack(spacing: Tokens.Space.sm) {
+                if app.nav.active == .tasks { taskScopeTabs }
+                searchField
+            }
+            .padding(Tokens.Space.md)
             List(selection: Binding(
                 get: { app.selection },
                 set: { app.select($0) }
@@ -82,6 +91,12 @@ struct ListPaneView: View {
             .scrollContentBackground(.hidden)
             .tint(Tokens.accent)
             .environment(\.defaultMinListRowHeight, 34)
+            // 待办的 `↩` 打开选中项（计划 §10.6）。焦点在搜索框时不接管。
+            .onKeyPress(.return) {
+                guard app.nav.active == .tasks else { return .ignored }
+                app.openSelectedTask()
+                return .handled
+            }
 
             if showsNewRow {
                 Divider()
@@ -110,6 +125,7 @@ struct ListPaneView: View {
         case .notes: return "新建笔记"
         case .journal: return "今天的日记"
         case .clips: return "新建剪藏"
+        case .tasks: return "新建待办"
         }
     }
 
@@ -176,6 +192,8 @@ struct ListPaneView: View {
                     journalHitRow(hit)
                 }
             }
+        } else if app.nav.active == .tasks {
+            taskListRows
         } else if app.nav.active == .journal {
             journalRowsOrHint
         } else if rows.isEmpty {
@@ -226,6 +244,123 @@ struct ListPaneView: View {
                 }
             }
         }
+    }
+
+    // MARK: - 待办
+
+    /// 待办列表：按状态分组；「行内待办」范围用现有日记待办行样式。
+    ///
+    /// 完成与已取消默认折叠（计划 §10.2），折叠后只留组标题与条数。
+    @ViewBuilder
+    private var taskListRows: some View {
+        if app.nav.taskScope == .inline {
+            if app.todoOverview.isEmpty {
+                taskEmptyRow
+            } else {
+                ForEach(app.todoOverview) { todo in
+                    inlineTodoRow(todo)
+                }
+            }
+        } else if app.taskBoardGroups.isEmpty {
+            taskEmptyRow
+        } else {
+            ForEach(app.taskBoardGroups) { group in
+                Section {
+                    if !app.isTaskGroupCollapsed(group.status) {
+                        ForEach(group.rows) { row in
+                            taskRow(row)
+                        }
+                    }
+                } header: {
+                    taskGroupHeader(group)
+                }
+            }
+        }
+    }
+
+    private func taskGroupHeader(_ group: TaskBoard.Group) -> some View {
+        let collapsed = app.isTaskGroupCollapsed(group.status)
+        return Group {
+            if group.status.isFinished {
+                // 只有完成与已取消可折叠（计划 §10.2）：两者是按钮，键盘与旁白都能识别。
+                Button {
+                    app.toggleTaskGroup(group.status)
+                } label: {
+                    taskGroupHeaderContent(group, collapsed: collapsed)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(group.title) \(group.rows.count) 条")
+                .accessibilityHint(collapsed ? "展开这一组" : "收起这一组")
+                .help("\(collapsed ? "展开" : "收起")「\(group.title)」")
+            } else {
+                taskGroupHeaderContent(group, collapsed: false)
+            }
+        }
+        .font(.system(size: Tokens.TypeScale.label.size, weight: .medium))
+        .foregroundStyle(Tokens.ink2)
+        // 与列表标题同一个尾边距：否则计数会贴到面板右缘（见上面 Section 头的说明）。
+        .padding(.trailing, Tokens.Space.md)
+    }
+
+    private func taskGroupHeaderContent(_ group: TaskBoard.Group, collapsed: Bool) -> some View {
+        HStack(spacing: Tokens.Space.xs) {
+            if group.status.isFinished {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: Tokens.TypeScale.meta.size, weight: .semibold))
+                    .frame(width: 8)
+                    .accessibilityHidden(true)
+            }
+            Text(group.title)
+            Spacer(minLength: Tokens.Space.sm)
+            Text("\(group.rows.count)")
+                .monospacedDigit()
+                .font(.system(size: Tokens.TypeScale.meta.size))
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func taskRow(_ row: TaskBoardRow) -> some View {
+        let isSelected = app.selection == row.id
+        return TaskListRow(row: row, isSelected: isSelected)
+            .listRowBackground(selectionBackground(isSelected))
+            .tag(row.id)
+            .help(row.title)
+            .contextMenu {
+                Button("删除待办", role: .destructive) {
+                    app.deleteNote(id: row.id)
+                }
+            }
+    }
+
+    /// 行内待办行：沿用旧总览的 `BrowsingRow` 样式，点击仍跳到最近出现的那天。
+    private func inlineTodoRow(_ todo: JournalTodo) -> some View {
+        Button {
+            app.jumpToTodo(todo)
+        } label: {
+            BrowsingRow(title: todo.text, detail: todo.detail, symbol: "arrow.right", isSelected: false, titleLines: 2)
+                .padding(.horizontal, Tokens.Space.xs)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel(todo.text)
+        .accessibilityValue(todo.detail)
+        .help("跳到 \(todo.lastDate) 的日记")
+    }
+
+    /// 待办空态（计划 §10.3）。
+    private var taskEmptyRow: some View {
+        VStack(alignment: .leading, spacing: Tokens.Space.xs) {
+            Text("没有待办")
+                .font(.system(size: Tokens.TypeScale.body.size, weight: .semibold))
+                .foregroundStyle(Tokens.ink)
+            Text("在日记里写 `- [ ] [[标题]]`，或按 ⌘N 新建待办。")
+                .font(.system(size: Tokens.TypeScale.label.size))
+                .foregroundStyle(Tokens.ink2)
+        }
+        // 与 `hintRow` 同一套换行设置：List 行默认只给一行高，不放开就截成「或按…」。
+        .lineLimit(nil)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, Tokens.Space.sm)
     }
 
     private func noteListRow(_ note: NoteSummary) -> some View {
@@ -310,7 +445,38 @@ struct ListPaneView: View {
         .padding(.horizontal, Tokens.Space.md)
         .padding(.vertical, Tokens.Space.sm)
         .background(Tokens.panel, in: RoundedRectangle(cornerRadius: Tokens.Radius.row))
-        .padding(Tokens.Space.md)
+    }
+
+    // MARK: - 待办范围页签
+
+    /// 待办的范围页签（计划 §10.2）：未完成、全部、行内待办。
+    ///
+    /// 待办模块栏只有模块项，范围收在列表栏顶部这三格。样式与右栏「详情 / AI」页签一致：
+    /// 选中底色 `selectedFill`、文字 `selectedInk`、稍重字重与辅助功能选中语义。
+    private var taskScopeTabs: some View {
+        HStack(spacing: 3) {
+            ForEach([TaskScope.open, .all, .inline], id: \.self) { scope in
+                let selected = app.nav.taskScope == scope
+                Button {
+                    app.applyScope(.task(scope))
+                } label: {
+                    Text(scope.title)
+                        .font(.system(size: Tokens.TypeScale.label.size, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? Tokens.selectedInk : Tokens.ink2)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
+                                .fill(selected ? Tokens.selectedFill : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(scope.title)
+                .accessibilityIdentifier("task-scope-\(scope.title)")
+            }
+        }
     }
 
     // MARK: - 空态
@@ -341,6 +507,10 @@ struct ListPaneView: View {
         case .notes:
             if case .tag = app.nav.noteScope, app.noteCount > 0 { return "这个标签下没有笔记" }
             return app.noteCount == 0 ? "还没有笔记。按 ⌘N 开始。" : "这个范围里没有笔记"
+        case .tasks:
+            return app.nav.taskScope == .inline
+                ? "日记里还没有行内待办。写 `- [ ] 条目` 就会出现在这里。"
+                : "没有待办"
         }
     }
 }

@@ -26,6 +26,37 @@ extension GRDBNoteRepository {
         return note
     }
 
+    /// 待办列表的全部任务，一次读完（计划 §12）。
+    ///
+    /// 只取列表要显示的字段，不拉正文：任务按 500 篇算，一条查询比每行回表快。
+    /// 分组与排序交给 `TaskBoard`（纯函数），这里不做判断。
+    func taskBoard() throws -> [TaskBoardRow] {
+        try db.reader.read { conn in
+            try Row.fetchAll(
+                conn,
+                sql: "SELECT id, title, meta, updatedAt FROM note WHERE type = ?",
+                arguments: [NoteTypes.taskID]
+            ).map { row in
+                let fields = Note.metaFields(fromJSON: row["meta"])
+                return TaskBoardRow(
+                    id: row["id"],
+                    title: row["title"],
+                    // 口径与 `Note.taskStatus` 一致：不认识的值与缺失都归「待办」。
+                    status: TaskStatus(rawValue: fields[TaskFields.status] ?? "") ?? .todo,
+                    due: Self.nonEmpty(fields[TaskFields.due]),
+                    done: Self.nonEmpty(fields[TaskFields.done]),
+                    updatedAt: row["updatedAt"]
+                )
+            }
+        }
+    }
+
+    /// 类型段里的空值等同没写（`task.done` 不允许留空值）。
+    private static func nonEmpty(_ value: String?) -> String? {
+        guard let value, !value.isEmpty else { return nil }
+        return value
+    }
+
     /// 全部任务的 `task.status` 原值，按 id 索引。
     ///
     /// 日记列表与任务行判断一次读全，避免每篇日记、每行再查一次库。只取 `id` 与 `meta`，

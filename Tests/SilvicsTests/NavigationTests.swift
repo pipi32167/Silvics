@@ -81,14 +81,36 @@ final class NavigationTests: XCTestCase {
     }
 
     /// 模块快捷键只有一份：菜单与模块栏都读 `AppModule.shortcutKey`（issue #42）。
+    /// 待办是第四项，`⌘4`（issue #70 §10.2）。
     func testModuleShortcutKeysAreUniqueAndOrdered() {
-        XCTAssertEqual(AppModule.allCases.map(\.shortcutKey), ["1", "2", "3"])
-        XCTAssertEqual(AppModule.allCases.map(\.shortcutLabel), ["⌘1", "⌘2", "⌘3"])
+        XCTAssertEqual(AppModule.allCases.map(\.shortcutKey), ["1", "2", "3", "4"])
+        XCTAssertEqual(AppModule.allCases.map(\.shortcutLabel), ["⌘1", "⌘2", "⌘3", "⌘4"])
         XCTAssertEqual(Set(AppModule.allCases.map(\.shortcutKey)).count, AppModule.allCases.count)
+        XCTAssertEqual(AppModule.tasks.shortcutKey, "4")
+    }
+
+    /// 待办的范围同样不串模块（issue #70 §10.2）。
+    func testTaskScopeDoesNotLeakAcrossModules() {
+        var nav = NavigationState()
+        nav.setScope(.task(.all))
+        XCTAssertEqual(nav.taskScope, .open, "不在待办模块时，范围改动被忽略")
+        XCTAssertEqual(nav.active, .notes)
+
+        nav.enter(.tasks)
+        nav.setScope(.task(.inline))
+        XCTAssertEqual(nav.taskScope, .inline)
+        XCTAssertEqual(nav.scope.title, "行内待办")
+
+        nav.enter(.clips)
+        XCTAssertEqual(nav.taskScope, .inline)
+
+        // 范围与模块不匹配时只切模块。
+        nav.enter(.tasks, scope: .clip(.archived))
+        XCTAssertEqual(nav.active, .tasks)
+        XCTAssertEqual(nav.taskScope, .inline)
     }
 
     // MARK: - 按类型搜索
-
     func testSearchOnlyReturnsRequestedTypes() throws {
         var note = Note.draft(title: "间隔重复的边界")
         note.body = "间隔重复要靠复述检验。"

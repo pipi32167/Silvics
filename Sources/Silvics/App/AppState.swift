@@ -36,6 +36,13 @@ final class AppState: ObservableObject {
     /// 编辑器随每次 restyle 拿它判任务行（不查库）；它一变，编辑器就重排一次，
     /// 勾选态跟着任务状态走（issue #70 §6.3）。`loadAll` 与状态写入后刷新。
     @Published private(set) var taskRowTable: TaskRowTable = .empty
+    /// 待办模块的全部任务行。整表读一次，分组与排序在内存里做（计划 §12）。
+    ///
+    /// `loadAll`、改任务状态、新建与删除之后刷新。
+    @Published private(set) var taskBoardRows: [TaskBoardRow] = []
+    /// 待办列表里折叠的分组。只在内存里，不写 UserDefaults（计划 §10.2）：
+    /// 重启后回到「完成」「已取消」折叠。
+    @Published private(set) var collapsedTaskGroups: Set<TaskStatus> = [.done, .cancel]
     /// 当前模块的搜索词。各模块各存各的，切走不丢。
     var searchQuery: String {
         get { nav.query }
@@ -399,9 +406,12 @@ final class AppState: ObservableObject {
         flushPendingSave()
         nav.setScope(scope)
         searchQuery = ""
-        // 待办总览的数据只在打开时算，切到这一页就刷新一次。
-        if case .journal(.todos) = nav.scope {
+        // 行内待办的数据只在打开时算，切到这两个范围就刷新一次。
+        switch nav.scope {
+        case .journal(.todos), .task(.inline):
             todoOverview = (try? repo.todoOverview()) ?? []
+        default:
+            break
         }
         restoreSelectionForActiveModule()
     }
@@ -443,6 +453,10 @@ final class AppState: ObservableObject {
                 selection = nil
                 current = nil
             }
+        case .tasks:
+            // 行内待办是日记里的行，选中它等于跳去那天，不预先选中。
+            if nav.taskScope == .inline { return }
+            restoreSelection(from: taskBoardGroups.flatMap { $0.rows.map(\.id) })
         }
     }
 
@@ -472,6 +486,33 @@ final class AppState: ObservableObject {
         journalOpenTodoCount = todoOverview.count
     }
 
+    /// 待办模块的全部任务行。整表读一次，分组与排序交给 `TaskBoard`。
+    private func refreshTaskBoard() {
+        taskBoardRows = (try? repo.taskBoard()) ?? taskBoardRows
+    }
+
+    /// 待办列表当前范围的分组。空组不出现，完成与已取消在 `open` 范围里不出现。
+    var taskBoardGroups: [TaskBoard.Group] {
+        TaskBoard.groups(taskBoardRows, scope: nav.taskScope)
+    }
+
+    /// 未完成任务条数。模块栏的「待办」计数用。
+    var taskOpenCount: Int { TaskBoard.openCount(taskBoardRows) }
+
+    func isTaskGroupCollapsed(_ status: TaskStatus) -> Bool {
+        collapsedTaskGroups.contains(status)
+    }
+
+    /// 折叠或展开一组。只有完成与已取消可折叠：两组默认收起，其余四个状态不收起。
+    func toggleTaskGroup(_ status: TaskStatus) {
+        guard status.isFinished else { return }
+        if collapsedTaskGroups.contains(status) {
+            collapsedTaskGroups.remove(status)
+        } else {
+            collapsedTaskGroups.insert(status)
+        }
+    }
+
     func loadAll(selectFirst: Bool = false) {
         do {
             summaries = try repo.summaries()
@@ -483,6 +524,7 @@ final class AppState: ObservableObject {
             refreshClips()
             resolvedKeys = Set(summaries.map { TextNormalizer.key($0.title) })
             taskRowTable = (try? repo.taskRowTable()) ?? .empty
+            refreshTaskBoard()
             if case .tag(let name) = nav.noteScope, !tags.contains(where: { $0.name == name }) {
                 nav.setScope(.note(.all))
             }
@@ -587,6 +629,8 @@ final class AppState: ObservableObject {
             return [NoteTypes.clipID]
         case .journal:
             return [NoteTypes.journalID]
+        case .tasks:
+            return [NoteTypes.taskID]
         case .notes:
             return Set(repo.mainListTypes)
         }
@@ -621,12 +665,13 @@ final class AppState: ObservableObject {
         nav.setScope(moduleScope)
     }
 
-    /// `⌘N`：按当前模块分流。笔记 → 新建笔记；日记 → 今天；剪藏 → 新建剪藏。
+    /// `⌘N`：按当前模块分流。笔记与待办 → 新建面板；日记 → 今天；剪藏 → 新建剪藏。
     func newInActiveModule() {
         switch nav.active {
         case .notes: isShowingNewNote = true
         case .journal: goToToday()
         case .clips: isShowingNewClip = true
+        case .tasks: isShowingNewNote = true
         }
     }
 
@@ -636,6 +681,7 @@ final class AppState: ObservableObject {
         case .notes: return "新建笔记"
         case .journal: return "打开今天的日记"
         case .clips: return "新建剪藏…"
+        case .tasks: return "新建待办…"
         }
     }
 
@@ -947,12 +993,27 @@ final class AppState: ObservableObject {
             : "下次新建日记将用：\(applied.joined(separator: "、"))。"
     }
 
-    /// `⌘⇧T`：刷新待办总览并打开面板。只聚合已经存在的日记，不代为新建。
-    /// `⌘⇧T`：切到日记模块的「待办总览」，占中栏。
-    func openTodoOverview() {
+    /// `⌘⇧T`：打开待办模块并选中「未完成」范围（计划 §10.2）。
+    /// 旧的待办总览面板不再进这里，行内待办改在「行内待办」范围看。
+    func openTaskBoard() {
         flushPendingSave()
-        todoOverview = (try? repo.todoOverview()) ?? []
-        nav.enter(.journal, scope: .journal(.todos))
+        refreshTaskBoard()
+        nav.enter(.tasks, scope: .task(.open))
+        searchQuery = ""
+        restoreSelectionForActiveModule()
+    }
+
+    /// 待办列表按 `↩` 打开选中的那一行。
+    ///
+    /// 任务详情页下一步做，这一步先打开任务笔记本身；行内待办没有笔记可开，跳去它最近出现的那天。
+    func openSelectedTask() {
+        guard nav.active == .tasks, let id = selection else { return }
+        if nav.taskScope == .inline {
+            guard let todo = todoOverview.first(where: { $0.id == id }) else { return }
+            jumpToTodo(todo)
+            return
+        }
+        select(id)
     }
 
     /// 从待办总览跳到「最近出现」那天，并把那一行滚到可见。
@@ -1032,6 +1093,22 @@ final class AppState: ObservableObject {
             return note
         } catch {
             statusMessage = "新建失败：\(error.localizedDescription)"
+            return nil
+        }
+    }
+
+    /// 新建待办。`⌘N` 在待办模块走这里：复用新建面板，落到 `type=task`、`task.status=todo`。
+    func createTask(title: String) -> Note? {
+        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        do {
+            let note = try repo.createTask(title: trimmed, status: .todo)
+            loadAll()
+            select(note.id)
+            isShowingNewNote = false
+            return note
+        } catch {
+            statusMessage = "新建待办失败：\(error.localizedDescription)"
             return nil
         }
     }
@@ -1123,6 +1200,7 @@ final class AppState: ObservableObject {
         do {
             let saved = try repo.setTaskStatus(id: id, status: status)
             taskRowTable = (try? repo.taskRowTable()) ?? .empty
+            refreshTaskBoard()
             refreshJournalLists()
             if current?.id == saved.id { current = saved }
         } catch {

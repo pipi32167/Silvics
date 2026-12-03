@@ -79,12 +79,14 @@ struct ModuleNavView: View {
                 sectionHeader("模块")
             }
 
-            Section {
-                ForEach(scopes, id: \.title) { row in
-                    scopeRow(row, style: style)
+            if !scopes.isEmpty {
+                Section {
+                    ForEach(scopes, id: \.title) { row in
+                        scopeRow(row, style: style)
+                    }
+                } header: {
+                    sectionHeader("范围")
                 }
-            } header: {
-                sectionHeader("范围")
             }
 
             if !tagRows.isEmpty {
@@ -200,6 +202,7 @@ struct ModuleNavView: View {
         case .notes: return "note.text"
         case .journal: return "calendar"
         case .clips: return "bookmark"
+        case .tasks: return "checklist"
         }
     }
 
@@ -239,6 +242,9 @@ struct ModuleNavView: View {
                 ScopeRow(title: "已归档", symbol: "archivebox", count: app.clipArchivedCount, scope: .clip(.archived)),
                 ScopeRow(title: "待整理", symbol: "sparkles", count: app.clipPendingCount, scope: .clip(.pending)),
             ]
+        case .tasks:
+            // 待办的范围是列表栏顶部的三个页签（计划 §10.2），这里不再重复一遍。
+            return []
         }
     }
 
@@ -246,7 +252,7 @@ struct ModuleNavView: View {
         switch app.nav.active {
         case .notes: return app.tags
         case .clips: return app.clipTags
-        case .journal: return []
+        case .journal, .tasks: return []
         }
     }
 
@@ -264,6 +270,7 @@ struct ModuleNavView: View {
         case .notes: return app.noteCount
         case .journal: return app.journalEntries.count
         case .clips: return app.clipTotalCount
+        case .tasks: return app.taskOpenCount
         }
     }
 }

@@ -2,6 +2,9 @@ import SwiftUI
 
 /// 新建笔记。这一步是产品最重要的守门：
 /// 标题必须是一句可读的断言，且不能与已有笔记重复。
+///
+/// 待办模块的 `⌘N` 复用这个面板：只换文案与落库类型（`type=task`、`task.status=todo`），
+/// 见 `docs/计划-待办任务双链.md` §10.6。
 struct NewNoteSheet: View {
     @EnvironmentObject private var app: AppState
     @Environment(\.dismiss) private var dismiss
@@ -26,15 +29,18 @@ struct NewNoteSheet: View {
 
     private var canCreate: Bool { !trimmed.isEmpty && titleProblem == nil && !duplicate }
 
+    /// 待办模块新建的是任务，不是笔记。
+    private var isTask: Bool { app.nav.active == .tasks }
+
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.lg) {
-            Text("新笔记")
+            Text(isTask ? "新待办" : "新笔记")
                 .font(FormTypography.title)
                 .accessibilityAddTraits(.isHeader)
 
             VStack(alignment: .leading, spacing: Tokens.Space.sm) {
                 Text("标题").font(FormTypography.label).accessibilityHidden(true)
-                TextField("标题", text: $title, prompt: Text("稀疏重复优于集中突击"))
+                TextField("标题", text: $title, prompt: Text(isTask ? "确认 PG 版本" : "稀疏重复优于集中突击"))
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("标题")
                     .font(FormTypography.field)
@@ -86,7 +92,7 @@ struct NewNoteSheet: View {
             SheetActions {
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
-                Button("创建笔记") { commit() }
+                Button(isTask ? "创建待办" : "创建笔记") { commit() }
                     .keyboardShortcut(.defaultAction)
                     .disabled(!canCreate)
             }
@@ -100,7 +106,7 @@ struct NewNoteSheet: View {
     @ViewBuilder
     private var messageLine: some View {
         if duplicate {
-            FormFeedback(text: "已有同名笔记。可以从下方打开它。", kind: .warning)
+            FormFeedback(text: "已有同名\(isTask ? "待办" : "笔记")。可以从下方打开它。", kind: .warning)
         } else if let problem = titleProblem ?? creationError {
             FormFeedback(text: problem, kind: .warning)
         } else if !trimmed.isEmpty {
@@ -112,7 +118,8 @@ struct NewNoteSheet: View {
 
     private func commit() {
         guard canCreate else { return }
-        if app.createNote(title: trimmed) == nil {
+        let created = isTask ? app.createTask(title: trimmed) : app.createNote(title: trimmed)
+        if created == nil {
             creationError = app.statusMessage
         } else {
             dismiss()

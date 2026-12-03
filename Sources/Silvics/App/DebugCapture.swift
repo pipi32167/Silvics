@@ -39,6 +39,7 @@ enum DebugCapture {
         "inline-images", "inline-images-note", "ai-link-demo", "indent", "indent-demo",
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
+        "tasks",
     ]
 
     // MARK: - 演示数据沙箱
@@ -263,10 +264,17 @@ enum DebugCapture {
             case "mentions", "mentions-preview":
                 app.refreshMentionGroups()
                 app.isShowingMentionsSheet = true
-            case "todos", "todo-overview": app.openTodoOverview()
+            // 待办模块（issue #70 第 5a 步）。`todos` / `todo-overview` 是旧入口名，改拍新模块。
+            case "tasks":
+                seedTaskBoardDemo(app)
+                app.openTaskBoard()
+                applyTaskCaptureFlags(app)
+            case "tasks-empty": app.openTaskBoard()
+            case "todos", "todo-overview": app.openTaskBoard()
             case "todo-jump":
-                // 取证用：打开总览并按文本跳转，走的是面板里点击的同一路径。
-                app.openTodoOverview()
+                // 取证用：打开行内待办范围并按文本跳转，走的是列表里点击的同一路径。
+                app.openTaskBoard()
+                app.applyScope(.task(.inline))
                 if let text = ProcessInfo.processInfo.environment["SILVICS_TODO_TEXT"],
                    let todo = app.todoOverview.first(where: { $0.text.contains(text) }) {
                     app.jumpToTodo(todo)
@@ -1238,6 +1246,51 @@ enum DebugCapture {
             app.applyScope(.note(.all))
             app.select(match.id)
         }
+    }
+
+    /// 仅取证：`SILVICS_TASK_SCOPE=all|open|inline` 选待办的页签（默认「未完成」），
+    /// `SILVICS_TASK_EXPAND=1` 展开默认折叠的完成与已取消两组，用来拍「完成于」列。
+    @MainActor
+    private static func applyTaskCaptureFlags(_ app: AppState) {
+        switch ProcessInfo.processInfo.environment["SILVICS_TASK_SCOPE"] {
+        case "all": app.applyScope(.task(.all))
+        case "open": app.applyScope(.task(.open))
+        case "inline": app.applyScope(.task(.inline))
+        default: break
+        }
+        if ProcessInfo.processInfo.environment["SILVICS_TASK_EXPAND"] == "1" {
+            app.toggleTaskGroup(.done)
+            app.toggleTaskGroup(.cancel)
+        }
+    }
+
+    /// 仅取证：`SILVICS_SHOW=tasks` 拍待办模块的分组列表（issue #70 §10.2、§10.3）。
+    ///
+    /// 六个状态各来一条：有到期的两条排在同组前面，完成与已取消各一条用来验「完成于」与
+    /// 默认折叠的组标题。另加一条 60 字长标题验两行截断。全部走 `repo.createTask` 真落 `tasks/`。
+    @MainActor
+    private static func seedTaskBoardDemo(_ app: AppState) {
+        let items: [(title: String, status: TaskStatus, due: String?)] = [
+            ("确认 PG 版本", .todo, "2026-12-04"),
+            ("对齐导出字段命名与 JSON 编码回退策略，并把结论写进迁移计划里的风险清单与回滚步骤", .todo, nil),
+            ("排查导出超时", .workInProgress, "2026-12-06"),
+            ("重跑回归用例", .test, nil),
+            ("补一个回滚脚本", .backlog, nil),
+            ("核对迁移后的行数与校验和", .done, nil),
+            ("旧迁移脚本归档", .cancel, nil),
+        ]
+        for item in items {
+            guard var note = try? app.repo.createTask(title: item.title, status: item.status) else { continue }
+            if let due = item.due {
+                note.mergeMetaFields([TaskFields.due: due])
+                _ = try? app.repo.save(note)
+            }
+            // `task.done` 只有状态写入链路会写：完成与已取消各走一次真实写入。
+            if item.status.isFinished {
+                _ = try? app.repo.setTaskStatus(id: note.id, status: item.status)
+            }
+        }
+        app.loadAll()
     }
 
     /// 仅取证：`SILVICS_SHOW=journal-task-row` 拍日记里的任务行与状态文字（issue #70 §6.3）。
