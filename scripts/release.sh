@@ -93,13 +93,8 @@ run_tests() {
   fi
   local log="${TMPDIR:-/tmp}/silvics-release-test.log"
   say "跑单测（Debug，跳过签名）"
-  # SYMROOT / OBJROOT 必须显式给（同下面 Release 构建那段）：本机
-  # `com.apple.dt.Xcode` 的 IDEBuildLocationStyle=Custom 会让 `-derivedDataPath` 失效，
-  # 所有工程共用同一个绝对路径的 build.db —— 别的工程正在编译时就报
-  # `database is locked Possibly there are two concurrent builds`，把发版卡在单测这一步。
   xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
     -destination 'platform=macOS' -derivedDataPath "$DERIVED" \
-    SYMROOT="$DERIVED/Build/Products" OBJROOT="$DERIVED/Build/Intermediates.noindex" \
     CODE_SIGNING_ALLOWED=NO test > "$log" 2>&1 \
     || {
       grep -E 'Test Case.*failed' "$log" | tail -20
