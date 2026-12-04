@@ -2098,6 +2098,7 @@ enum DebugCapture {
         case "nav-toggle": runNavToggleSelfTest(app)
         case "issue71-tab": runIssue71TabSelfTest(app)
         case "issue71-history": runIssue71HistorySelfTest(app)
+        case "space-delete": runSpaceDeleteSelfTest(app)
         default: return
         }
     }
@@ -2199,6 +2200,126 @@ enum DebugCapture {
                 && abs(secondSize - Theme.bodySize) < 0.01
             log("判定=\(ok ? "通过" : "不通过")")
         }
+    }
+
+    /// `SILVICS_SELFTEST=space-delete`：行尾退格一次删掉整段行尾空白（issue #80）。
+    ///
+    /// 配 `SILVICS_SHOW=space-demo` 启动：那篇正文四行，行尾分别是 1 个空格、2 个空格、
+    /// 3 个空格、1 个全角空格。两段都走真 `keyDown` 链路：
+    /// 1. 插入点放到「三个空格」那一行的行尾 → 拍一张 → 按一次 `⌫` → 等通知链跑完再拍一张。
+    /// 2. 插入点放到「两个空格」那一行的行尾，只拍一张：看是不是一个 `↵` 而不是两个圆点。
+    ///
+    /// 判据（三条同时成立才算通过）：删除前该行行尾空白长度 = 3、删除后 = 0、全文长度正好少 3。
+    @MainActor
+    private static func runSpaceDeleteSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) {
+            // 走 stdout 不走 `DebugLog`：那个文件多份临时 App 共用，日志会与别人的 run 交错。
+            print("[space-delete] \(line)")
+            fflush(stdout)
+        }
+        @MainActor func kindName(_ kind: TrailingWhitespace.Mark.Kind) -> String {
+            kind == .hardBreak ? "hardBreak" : "redundant"
+        }
+        @MainActor func caretLineRange(_ editor: EditorTextView) -> NSRange {
+            let ns = editor.string as NSString
+            guard ns.length > 0 else { return NSRange(location: 0, length: 0) }
+            let location = min(max(0, editor.selectedRange().location), ns.length)
+            return ns.paragraphRange(for: NSRange(location: location, length: 0))
+        }
+        /// 插入点那一行的行尾空白（真值取自正文，不取 UI 缓存：缓存落后时要能从日志里看出来）。
+        @MainActor func lineMarks(_ editor: EditorTextView, _ lineRange: NSRange) -> [TrailingWhitespace.Mark] {
+            TrailingWhitespace.marks(in: TrailingWhitespace.marks(in: editor.string), lineRange: lineRange)
+        }
+        @MainActor func ranges(_ marks: [TrailingWhitespace.Mark]) -> String {
+            guard !marks.isEmpty else { return "无" }
+            return marks.map { "\(NSStringFromRange($0.range))/\(kindName($0.kind))" }.joined(separator: " ")
+        }
+        @MainActor func frames(_ editor: EditorTextView) -> String {
+            let dots = editor.trailingWhitespaceDotFrames
+            guard !dots.isEmpty else { return "无" }
+            return dots.map { "\(kindName($0.kind))\($0.strong ? "(strong)" : "")" }.joined(separator: ",")
+        }
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            log("笔记=\(app.current?.title ?? "nil") 正文=\(editor.string.debugDescription)")
+
+            // 第一步：三个空格那一行的行尾，按一次退格。
+            guard let three = lineEndPosition(anchoredOn: "三个空格", in: editor.string) else {
+                log("找不到「三个空格」那一行，跳过")
+                return
+            }
+            editor.setSelectedRange(NSRange(location: three, length: 0))
+            await settleCaret(in: editor, at: three)
+            let beforeLength = (editor.string as NSString).length
+            let beforeLine = caretLineRange(editor)
+            let beforeMarks = lineMarks(editor, beforeLine)
+            let beforeRunLength = beforeMarks.reduce(0) { $0 + $1.range.length }
+            log("删除前 插入点=\(three) 行区间=\(NSStringFromRange(beforeLine))"
+                + " 圆点=\(editor.trailingWhitespaceDotFrames.count) 标记=\(frames(editor))"
+                + " 该行行尾空白=\(ranges(beforeMarks)) 长度=\(beforeRunLength)"
+                + " UI标记库=\(editor.trailingWhitespaceMarks.count)条")
+            capture("space-delete-before")
+
+            press(keyDelete, in: editor)
+            await settle(editor)
+            capture("space-delete-after")
+
+            let afterLength = (editor.string as NSString).length
+            let afterLine = caretLineRange(editor)
+            let afterMarks = lineMarks(editor, afterLine)
+            let afterRunLength = afterMarks.reduce(0) { $0 + $1.range.length }
+            let afterLineText = (editor.string as NSString).substring(with: afterLine)
+            log("删除后 该行原文=\(afterLineText.debugDescription)"
+                + " 圆点=\(editor.trailingWhitespaceDotFrames.count)"
+                + " 该行行尾空白=\(ranges(afterMarks)) 长度=\(afterRunLength)"
+                + " 全文长度 \(beforeLength)→\(afterLength) 差=\(beforeLength - afterLength)")
+            let ok = beforeRunLength == 3 && afterRunLength == 0 && beforeLength - afterLength == 3
+            log("判定=\(ok ? "通过" : "不通过")（行尾空白长度 3→0，全文正好少 3 个字符）")
+
+            // 第二步：两个空格那一行的行尾，应当是一个 `↵` 而不是两个圆点。这一张不按删除。
+            guard let two = lineEndPosition(anchoredOn: "两个空格", in: editor.string) else {
+                log("找不到「两个空格」那一行，跳过硬换行那一步")
+                app.flushPendingSave()
+                return
+            }
+            editor.setSelectedRange(NSRange(location: two, length: 0))
+            await settleCaret(in: editor, at: two)
+            let twoLine = caretLineRange(editor)
+            let twoMarks = lineMarks(editor, twoLine)
+            let dots = editor.trailingWhitespaceDotFrames
+            log("硬换行 插入点=\(two) 圆点=\(dots.count) 标记=\(frames(editor))"
+                + " 该行行尾空白=\(ranges(twoMarks)) 长度=\(twoMarks.reduce(0) { $0 + $1.range.length })")
+            let hardBreakOK = dots.count == 1 && dots.first?.kind == .hardBreak
+            log("判定=\(hardBreakOK ? "通过" : "不通过")（两个空格应画一个 ↵，不是两个圆点）")
+            capture("space-delete-hardbreak")
+
+            app.flushPendingSave()
+            log("结束 当前=\(app.current?.title ?? "nil")")
+        }
+    }
+
+    /// 锚点文字所在段落的行尾位置（不含换行符）：插入点放到这里就是「这一行的行尾」。
+    private static func lineEndPosition(anchoredOn anchor: String, in text: String) -> Int? {
+        let ns = text as NSString
+        let found = ns.range(of: anchor)
+        guard found.location != NSNotFound else { return nil }
+        let paragraph = ns.paragraphRange(for: NSRange(location: found.location, length: 0))
+        var end = paragraph.location + paragraph.length
+        while end > paragraph.location {
+            let last = ns.character(at: end - 1)
+            guard last == 0x0A || last == 0x0D else { break }
+            end -= 1
+        }
+        return end
     }
 
     /// 第 `index` 段（0 基）的整段区间（含行尾换行）。
