@@ -45,7 +45,7 @@ enum DebugCapture {
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
-        "tasks-inline", "issue71-demo", "wide-table-demo",
+        "tasks-inline", "issue71-demo", "wide-table-demo", "space-demo",
     ]
 
     // MARK: - 演示正文
@@ -387,6 +387,7 @@ enum DebugCapture {
             case "settings-clips": SettingsWindowController.show(app: app, tab: .clips)
             case "lists", "lists-demo": seedListsDemo(app)
             case "issue71-demo": seedIssue71Demo(app)
+            case "space-demo": seedSpaceDemo(app)
             case "link-demo": seedLinkDemo(app)
             case "clip-images": seedClipImageDemo(app)
             case "image-demo": seedImageNoteDemo(app)
@@ -1002,6 +1003,39 @@ enum DebugCapture {
     /// - 「空列表 Tab 演示」：末行是空列表项。按一次 Tab（issue #66 的行级缩进）之后，
     ///   末行成了二级列表项，前一行必须还是普通正文：它下面那行 `- ` 不能再被当成
     ///   Setext 下划线把这一行变成标题。配 `SILVICS_SELFTEST=issue71-tab` 用。
+    /// 「行尾空白演示」正文（issue #80）：四行，行尾分别是 1 个空格、2 个空格、3 个空格、1 个全角空格。
+    ///
+    /// 显式拼换行与空白，不写多行字面量：行尾空白在源码里肉眼看不见，
+    /// 也容易被编辑器的「去行尾空白」抹掉，抹掉之后四行就变成一模一样的普通行。
+    private static let spaceDemoBody = "一个空格 \n两个空格  \n三个空格   \n全角空格\u{3000}"
+
+    /// `SILVICS_SHOW=space-demo`：建一篇行尾空白演示笔记，配合 `SILVICS_CARET=<关键字>`
+    /// 把插入点放进其中一行，截「插入点那一行的行尾标记」。
+    @MainActor
+    private static func seedSpaceDemo(_ app: AppState) {
+        let title = "行尾空白演示"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(spaceDemoBody)
+            app.flushPendingSave()
+        } else if let note = app.createNote(title: title) {
+            app.bodyDidChange(spaceDemoBody)
+            app.flushPendingSave()
+            app.select(note.id)
+        } else {
+            print("[Silvics] issue #80 演示笔记没有建出来")
+            return
+        }
+
+        // 与 `seedIssue71Demo` 同一个原因：`SILVICS_SELECT` 跑得比建笔记早，建完再选一次。
+        if let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT"],
+           let match = app.summaries.first(where: { $0.title.contains(keyword) }) {
+            app.selectModule(.notes)
+            app.applyScope(.note(.all))
+            app.select(match.id)
+        }
+    }
+
     /// - 「分隔线演示」：渲染色 / 通栏细线 / Setext 下划线的分界，同一篇里一次看完。
     ///
     /// `SILVICS_SELECT` 在 `applyShowFlag` 里跑得比这里早（那时笔记还不存在），
