@@ -185,6 +185,33 @@ final class Issue78WideTableTests: XCTestCase {
             "撑开的 frame 必须比可见宽更宽，横滚才有东西可滚"
         )
         XCTAssertTrue(textView.sideVeilRects.isEmpty, "容器比可见宽宽时不画蒙板")
+        XCTAssertGreaterThan(textView.horizontalOverflowRect?.width ?? 0, 10,
+                             "右边还有内容时要有贴视口右缘的渐隐阴影，否则用户不知道能横滚")
+    }
+
+    /// 横滚阴影只在「右边确实还有内容」时出现：没有宽表、或已经滚到最右，都不画。
+    func testOverflowHintOnlyWhenThereIsMoreToTheRight() {
+        let text = DebugCapture.wideTableDemoBody
+        let editor = makeEditor(text, width: 947)
+        let textView = editor.textView
+        let hint = textView.horizontalOverflowRect
+        XCTAssertNotNil(hint)
+        XCTAssertEqual(hint?.maxX ?? -1, textView.visibleRect.maxX, accuracy: 1,
+                       "阴影要钉在视口右缘，不是文档右缘")
+
+        // 滚到最右边：没有更多内容了。
+        let clip = editor.scrollView.contentView
+        let maxX = max(0, textView.frame.width - clip.bounds.width)
+        clip.scroll(to: NSPoint(x: maxX, y: clip.bounds.origin.y))
+        editor.scrollView.reflectScrolledClipView(clip)
+        textView.layoutSubtreeIfNeeded()
+        XCTAssertNil(textView.horizontalOverflowRect, "滚到最右不该再提示")
+
+        // 没有表格的同一篇正文：一列铺满，不需要提示。
+        clip.scroll(to: NSPoint(x: 0, y: 0))
+        editor.scrollView.reflectScrolledClipView(clip)
+        let plain = makeEditor(withoutTables(text), width: 947)
+        XCTAssertNil(plain.textView.horizontalOverflowRect)
     }
 
     /// 同一篇正文去掉表格：列宽回到 34 em，横滚关掉，frame 回到可见宽。

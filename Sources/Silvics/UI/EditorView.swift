@@ -608,8 +608,16 @@ final class EditorTextView: NSTextView {
         containerWidth: CGFloat,
         base: CGFloat
     ) {
-        if let scroll = enclosingScrollView, scroll.hasHorizontalScroller != needsScroll {
-            scroll.hasHorizontalScroller = needsScroll
+        if let scroll = enclosingScrollView {
+            if scroll.hasHorizontalScroller != needsScroll {
+                scroll.hasHorizontalScroller = needsScroll
+            }
+            // 横滚开着时**不让滚动条自动隐藏**：自动隐藏等于「右边还有内容」没人看得见，
+            // 用户就停在半张表上（issue #78 报的就是「内容静默丢失」这件事）。
+            let autohide = !needsScroll
+            if scroll.autohidesScrollers != autohide {
+                scroll.autohidesScrollers = autohide
+            }
         }
         if isHorizontallyResizable != needsScroll {
             isHorizontallyResizable = needsScroll
@@ -1254,6 +1262,7 @@ final class EditorTextView: NSTextView {
         super.drawBackground(in: rect)
         // 先铺两侧蒙板：后面所有装饰都只落在正文列内，不会被蒙板盖住。
         drawSideVeil(in: rect)
+        drawHorizontalOverflowHint(in: rect)
         drawCodeBlockBackgrounds()
         drawThematicBreakRules()
         drawInlineCodeBackgrounds()
@@ -1275,6 +1284,29 @@ final class EditorTextView: NSTextView {
             guard !dirty.isEmpty else { continue }
             dirty.fill()
         }
+    }
+
+    /// 横向还有内容没露出来时，在**视口**右缘画的渐隐阴影（issue #78）。
+    ///
+    /// 为什么不靠系统的横向滚动条：macOS 默认「滚动时才显示滚动条」，宽表撑开正文列之后
+    /// 首屏看不出右边还有一整列——这正是 issue 报的「内容静默丢失」那种感觉。
+    /// 这里自绘一条贴视口右缘的阴影，不依赖用户的滚动条偏好，也不需要改系统滚动条样式。
+    ///
+    /// 坐标取 `visibleRect`（document view 坐标）：横向滚动时它跟着变，阴影才会钉在视口右缘，
+    /// 而不是跟着正文一起滑走。滚到最右边（没有更多内容）时不画。
+    var horizontalOverflowRect: NSRect? {
+        guard isHorizontallyResizable, bounds.width > 1 else { return nil }
+        let visible = visibleRect
+        guard visible.maxX < bounds.width - 1 else { return nil }
+        let width: CGFloat = 18
+        return NSRect(x: visible.maxX - width, y: visible.minY, width: width, height: visible.height)
+    }
+
+    private func drawHorizontalOverflowHint(in rect: NSRect) {
+        guard let hint = horizontalOverflowRect?.intersection(rect), !hint.isEmpty else { return }
+        let clear = Theme.tableBorder.withAlphaComponent(0)
+        NSGradient(starting: clear, ending: Theme.tableBorder.withAlphaComponent(0.55))?
+            .draw(in: hint, angle: 0)
     }
 
     /// 行内代码的底色。
