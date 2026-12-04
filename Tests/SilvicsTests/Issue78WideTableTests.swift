@@ -92,6 +92,10 @@ final class Issue78WideTableTests: XCTestCase {
         textView.font = Theme.bodyFont
         textView.managesColumnWidth = true
         textView.limitsLineWidth = true
+        // issue #79 P2a 起，普通 4–6 列表默认改成「折行 + 自绘」（正文回到 34 em，不再撑开）。
+        // 这个文件验的是旧路径（撑开 + 横滚），它仍在 `tableWrapEnabled = false` 时生效，
+        // 也是 `SILVICS_TABLE_WRAP=0` 时用户得到的渲染。
+        textView.tableWrapEnabled = false
 
         scrollView.documentView = textView
         window.contentView = scrollView

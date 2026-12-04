@@ -45,7 +45,7 @@ enum DebugCapture {
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
-        "tasks-inline", "issue71-demo", "wide-table-demo",
+        "tasks-inline", "issue71-demo", "wide-table-demo", "wrapped-table-demo",
     ]
 
     // MARK: - 演示正文
@@ -399,6 +399,7 @@ enum DebugCapture {
             case "indent", "indent-demo": seedIndentDemo(app)
             case "tables", "tables-demo": seedTablesDemo(app)
             case "wide-table-demo": seedWideTableDemo(app)
+            case "wrapped-table-demo": seedWrappedTableDemo(app)
             case "journal-today": app.goToToday()
             case "backdate":
                 // 取证：`SILVICS_BACKDATE=<YYYY-MM-DD>` 指定面板打开时选中的那天。
@@ -1822,6 +1823,59 @@ enum DebugCapture {
         }
     }
 
+    /// issue #79 P2a 的换行表演示正文：4 列 CJK/英文混排 + 6 列 + 超长单元格，上下各有普通正文。
+    ///
+    /// 三张表的形状各不相同，一次截全三种情形：
+    /// - 4 列表（issue #78 那张）：每格折成两三行，验列宽按自然宽分配；
+    /// - 6 列表：`6 × 最小列宽` 仍装得进 34 em，验列数不撑开正文列；
+    /// - 超长单元格：一格折成很多行，块高跟着长（旧实现会把整篇正文撑开）。
+    static let wrappedTableDemoBody = """
+    换行表格演示：表格按正文列宽折行，不再露源码。
+
+    | 任务 | 典型问题 | 最佳工具 | 原因 |
+    | --- | --- | --- | --- |
+    | 单位换算 | 物理量可换算但缩写不唯一 | pint | 物理量可换算，但单位缩写没有唯一写法，混用会算出另一种量纲，必须人工确认口径 |
+    | 日期解析 | 时区与夏令时让结果差一天 | dateutil | 无唯一标准答案，时区、夏令时与解析器默认值三处都能改结果，需要业务口径拍一个 |
+    | 金额计算 | 浮点累加在小数第三位就偏 | Decimal | 依赖业务规则，会计口径要求四舍五入到分，浮点累加在小数第三位就出现偏差 |
+    | 文本归类 | 关键词召回高但准确率低 | 嵌入向量 | 需要自然语言理解，模板与正则都拼不出来，只能靠语义近邻兜底再人工校 |
+
+    上面那张 4 列表里每一格都折成了多行，网格线跟着折行后的行高走。
+
+    | 日期 | 项目 | 状态 | 负责人 | 风险 | 备注 |
+    | --- | --- | --- | --- | --- | --- |
+    | 12-01 | 表格折行 | 进行中 | 甲 | 低 | 纯函数层已完成 |
+    | 12-02 | 自绘插入点 | 待开始 | 乙 | 中 | P2b 处理 |
+    | 12-03 | 宽表兜底 | 待开始 | 丙 | 中 | P3 重新引入 |
+
+    6 列表也一样：每列至少 6 个 ASCII 宽，整表仍装得进 34 em 的正文列。
+
+    | 场景 | 内容 |
+    | --- | --- |
+    | 超长单元格 | 这一段是同一个单元格，故意写得很长，让它在列宽里折成好几行：换行表必须按可用宽度重排，而不是像旧实现那样把整篇正文撑开；撑开之后正文行会变得很长，读者得横向滚动才能读完一句话，这在长文档里非常难受。 |
+    | 短 | 一行 |
+
+    最后一段普通正文，用来对照表格与正文之间的间距。
+    """
+
+    /// 仅取证：`SILVICS_SHOW=wrapped-table-demo` 建一篇「换行表格演示」（issue #79 P2a）。
+    ///
+    /// 配 `SILVICS_SELFTEST=wrapped-table` 用：打印每张表的列数 / 源段落数 / 块高 / 自绘表高 /
+    /// 正文列宽 / 横滚，并拍一张图。窗口尺寸走 `SILVICS_WINDOW_SIZE=947x760|1440x760`。
+    @MainActor
+    private static func seedWrappedTableDemo(_ app: AppState) {
+        let title = "换行表格演示"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(wrappedTableDemoBody)
+            app.flushPendingSave()
+            return
+        }
+        guard let note = app.createNote(title: title) else { return }
+        app.bodyDidChange(wrappedTableDemoBody)
+        app.flushPendingSave()
+        app.select(note.id)
+    }
+
     /// 仅取证：`SILVICS_SHOW=wide-table-demo` 建一篇「宽表格演示」（issue #78）。
     ///
     /// 正文就是 `wideTableDemoBody`（与 `Issue78WideTableTests` 共用同一份）：
@@ -2039,6 +2093,7 @@ enum DebugCapture {
         case "convert": runConvertSelfTest(app)
         case "tables": runTableSelfTest()
         case "wide-table": runWideTableSelfTest()
+        case "wrapped-table": runWrappedTableSelfTest()
         case "link-jump": runLinkJumpSelfTest(app)
         case "cursor-unfocused": runUnfocusedCursorSelfTest(app)
         case "ime": runIMESelfTest(app)
@@ -2697,6 +2752,72 @@ enum DebugCapture {
                 print(String(format: "[tables]   最大列偏差 %.2f pt", worst))
             }
         }
+    }
+
+    /// `SILVICS_SELFTEST=wrapped-table`：量换行表的块高与自绘几何（issue #79 P2a）。
+    ///
+    /// 配 `SILVICS_SHOW=wrapped-table-demo` 启动。每张表打印：列数 / 源段落数 / 块高 /
+    /// 自绘表高 / 两者之差；另打印一次正文列宽、横滚、窗口尺寸。最后 `capture("wrapped-table")`。
+    ///
+    /// 判据：块高 = 自绘表高（±2 pt）、列宽 = 561（34 em）、`hasHorizontalScroller = false`。
+    @MainActor
+    private static func runWrappedTableSelfTest(after delay: TimeInterval = 2.8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let textView = findEditorTextView(in: window.contentView!),
+                  let storage = textView.textStorage else {
+                print("[wrapped-table] 找不到编辑区")
+                fflush(stdout)
+                return
+            }
+            window.layoutIfNeeded()
+            textView.layoutSubtreeIfNeeded()
+            guard let manager = textView.textLayoutManager else { return }
+            manager.ensureLayout(for: manager.documentRange)
+
+            let text = storage.string
+            let blocks = TableLayout.blocks(in: text)
+            let scroll = textView.enclosingScrollView
+            // 走 stdout 不走 `DebugLog`：那个文件多份临时 App 共用，日志会与别人的 run 交错。
+            print("[wrapped-table] 表格块=\(blocks.count) 自绘=\(textView.wrappedTables.count)"
+                + " 正文列宽=\(Int(textView.columnTextWidth))"
+                + " hasHorizontalScroller=\(scroll?.hasHorizontalScroller ?? false)"
+                + " 窗口=\(Int(window.frame.width))x\(Int(window.frame.height))"
+                + " 换行开关=\(textView.tableWrapEnabled)")
+            fflush(stdout)
+
+            for (index, entry) in textView.wrappedTables.enumerated() {
+                let sourceParagraphs = blocks.first { $0.range == entry.range }?.rows.count ?? 0
+                let blockHeight = blockExtent(entry.range, manager: manager) ?? 0
+                let tableHeight = entry.table.size.height
+                print(String(
+                    format: "[wrapped-table] 表 %d：列数=%d 源段落数=%d 块高=%.1f 自绘表高=%.1f 差=%.1f 宽=%.1f",
+                    index + 1, entry.table.columns.count, sourceParagraphs,
+                    blockHeight, tableHeight, blockHeight - tableHeight, entry.table.size.width
+                ))
+                fflush(stdout)
+            }
+            capture("wrapped-table")
+        }
+    }
+
+    /// 一段区间在容器坐标里的纵向高度（自检打印块高用）。
+    @MainActor
+    private static func blockExtent(_ range: NSRange, manager: NSTextLayoutManager) -> CGFloat? {
+        let document = manager.documentRange
+        guard let start = manager.location(document.location, offsetBy: range.location),
+              let end = manager.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end) else { return nil }
+        manager.ensureLayout(for: textRange)
+        var top = CGFloat.greatestFiniteMagnitude
+        var bottom = -CGFloat.greatestFiniteMagnitude
+        manager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+            top = min(top, frame.minY)
+            bottom = max(bottom, frame.maxY)
+            return true
+        }
+        guard bottom > top else { return nil }
+        return bottom - top
     }
 
     /// `SILVICS_SELFTEST=wide-table`：量宽表格撑开的列宽与横向滚动（issue #78）。

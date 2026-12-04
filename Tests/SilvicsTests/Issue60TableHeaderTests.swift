@@ -41,6 +41,9 @@ final class Issue60TableHeaderTests: XCTestCase {
         textView.frame = NSRect(x: 0, y: 0, width: width, height: 400)
         textView.textContainer?.widthTracksTextView = true
         textView.textContainerInset = NSSize(width: 28, height: 24)
+        // 这组用例验的是旧渲染（kern 对齐 + 折殁分隔行）的表头空隙与网格线。
+        // issue #79 P2a 起默认改成「折行 + 自绘」，旧路径仍在 `tableWrapEnabled = false` 时生效。
+        textView.tableWrapEnabled = false
         scrollView.documentView = textView
         window.contentView = scrollView
         textView.string = text
