@@ -508,6 +508,11 @@ final class EditorTextView: NSTextView {
     /// 看起来像滚动条槽或描边，反而更乱。所以量「基础留白之外多出来的宽度」，不够就不画。
     /// 量的时候按容器边缘算（跳过 padding）：padding 那 5 pt 本来就在列的里侧、不该算成留白。
     private func sideVeilRectList() -> [NSRect] {
+        #if DEBUG
+        // 取证开关：同一份二进制拍「有蒙板 / 无蒙板」两张对照图（issue #71）。
+        // 只影响绘制，不改列宽、不改正文、不影响正常启动。
+        if ProcessInfo.processInfo.environment["SILVICS_NO_SIDE_VEIL"] == "1" { return [] }
+        #endif
         guard managesColumnWidth, limitsLineWidth, bounds.width > 1,
               let container = textContainer, columnTextWidth > 1 else { return [] }
         let padding = container.lineFragmentPadding

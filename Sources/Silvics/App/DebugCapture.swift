@@ -45,7 +45,7 @@ enum DebugCapture {
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
-        "tasks-inline",
+        "tasks-inline", "issue71-demo",
     ]
 
     // MARK: - 演示数据沙箱
@@ -354,6 +354,7 @@ enum DebugCapture {
             case "new-clip": app.selectModule(.clips); app.applyScope(.clip(.unread)); app.isShowingNewClip = true
             case "settings-clips": SettingsWindowController.show(app: app, tab: .clips)
             case "lists", "lists-demo": seedListsDemo(app)
+            case "issue71-demo": seedIssue71Demo(app)
             case "link-demo": seedLinkDemo(app)
             case "clip-images": seedClipImageDemo(app)
             case "image-demo": seedImageNoteDemo(app)
@@ -915,6 +916,83 @@ enum DebugCapture {
 
         // `SILVICS_SELECT` 在 `applyShowFlag` 里跑得比这里早（那时笔记还不存在），
         // 所以这里再按同一个关键字选一次，截图才能指定截哪篇。
+        if let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT"],
+           let match = app.summaries.first(where: { $0.title.contains(keyword) }) {
+            app.selectModule(.notes)
+            app.applyScope(.note(.all))
+            app.select(match.id)
+        }
+    }
+
+    /// 「空列表 Tab 演示」正文：三行，末行是空列表项（`- ` 后面带一个空格）。
+    ///
+    /// 显式拼换行，不写多行字面量：末行结尾那个空格写进 `"""` 里肉眼看不见，
+    /// 而且容易被编辑器的「去行尾空白」抹掉，走到这里就变成 `-` 与 `- ` 两种完全不同的用例。
+    private static let issue71EmptyListItemBody = "- 早上 6 点叫九九起床补英语作业。\n- 晚上回家\n- \n"
+
+    /// 「分隔线演示」正文：六种分隔符写法（`---` / `* * *` / `___` / `- - -`），
+    /// 加两段负例 —— 紧跟文字的三个短划线是 Setext 下划线（二级标题），围栏里的短划线不是分隔线。
+    private static let issue71ThematicBreakBody = #"""
+    上面是一段普通正文。
+
+    ---
+
+    第二种写法：
+
+    * * *
+
+    第三种：
+
+    ___
+
+    带空格的短划：
+
+    - - -
+
+    这一段后面跟三个短划线，是二级标题（Setext），不画分隔线：
+
+    甲标题
+    ---
+
+    围栏里的短划线不是分隔线：
+
+    ```
+    ---
+    ```
+    """#
+
+    /// 仅取证：`SILVICS_SHOW=issue71-demo` 建两篇 issue #71 的演示笔记。
+    ///
+    /// - 「空列表 Tab 演示」：末行是空列表项。按一次 Tab（issue #66 的行级缩进）之后，
+    ///   末行成了二级列表项，前一行必须还是普通正文：它下面那行 `- ` 不能再被当成
+    ///   Setext 下划线把这一行变成标题。配 `SILVICS_SELFTEST=issue71-tab` 用。
+    /// - 「分隔线演示」：渲染色 / 通栏细线 / Setext 下划线的分界，同一篇里一次看完。
+    ///
+    /// `SILVICS_SELECT` 在 `applyShowFlag` 里跑得比这里早（那时笔记还不存在），
+    /// 所以建完照 `seedListsDemo` 的做法再按同一个关键字选一次，截图才能指定截哪篇。
+    @MainActor
+    private static func seedIssue71Demo(_ app: AppState) {
+        let demos: [(title: String, body: String)] = [
+            ("空列表 Tab 演示", issue71EmptyListItemBody),
+            ("分隔线演示", issue71ThematicBreakBody),
+        ]
+        var createdCount = 0
+        for demo in demos {
+            if let existing = app.summaries.first(where: { $0.title == demo.title }) {
+                app.select(existing.id)
+                app.bodyDidChange(demo.body)
+                app.flushPendingSave()
+                createdCount += 1
+                continue
+            }
+            guard let note = app.createNote(title: demo.title) else { continue }
+            app.bodyDidChange(demo.body)
+            app.flushPendingSave()
+            app.select(note.id)
+            createdCount += 1
+        }
+        if createdCount == 0 { print("[Silvics] issue #71 演示笔记没有建出来") }
+
         if let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT"],
            let match = app.summaries.first(where: { $0.title.contains(keyword) }) {
             app.selectModule(.notes)
@@ -1927,6 +2005,8 @@ enum DebugCapture {
         case "lv5": runLevelFiveTabSelfTest(app)
         case "fence-caret": runFenceCaretSelfTest(app)
         case "nav-toggle": runNavToggleSelfTest(app)
+        case "issue71-tab": runIssue71TabSelfTest(app)
+        case "issue71-history": runIssue71HistorySelfTest(app)
         default: return
         }
     }
@@ -1961,6 +2041,187 @@ enum DebugCapture {
                 log("点击后-2s")
                 capture("nav-toggle-settled")
             }
+        }
+    }
+
+    /// `SILVICS_SELFTEST=issue71-tab`：复现 issue #71 第 1 条「空列表项被当成 Setext 下划线」。
+    ///
+    /// 配 `SILVICS_SHOW=issue71-demo` + `SILVICS_SELECT=空列表` 启动。三步：
+    /// 插入点放正文末尾拍一张 → 走真 `keyDown` 按一次 Tab → 等通知链跑完再拍一张。
+    /// 然后打印五样真值：标题区间 / 大纲 / 列表层级 / 第二行字号 / 第三行前缀。
+    ///
+    /// 判据（三条同时成立才算通过）：标题区间为空、列表层级 = `[1, 1, 2]`、第二行字号等于正文字号。
+    @MainActor
+    private static func runIssue71TabSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) {
+            // 走 stdout 不走 `DebugLog`：那个文件多份临时 App 共用，日志会与别人的 run 交错。
+            print("[issue71-tab] \(line)")
+            fflush(stdout)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            log("笔记=\(app.current?.title ?? "nil")")
+
+            let end = (editor.string as NSString).length
+            editor.setSelectedRange(NSRange(location: end, length: 0))
+            await settleCaret(in: editor, at: end)
+            capture("before")
+
+            press(keyTab, in: editor)
+            await settle(editor)
+            capture("after")
+
+            let text = editor.string
+            let ns = text as NSString
+            let spans = MarkdownStyler.analyze(text)
+            let levels = MarkdownStyler.listMarkers(in: text).map(\.level)
+            log("正文=\(text.debugDescription)")
+            log("标题区间=\(spans.headings.map { "(\($0.level), \(NSStringFromRange($0.range)))" })")
+            log("大纲=\(spans.outline.map { "(\($0.level), \($0.title))" })")
+            log("列表层级=\(levels)")
+
+            // 第二行取最后一个可见字符：那一定是正文，不会是压宽到 0.1 pt 的行首标记。
+            let secondLine = paragraph(1, in: ns)
+            let secondIndex = lastVisibleIndex(of: secondLine, in: ns)
+            let secondSize = secondIndex.flatMap {
+                editor.textStorage?.attribute(.font, at: $0, effectiveRange: nil) as? NSFont
+            }?.pointSize ?? -1
+            log("第二行字号=\(String(format: "%.2f", secondSize)) 正文字号=\(String(format: "%.2f", Theme.bodySize))")
+
+            let thirdLine = paragraph(2, in: ns)
+            let thirdPrefix = ns.substring(with: NSRange(
+                location: thirdLine.location,
+                length: min(6, thirdLine.length)
+            ))
+            log("第三行前缀=\(thirdPrefix.debugDescription)")
+
+            let ok = spans.headings.isEmpty
+                && levels == [1, 1, 2]
+                && abs(secondSize - Theme.bodySize) < 0.01
+            log("判定=\(ok ? "通过" : "不通过")")
+        }
+    }
+
+    /// 第 `index` 段（0 基）的整段区间（含行尾换行）。
+    private static func paragraph(_ index: Int, in ns: NSString) -> NSRange {
+        guard ns.length > 0 else { return NSRange(location: 0, length: 0) }
+        let start = min(lineStart(ns, index), ns.length - 1)
+        return ns.paragraphRange(for: NSRange(location: start, length: 0))
+    }
+
+    /// 一段里最后一个可见字符的位置（跳行尾换行）。空段返回 nil。
+    private static func lastVisibleIndex(of paragraph: NSRange, in ns: NSString) -> Int? {
+        var end = paragraph.location + paragraph.length
+        while end > paragraph.location {
+            let last = ns.character(at: end - 1)
+            guard last == 0x0A || last == 0x0D else { break }
+            end -= 1
+        }
+        return end > paragraph.location ? end - 1 : nil
+    }
+
+    /// `SILVICS_SELFTEST=issue71-history`：返回 / 前进与滚动位置恢复的取证（issue #71 第 4 条）。
+    ///
+    /// 造四篇：`A`（正文带 `[[B]]`）、`B`（带 `[[C]]`）、`C`，以及 120 段的长笔记 `D`（用来量滚动位置）。
+    /// 演示笔记直接用 `repo` 写入、不走 `app.createNote`：那个入口每次都会 `select`，
+    /// 而每次 `select` 都会往访问历史里记一条 —— 建完四篇历史里已经四条，第 2 步就不可能是「不能后退」。
+    ///
+    /// 步骤：`select(A)` 打印两个开关 → 连开 B、C → 后退两次、前进一次 →
+    /// `select(D)` 滚到 y=1200 → 开 A 再后退，看回到 D 时是不是那个位置。
+    @MainActor
+    private static func runIssue71HistorySelfTest(_ app: AppState, after delay: TimeInterval = 3.0) {
+        @MainActor func log(_ line: String) {
+            print("[issue71-history] \(line)")
+            fflush(stdout)
+        }
+        @MainActor func flags() -> String {
+            "canGoBack=\(app.canGoBack) canGoForward=\(app.canGoForward)"
+        }
+        @MainActor func seed(_ title: String, body: String) -> String? {
+            if let existing = app.summaries.first(where: { $0.title == title }) { return existing.id }
+            guard var note = try? app.repo.create(title: title) else { return nil }
+            note.body = body
+            return (try? app.repo.save(note))?.id ?? note.id
+        }
+        let longBody = (1...120)
+            .map { "第 \($0) 段：这一段用来量滚动位置，每段文字长度相近，上下滚动时好对比。" }
+            .joined(separator: "\n\n")
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            _ = seed("C", body: "C 的正文，这一篇没有出链。")
+            guard let a = seed("A", body: "A 的正文，末尾指向 [[B]]。"),
+                  let b = seed("B", body: "B 的正文，末尾指向 [[C]]。"),
+                  let d = seed("D", body: longBody) else {
+                log("演示笔记没建出来，跳过")
+                return
+            }
+            app.loadAll()
+            try? await Task.sleep(nanoseconds: 300_000_000)
+
+            app.select(a)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            log("步骤2 select(A) 当前=\(app.current?.title ?? "nil") \(flags())")
+            capture("0")
+
+            app.openTitle("B")
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            log("步骤3 openTitle(B) 当前=\(app.current?.title ?? "nil") \(flags())")
+            app.openTitle("C")
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            log("步骤3 openTitle(C) 当前=\(app.current?.title ?? "nil") \(flags())")
+            capture("c")
+
+            app.goBack()
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            log("步骤4 goBack 当前=\(app.current?.title ?? "nil")（期望 B）\(flags())")
+            capture("back")
+
+            app.goBack()
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            log("步骤5 goBack 当前=\(app.current?.title ?? "nil")（期望 A）\(flags())")
+            app.goForward()
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            log("步骤5 goForward 当前=\(app.current?.title ?? "nil")（期望 B）\(flags())")
+
+            app.select(d)
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let scrollView = findEditorTextView(in: window.contentView!)?.enclosingScrollView else {
+                log("步骤6 找不到编辑区或滚动视图，跳过")
+                app.flushPendingSave()
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            let clip = scrollView.contentView
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: 1200))
+            scrollView.reflectScrolledClipView(clip)
+            log("步骤6 当前=\(app.current?.title ?? "nil") 滚到 y=\(String(format: "%.1f", clip.bounds.origin.y))")
+            // 回报是节流的（0.25 s）：等它把这次位置写进历史条目再走。
+            try? await Task.sleep(nanoseconds: 400_000_000)
+
+            app.openTitle("A")
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            app.goBack()
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            let restored = findEditorTextView(in: window.contentView!)
+                .flatMap { $0.enclosingScrollView }?.contentView.bounds.origin.y ?? -1
+            let restoredOK = abs(restored - 1200) <= 80
+            log("步骤6 回到=\(app.current?.title ?? "nil")（期望 D）scrollY=\(String(format: "%.1f", restored))"
+                + " 期望≈1200（±80）判定=\(restoredOK ? "通过" : "不通过")")
+            capture("scroll")
+
+            app.flushPendingSave()
+            log("结束 当前=\(app.current?.title ?? "nil") \(flags())")
         }
     }
 
