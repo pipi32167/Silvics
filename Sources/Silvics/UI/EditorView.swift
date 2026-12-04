@@ -2193,7 +2193,9 @@ final class EditorTextView: NSTextView {
         for block in tableBlocks {
             // 自绘换行表由 `drawWrappedTables()` 负责：它的源码行已被压成 1 pt，
             // 再按 pipe 位置画旧网格线毫无意义（issue #79 P2a）。
-            guard rendersWrappedTable(
+            // 反过来，换成旧渲染（`tableWrapEnabled = false` / `SILVICS_TABLE_WRAP=0`）时
+            // 这里必须照旧画网格线，否则回退路径上整张表没有框线。
+            guard !rendersWrappedTable(
                 block.range, expanded: showsSource, selection: selectedRange(), markedText: hasMarkedText()
             ) else { continue }
             guard block.rows.count >= 2 else { continue }
