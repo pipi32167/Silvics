@@ -170,16 +170,6 @@ enum Theme {
             : NSColor(white: 0, alpha: 0.66)
     }
 
-    /// 非输入区的压暗蒙版：正文列两侧的留白盖一层半透明灰，让正文列读起来像「一张纸」（issue #71）。
-    ///
-    /// 它不是底色，也不该当底色用：视图底色是 `Tokens.paper`，蒙板只盖在「不是输入区」的那两块上，
-    /// 所以用半透明叠色 —— 跟着任意主题色走，浅色用黑压、深色用白提，不会出现与主题脱节的灰块。
-    static let sideVeil = NSColor(name: "sideVeil") { appearance in
-        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(white: 1, alpha: 0.07)
-            : NSColor(white: 0, alpha: 0.06)
-    }
-
     static let quoteBar = NSColor(name: "quoteBar") { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(white: 1, alpha: 0.18)
