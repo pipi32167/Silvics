@@ -149,6 +149,33 @@ enum Theme {
     /// 底色自绘：软换行处两个矩形靠上下各 2 pt 接成一条，左右也不再紧贴字形（issue #60 D18）。
     static let inlineCodePadding: CGFloat = 2
 
+    /// 行尾空白标记（issue #80）：行尾 1 个空格、≥3 个空格这类「看不见的脏数据」。
+    ///
+    /// 半透明叠色，跟着任意主题色走：浅色用黑压、深色用白提。比正文淡得多，
+    /// 只在插入点那一行出现，不抢正文的注意力。
+    static let trailingSpaceMark = NSColor(name: "trailingSpaceMark") { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.36)
+            : NSColor(white: 0, alpha: 0.32)
+    }
+
+    /// 行尾空白里的「宽字符」：制表符与全角空格。形状相同，颜色深一档，提示它不是普通空格。
+    static let trailingSpaceMarkStrong = NSColor(name: "trailingSpaceMarkStrong") { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.60)
+            : NSColor(white: 0, alpha: 0.55)
+    }
+
+    /// 非输入区的压暗蒙版：正文列两侧的留白盖一层半透明灰，让正文列读起来像「一张纸」（issue #71）。
+    ///
+    /// 它不是底色，也不该当底色用：视图底色是 `Tokens.paper`，蒙板只盖在「不是输入区」的那两块上，
+    /// 所以用半透明叠色 —— 跟着任意主题色走，浅色用黑压、深色用白提，不会出现与主题脱节的灰块。
+    static let sideVeil = NSColor(name: "sideVeil") { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.07)
+            : NSColor(white: 0, alpha: 0.06)
+    }
+
     static let quoteBar = NSColor(name: "quoteBar") { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
             ? NSColor(white: 1, alpha: 0.18)

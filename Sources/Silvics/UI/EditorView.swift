@@ -286,6 +286,112 @@ final class EditorTextView: NSTextView {
         }
     }
 
+    /// 全文的行尾空白标记（issue #80）。由 `Coordinator.restyle` 按正文算好写进来。
+    ///
+    /// 只画插入点所在那一行：全文都画会让整篇看起来在闪雪花，而用户只关心光标附近。
+    var trailingWhitespaceMarks: [TrailingWhitespace.Mark] = [] {
+        didSet { needsDisplay = true }
+    }
+
+    /// 当前要画的标记（只在插入点那一行）。绘制与测试读同一份，测试不用去截图像素。
+    ///
+    /// - `rect`：视图坐标。圆点是字符位置 + 半个字宽、视觉行中线为中心的正方形；
+    ///   硬换行是整个运行的中点处的 `↵` 方框。
+    /// - `strong`：制表符 / 全角空格用深一档的颜色。
+    var trailingWhitespaceDotFrames: [(rect: NSRect, kind: TrailingWhitespace.Mark.Kind, strong: Bool)] {
+        trailingWhitespaceDots()
+    }
+
+    /// 算插入点那一行的标记几何。
+    ///
+    /// 纵向取视觉行片段的中线，不自己猜行高：字号、行距、软换行都会改它，
+    /// 按段落顶 + 行高算会在软换行与压扁的围栏行上画偏。
+    private func trailingWhitespaceDots() -> [(rect: NSRect, kind: TrailingWhitespace.Mark.Kind, strong: Bool)] {
+        guard !trailingWhitespaceMarks.isEmpty, let storage = textStorage, storage.length > 0 else { return [] }
+        let ns = string as NSString
+        let caret = selectedRange()
+        let location = min(max(0, caret.location), ns.length)
+        let lineRange = ns.paragraphRange(for: NSRange(location: location, length: 0))
+        let onLine = TrailingWhitespace.marks(in: trailingWhitespaceMarks, lineRange: lineRange)
+        guard !onLine.isEmpty else { return [] }
+
+        let origin = textContainerOrigin
+        let radius: CGFloat = 2
+        var out: [(rect: NSRect, kind: TrailingWhitespace.Mark.Kind, strong: Bool)] = []
+        for mark in onLine {
+            guard let line = visualLineFrame(containingCharacter: mark.range.location) else { continue }
+            let midY = origin.y + line.midY
+            switch mark.kind {
+            case .hardBreak:
+                // 两个空格画一个 ↵，不画两个圆点：它表示「这里换行了」，不是「这里有脏数据」。
+                guard let firstX = xPosition(ofCharacterAt: mark.range.location) else { continue }
+                let lastIndex = mark.range.location + mark.range.length - 1
+                let lastX = xPosition(ofCharacterAt: lastIndex) ?? firstX
+                let centerX = (firstX + lastX + characterAdvance(at: lastIndex)) / 2
+                let side: CGFloat = 10
+                out.append((
+                    NSRect(x: centerX - side / 2, y: midY - side / 2, width: side, height: side),
+                    .hardBreak, false
+                ))
+            case .redundant:
+                for offset in 0..<mark.range.length {
+                    let index = mark.range.location + offset
+                    guard let x = xPosition(ofCharacterAt: index) else { continue }
+                    let unit = ns.character(at: index)
+                    let strong = unit == 0x09 || unit == 0x3000
+                    let centerX = x + characterAdvance(at: index) / 2
+                    out.append((
+                        NSRect(x: centerX - radius, y: midY - radius, width: radius * 2, height: radius * 2),
+                        .redundant, strong
+                    ))
+                }
+            }
+        }
+        return out
+    }
+
+    /// 某个字符在容器坐标里的视觉行 frame（软换行也分开算）。
+    private func visualLineFrame(containingCharacter index: Int) -> NSRect? {
+        guard let manager = textLayoutManager, let storage = textStorage,
+              storage.length > 0, index >= 0, index < storage.length else { return nil }
+        let ns = string as NSString
+        let paragraph = ns.paragraphRange(for: NSRange(location: index, length: 0))
+        let document = manager.documentRange
+        guard let start = manager.location(document.location, offsetBy: paragraph.location),
+              let end = manager.location(start, offsetBy: paragraph.length),
+              let range = NSTextRange(location: start, end: end) else { return nil }
+        manager.ensureLayout(for: range)
+        var found: NSRect?
+        manager.enumerateTextSegments(in: range, type: .standard, options: []) { segmentRange, frame, _, _ in
+            guard let segmentRange else { return true }
+            let segmentStart = manager.offset(from: document.location, to: segmentRange.location)
+            let segmentLength = manager.offset(from: segmentRange.location, to: segmentRange.endLocation)
+            if index >= segmentStart, index < segmentStart + segmentLength {
+                found = frame
+                return false
+            }
+            return true
+        }
+        return found
+    }
+
+    /// 一个字符占的宽度：优先用相邻两字符的 x 差（制表符、全角空格都准），量不到就用空格宽。
+    private func characterAdvance(at index: Int) -> CGFloat {
+        if let x = xPosition(ofCharacterAt: index),
+           let next = xPosition(ofCharacterAt: index + 1), next > x + 0.01 {
+            return next - x
+        }
+        return spaceAdvance(at: index)
+    }
+
+    /// 空格宽：按该位置字符自己的字体量（正文、行内代码、表格字号都不同）。
+    private func spaceAdvance(at index: Int) -> CGFloat {
+        guard let storage = textStorage, storage.length > 0 else { return Theme.bodySize * 0.25 }
+        let clamped = min(max(0, index), storage.length - 1)
+        let font = storage.attributes(at: clamped, effectiveRange: nil)[.font] as? NSFont ?? Theme.bodyFont
+        return (" " as NSString).size(withAttributes: [.font: font]).width
+    }
+
     /// 当前正文的列表行。项目符号 / 序号 / 待办复选框都按它画。
     ///
     /// 与 `listMarkersLength` 一起构成不变量：这份标记必须是从当前正文解析出来的。
@@ -679,7 +785,7 @@ final class EditorTextView: NSTextView {
         if let manager = textLayoutManager {
             manager.invalidateLayout(for: manager.documentRange)
         }
-        // 自绘装饰（列表符号、代码块底色、表格网格）都读 `textContainerOrigin` /
+        // 自绘装饰（列表符号、代码块底色、行尾空白标记）都读 `textContainerOrigin` /
         // `columnTextWidth` / `bounds`，三者变了必然落在这里的 `widthChanged || insetChanged` 上，
         // 所以这一个失效点就够。
         needsDisplay = true
@@ -1233,6 +1339,36 @@ final class EditorTextView: NSTextView {
         drawTableGrid()
         drawInlineImages()
         drawListDecorations()
+        drawTrailingWhitespace(in: rect)
+    }
+
+    /// 行尾空白标记（issue #80）：插入点那一行的行尾空格 / 制表符 / 全角空格。
+    ///
+    /// 几何全在 `trailingWhitespaceDotFrames` 里算，这里只负责上色与画形状：
+    /// 普通空白画半径 2 pt 的实心圆，制表符与全角空格同形状但用深一档的颜色，
+    /// 硬换行（行尾正好 2 个空格）画一个 `↵`。
+    private func drawTrailingWhitespace(in rect: NSRect) {
+        let dots = trailingWhitespaceDotFrames
+        guard !dots.isEmpty else { return }
+        for dot in dots {
+            guard dot.rect.intersects(rect) else { continue }
+            let color = dot.strong ? Theme.trailingSpaceMarkStrong : Theme.trailingSpaceMark
+            switch dot.kind {
+            case .hardBreak:
+                let symbol = NSAttributedString(string: "\u{21B5}", attributes: [
+                    .font: NSFont.systemFont(ofSize: 10),
+                    .foregroundColor: color,
+                ])
+                let size = symbol.size()
+                symbol.draw(at: NSPoint(
+                    x: dot.rect.midX - size.width / 2,
+                    y: dot.rect.midY - size.height / 2
+                ))
+            case .redundant:
+                color.setFill()
+                NSBezierPath(ovalIn: dot.rect).fill()
+            }
+        }
     }
 
     /// 横向还有内容没露出来时，在**视口**右缘画的渐隐阴影（issue #78）。
@@ -1776,9 +1912,44 @@ final class EditorTextView: NSTextView {
         return true
     }
 
+    /// 插入点所在段落的区间。行尾空白标记只画这一段（issue #80）。
+    private var caretLineRange: NSRange {
+        let ns = string as NSString
+        let caret = selectedRange()
+        let location = min(max(0, caret.location), ns.length)
+        return ns.paragraphRange(for: NSRange(location: location, length: 0))
+    }
+
+    /// 插入点换行时重画行尾空白标记（issue #80）。
+    ///
+    /// 现在换行内移动插入点不会让 `drawBackground` 重跑：标记会停在上一行。
+    /// 这里只比较「新旧插入点行」，同一行内移动不触发重画（打字时靠 `trailingWhitespaceMarks`
+    /// 的 `didSet` 已经会重画）。组字期间同样生效 —— 插入法提交前后插入点会跳，不重画就错一行。
+    override func setSelectedRanges(
+        _ ranges: [NSValue],
+        affinity: NSSelectionAffinity,
+        stillSelecting stillSelectingFlag: Bool
+    ) {
+        let before = caretLineRange
+        super.setSelectedRanges(ranges, affinity: affinity, stillSelecting: stillSelectingFlag)
+        if caretLineRange != before { needsDisplay = true }
+    }
+
     /// 光标停在自动补出的空 `[]` 中间时退格，两个一起删。
     override func deleteBackward(_ sender: Any?) {
         let selection = selectedRange()
+        // 行尾退格：把这一行行尾那一整段空白一次删掉（issue #80）。
+        //
+        // 行尾空白在屏幕上不可见，逐字符删等于让用户盲删：删几次才看到文字动。
+        // 放在折叠前缀之前判，但要**让开**前缀删除：空列表项 `- [ ] ` 的插入点正好停在
+        // 前缀末尾，那一格既算「行尾空白之前」也算「前缀之后」—— 由前缀那条整段删掉整行，
+        // 否则先删掉末尾一个空格，前缀就再也匹配不上，留下一行 `- [ ]`。
+        if isEditable, selection.length == 0,
+           CollapsedPrefix.backwardDeletion(at: selection.location, in: insertionPrefixes) == nil,
+           let run = trailingWhitespaceRun(before: selection.location) {
+            deleteCollapsedPrefix(run)
+            return
+        }
         // 正文起点退格：整段折叠前缀（含缩进）一起删（issue #61）。
         // 逐字符删只会剩下 `[ ]甲` 这种半截标记，那一行的复选框、项目符号随即消失。
         if selection.length == 0,
@@ -1821,6 +1992,35 @@ final class EditorTextView: NSTextView {
         setSelectedRange(NSRange(location: prefix.location, length: 0))
     }
 
+    /// 插入点正好在行尾时，它前面那一整段行尾空白（issue #80）。
+    ///
+    /// 条件逐条：
+    /// - 插入点 `>= 1`，且前面的字符是空白（空格 / 制表符 / 全角空格）。
+    /// - 插入点处在**行尾**：文末，或者它所在位置的字符是 `\n` / `\r`。
+    /// - 这一行行首之前还有非空白字符：**整行都是空白时不接管**，留给原有逻辑
+    ///   （纯空白行退格走 AppKit，不然会和折叠前缀删除、与「按一次退格缩进一级」打架）。
+    ///
+    /// 行中退格（插入点后面还有字符）一律返回 `nil`，只删一个字符。
+    private func trailingWhitespaceRun(before index: Int) -> NSRange? {
+        guard index >= 1 else { return nil }
+        let ns = string as NSString
+        guard index <= ns.length else { return nil }
+        if index < ns.length {
+            let unit = ns.character(at: index)
+            guard unit == 0x0A || unit == 0x0D else { return nil }
+        }
+        var start = index
+        while start > 0 {
+            let unit = ns.character(at: start - 1)
+            guard unit == 0x20 || unit == 0x09 || unit == 0x3000 else { break }
+            start -= 1
+        }
+        guard start < index, start > 0 else { return nil }
+        let before = ns.character(at: start - 1)
+        guard before != 0x0A, before != 0x0D else { return nil }
+        return NSRange(location: start, length: index - start)
+    }
+
     // MARK: 括号配对（issue #8）
 
     /// 输入法正在组字。
@@ -1855,6 +2055,8 @@ final class EditorTextView: NSTextView {
         setCollapsedPrefixes(CollapsedPrefix.ranges(in: plan.scan), parsedFrom: text)
         codeBlockRanges = plan.spans.codeBlocks
         quoteMarks = plan.scan.quotes
+        // 行尾空白标记同样按字符偏移画：组字期间不重算，圆点会停在组字前的位置（issue #80）。
+        trailingWhitespaceMarks = TrailingWhitespace.marks(in: text, skipping: plan.spans.codeBlocks)
     }
 
     /// 组合结束的兜底出口。`unmarkText` 与 `insertText` 都会走到，
@@ -3205,6 +3407,9 @@ struct NoteEditorView: NSViewRepresentable {
             // 分隔符行只在「真折殁」时交给视图画线：光标行与源码模式不画。
             textView.thematicBreakRanges = collapsedThematicBreaks
             textView.inlineCodeRanges = spans.inlineCodes
+            // 行尾空白标记：整篇一次算完，画的时候只取插入点那一行（issue #80）。
+            // 围栏代码块里的空白是对齐用的内容，不算脏数据。
+            textView.trailingWhitespaceMarks = TrailingWhitespace.marks(in: text, skipping: spans.codeBlocks)
             textView.setListMarkers(listMarkers, parsedFrom: text)
             // 任务行：勾选态取任务状态，点击只发状态命令（§6.3 / §6.4）。
             // 判定表由外部一次读好传进来，这里不查库；同一份判定也供命令链路用。
