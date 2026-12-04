@@ -2,7 +2,6 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var app: AppState
-    @State private var columnVisibility: NavigationSplitViewVisibility = .all
 
     var body: some View {
         GeometryReader { geo in
@@ -58,7 +57,7 @@ struct RootView: View {
     ///
     /// 系统分栏承载模块导航，内容侧包含笔记列表及原生可拖动的编辑区和右栏。
     private var split: some View {
-        NavigationSplitView(columnVisibility: $columnVisibility) {
+        NavigationSplitView(columnVisibility: $app.navColumnVisibility) {
             ModuleNavView()
                 .navigationSplitViewColumnWidth(
                     min: navColumnWidth.min,
@@ -91,6 +90,9 @@ struct RootView: View {
                 .help(app.isListPaneVisible ? "隐藏列表栏 ⌘⌥L" : "显示列表栏 ⌘⌥L")
             }
         }
+        // 系统自带的侧栏按钮只管分栏可见性，应用的按钮只管图标态，两个并存在一起就是
+        // 「点了没反应」的来源（issue #71）。只留应用自己那个语义更清楚的按钮。
+        .toolbar(removing: .sidebarToggle)
     }
 
     private func detailPanes(availableWidth: CGFloat) -> some View {

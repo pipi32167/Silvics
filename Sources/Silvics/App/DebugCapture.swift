@@ -236,9 +236,15 @@ enum DebugCapture {
             applyPanelFlag(app, panel: showPanel)
         }
 
-        // `SILVICS_NAV_COLLAPSED=1`：取证时把模块栏收成一列图标。
+        // `SILVICS_NAV_COLLAPSED=1`：取证时把模块栏收成一列图标（应用自己那套开关）。
         if ProcessInfo.processInfo.environment["SILVICS_NAV_COLLAPSED"] == "1", !app.isNavCollapsed {
             app.toggleNavPane()
+        }
+
+        // `SILVICS_NAV_HIDDEN=1`：取证时把整栏藏掉，复现「窄窗自动收起 / 用户按了系统侧栏按钮」
+        // 之后的初始状态（系统分栏可见性那一套开关）。放在 `NAV_COLLAPSED` 之后，藏起来的态优先级更高。
+        if ProcessInfo.processInfo.environment["SILVICS_NAV_HIDDEN"] == "1" {
+            app.navColumnVisibility = .detailOnly
         }
 
         // `SILVICS_LIST_WIDTH=300`：取证时把列表栏拉到指定宽度。
@@ -1920,7 +1926,41 @@ enum DebugCapture {
         case "keys", "indent": runKeySelfTest(app)
         case "lv5": runLevelFiveTabSelfTest(app)
         case "fence-caret": runFenceCaretSelfTest(app)
+        case "nav-toggle": runNavToggleSelfTest(app)
         default: return
+        }
+    }
+
+    /// `SILVICS_SELFTEST=nav-toggle`：查「侧边栏被系统藏起来之后，点应用按钮还能不能叫回来」（issue #71）。
+    ///
+    /// 配 `SILVICS_NAV_HIDDEN=1` 启动，初始态就是整栏不可见。打印一次两套开关的值，
+    /// 点一次应用按钮，等 0.5 s 再打印一次，并存一张图。
+    /// 判据：`column` 从 false 变 true，`collapsed` 在宽窗里保持原值、窄窗里变 true。
+    @MainActor
+    private static func runNavToggleSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ label: String) {
+            // 走 stdout 不走 `DebugLog`：那个文件多份临时 App 共用，日志会与别人的 run 交错。
+            print("[nav-toggle] \(label) column=\(app.isNavColumnVisible) collapsed=\(app.isNavCollapsed) narrow=\(app.isNarrowWindow)")
+            fflush(stdout)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            DispatchQueue.main.async {
+                log("点击前")
+                app.toggleNavPane()
+                log("点击后-立即")
+            }
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            DispatchQueue.main.async {
+                log("点击后-0.5s")
+                capture("nav-toggle")
+            }
+            // 再等一拍：分栏出现有动画，0.5 s 那张可能还在过渡，补一张落定后的对照图。
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            DispatchQueue.main.async {
+                log("点击后-2s")
+                capture("nav-toggle-settled")
+            }
         }
     }
 

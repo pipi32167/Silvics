@@ -372,9 +372,32 @@ final class AppState: ObservableObject {
     @Published private(set) var listPaneWidth = ListPaneSettings.width
     /// 模块导航是否收成一列图标。
     @Published private(set) var isNavCollapsed = ListPaneSettings.navCollapsed
+    /// 系统分栏（模块导航那一栏）的可见性。窄窗时 macOS 会自动把它折成 `.detailOnly`。
+    @Published var navColumnVisibility: NavigationSplitViewVisibility = .all
+
+    /// 模块导航那一栏现在是否真的在屏幕上。
+    var isNavColumnVisible: Bool {
+        navColumnVisibility == .all || navColumnVisibility == .doubleColumn
+    }
 
     /// 收起或展开模块导航。收起后只留一列图标，范围与标签藏起来。
+    ///
+    /// 这一栏受两套互不相干的开关控制：系统分栏的可见性（`navColumnVisibility`，窄窗时
+    /// macOS 会自动折成 `.detailOnly`，系统侧栏按钮与快捷键也能改）与应用自己的「收成一列图标」
+    /// （`isNavCollapsed`）。两套开关必须由这一个动作接管，否则会出现「在一个看不见的栏里切图标态」：
+    /// 整栏被系统藏了以后，按钮怎么点都只改图标态，屏幕上一动不动（issue #71）。
+    ///
+    /// 所以栏不可见时，第一次点击只负责把它叫回来，不动用户原来的图标态；窄窗里同时收成
+    /// 46 pt 图标栏 —— 直接展开 140 pt 会被系统再折一次，又回到「点了没反应」。
     func toggleNavPane() {
+        guard isNavColumnVisible else {
+            navColumnVisibility = .all
+            if isNarrowWindow {
+                isNavCollapsed = true
+                ListPaneSettings.navCollapsed = isNavCollapsed
+            }
+            return
+        }
         isNavCollapsed.toggle()
         ListPaneSettings.navCollapsed = isNavCollapsed
     }
