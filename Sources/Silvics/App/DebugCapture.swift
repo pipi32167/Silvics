@@ -2750,6 +2750,16 @@ enum DebugCapture {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                 report("横滚200pt")
                 capture("wide-table-scrolled")
+                // `SILVICS_SCROLL_TO_END=1`：再滚到最右拍一张。
+                // 极端单元格取证用：列宽被硬上限夹住时，滚到头也还有内容看不全。
+                guard ProcessInfo.processInfo.environment["SILVICS_SCROLL_TO_END"] == "1" else { return }
+                let maxX = max(0, textView.frame.width - clip.bounds.width)
+                clip.scroll(to: NSPoint(x: maxX, y: clip.bounds.origin.y))
+                scrollView.reflectScrolledClipView(clip)
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    report("滚到最右")
+                    capture("wide-table-end")
+                }
             }
         }
     }
