@@ -495,41 +495,6 @@ final class EditorTextView: NSTextView {
     /// 拿容器宽去比会多算两侧各 5 pt。关掉上限时等于可用宽 = 视图宽 − 两侧基础留白 − 两侧 padding。
     private(set) var columnTextWidth: CGFloat = 0
 
-    /// 正文列两侧非输入区的蒙板矩形（视图坐标，左上原点即可，高度铺满）。
-    ///
-    /// 暴露只读属性是为了让测试能直接断言「什么时候画 / 什么时候不画」，不用去截图像素。
-    var sideVeilRects: [NSRect] { sideVeilRectList() }
-
-    /// 算两块蒙板：列左缘以内、列右缘以外。
-    ///
-    /// 只在列宽上限真生效（`managesColumnWidth && limitsLineWidth`）时才画：AI 气泡与自动高度
-    /// 由外部给定宽度，没有「居中的纸面」这回事。
-    ///
-    /// 还要再要求**留白明显宽于基础留白**：窄窗时 34 em 装不下，列宽退化成可用宽，
-    /// 两侧只剩基础的 28 pt（加上容器 padding 5 pt）—— 这时再画就是两条贴边的窄灰边，
-    /// 看起来像滚动条槽或描边，反而更乱。所以量「基础留白之外多出来的宽度」，不够就不画。
-    /// 量的时候按容器边缘算（跳过 padding）：padding 那 5 pt 本来就在列的里侧、不该算成留白。
-    private func sideVeilRectList() -> [NSRect] {
-        #if DEBUG
-        // 取证开关：同一份二进制拍「有蒙板 / 无蒙板」两张对照图（issue #71）。
-        // 只影响绘制，不改列宽、不改正文、不影响正常启动。
-        if ProcessInfo.processInfo.environment["SILVICS_NO_SIDE_VEIL"] == "1" { return [] }
-        #endif
-        guard managesColumnWidth, limitsLineWidth, bounds.width > 1,
-              let container = textContainer, columnTextWidth > 1 else { return [] }
-        let padding = container.lineFragmentPadding
-        let origin = textContainerOrigin
-        // 列的左右缘按「文字真正排字的边界」取：两块蒙板正好接到列上，连 padding 一起包进纸面。
-        let left = origin.x + padding
-        let right = left + columnTextWidth
-        guard origin.x > baseTextInset.width + 1,
-              bounds.width - right - padding > baseTextInset.width + 1 else { return [] }
-        return [
-            NSRect(x: 0, y: 0, width: left, height: bounds.height),
-            NSRect(x: right, y: 0, width: bounds.width - right, height: bounds.height)
-        ]
-    }
-
     /// 正在改容器尺寸：改尺寸会回调 `layout()`，挡住重入。
     private var isUpdatingColumn = false
 
@@ -714,8 +679,9 @@ final class EditorTextView: NSTextView {
         if let manager = textLayoutManager {
             manager.invalidateLayout(for: manager.documentRange)
         }
-        // 蒙板（`sideVeilRectList`）只读 `textContainerOrigin` / `columnTextWidth` / `bounds`，
-        // 三者变了必然落在这里的 `widthChanged || insetChanged` 上，所以这一个失效点就够。
+        // 自绘装饰（列表符号、代码块底色、表格网格）都读 `textContainerOrigin` /
+        // `columnTextWidth` / `bounds`，三者变了必然落在这里的 `widthChanged || insetChanged` 上，
+        // 所以这一个失效点就够。
         needsDisplay = true
         relayoutTodoCheckboxes()
         notifyImageWidthIfNeeded()
@@ -1260,8 +1226,6 @@ final class EditorTextView: NSTextView {
     /// 这里按块自绘：横向铺满整个文本列，纵向从首行顶到最后一行底，中间不留缝。
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
-        // 先铺两侧蒙板：后面所有装饰都只落在正文列内，不会被蒙板盖住。
-        drawSideVeil(in: rect)
         drawHorizontalOverflowHint(in: rect)
         drawCodeBlockBackgrounds()
         drawThematicBreakRules()
@@ -1269,21 +1233,6 @@ final class EditorTextView: NSTextView {
         drawTableGrid()
         drawInlineImages()
         drawListDecorations()
-    }
-
-    /// 正文列两侧的蒙板（issue #71）。
-    ///
-    /// 只填与 `dirtyRect` 相交的那一块：滚动时 `drawBackground(in:)` 会被叫得很频，
-    /// 蒙板本身是整列高，不裁就每帧填两块全高的矩形。
-    private func drawSideVeil(in rect: NSRect) {
-        let veils = sideVeilRectList()
-        guard !veils.isEmpty else { return }
-        Theme.sideVeil.setFill()
-        for veil in veils {
-            let dirty = veil.intersection(rect)
-            guard !dirty.isEmpty else { continue }
-            dirty.fill()
-        }
     }
 
     /// 横向还有内容没露出来时，在**视口**右缘画的渐隐阴影（issue #78）。

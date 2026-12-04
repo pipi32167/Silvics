@@ -184,7 +184,6 @@ final class Issue78WideTableTests: XCTestCase {
             textView.frame.width, editor.scrollView.contentView.bounds.width - 1,
             "撑开的 frame 必须比可见宽更宽，横滚才有东西可滚"
         )
-        XCTAssertTrue(textView.sideVeilRects.isEmpty, "容器比可见宽宽时不画蒙板")
         XCTAssertGreaterThan(textView.horizontalOverflowRect?.width ?? 0, 10,
                              "右边还有内容时要有贴视口右缘的渐隐阴影，否则用户不知道能横滚")
     }
