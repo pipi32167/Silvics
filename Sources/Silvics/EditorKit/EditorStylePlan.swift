@@ -50,7 +50,9 @@ enum EditorStylePlan {
 
     private static func build(_ text: String) -> Plan {
         let scan = MarkdownStyler.scan(text)
-        let spans = MarkdownStyler.analyze(text)
+        // 逐行扫描结果一起传进去：`analyze` 判「列表行下面的短划线是空列表项」（issue #71）
+        // 要用同一份列表行，不重扫。
+        let spans = MarkdownStyler.analyze(text, lineScan: scan)
         return Plan(
             spans: spans,
             scan: scan,

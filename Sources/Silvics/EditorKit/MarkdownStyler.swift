@@ -131,8 +131,11 @@ struct CodeFenceLine: Equatable {
 /// 不是字符，也不是 UTF-16。按字符映射会让整篇中文笔记的样式全部错位。
 enum MarkdownStyler {
 
-    static func analyze(_ text: String) -> EditorSpans {
+    /// - Parameter lineScan: 已经算好的逐行扫描结果。传了就复用，不传就自己扫。
+    ///   `EditorStylePlan` 已经扫过一遍，传进来可以省掉一次全篇逐行匹配。
+    static func analyze(_ text: String, lineScan: LineScan? = nil) -> EditorSpans {
         guard !text.isEmpty else { return EditorSpans() }
+        let ns = text as NSString
 
         let byteToUTF16 = buildByteToUTF16Map(text)
         let lineStarts = buildUTF8LineStarts(text)
@@ -172,6 +175,16 @@ enum MarkdownStyler {
         var collector = Collector()
         collector.visit(document)
 
+        // 列表行只在出现 Setext 下划线时才用得上：真需要时才算，不让每次重排都多扫一遍。
+        var lazyListLineStarts: Set<Int>?
+        func listLineStarts() -> Set<Int> {
+            if let cached = lazyListLineStarts { return cached }
+            let resolved = lineScan ?? scan(text)
+            let starts = Set(resolved.listMarkers.map(\.markerRange.location))
+            lazyListLineStarts = starts
+            return starts
+        }
+
         var spans = EditorSpans()
         for heading in collector.headings {
             // S03：四个及以上 `#` 当段落。`swift-markdown` 会报 4–6 级，与逐行扫描的
@@ -179,8 +192,16 @@ enum MarkdownStyler {
             guard heading.level <= maxHeadingLevel else { continue }
             guard let range = nsRange(heading.range) else { continue }
             let content = headingContentRange(heading, inlineRange: inlineRange) ?? range
+            let underline = setextUnderlineRange(heading: range, content: content, in: ns)
+            // issue #71：列表行 + 纯短划线的下划线不是标题。整条丢掉 —— 标题、下划线、
+            // 大纲三样一起，否则上一行照旧按 H2 排字、下划线行照旧折殱并露成可见色。
+            if let underline, isIndentedEmptyListItem(
+                content: content, underline: underline, in: ns, listLineStarts: listLineStarts()
+            ) {
+                continue
+            }
             spans.headings.append((heading.level, content))
-            if let underline = setextUnderlineRange(heading: range, content: content, in: text as NSString) {
+            if let underline {
                 spans.setextUnderlines.append(underline)
             }
             let title = heading.plainText.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -279,6 +300,32 @@ enum MarkdownStyler {
             return nil
         }
         return NSRange(location: runStart, length: runEnd - runStart)
+    }
+
+    /// 列表行的下一行只有 1–3 个短划线时，那是一个缩进后的空列表项，不是 Setext 下划线（issue #71）。
+    ///
+    /// 场景：正文是 `- 甲\n- 乙\n` 时在空条目末尾按 Tab，`IndentCommand` 正确产出 `- 甲\n- 乙\n  - `。
+    /// 缩进没问题，但 `swift-markdown` 按 CommonMark 判：`-` 后跟 1–3 个空格缩进的一行短划线，
+    /// 就是上面那段的 Setext 二级标题下划线。于是两套判断打架 —— 上一行的 `乙` 按 H2 排字
+    /// （16.5 → 23.1 pt），下划线行被折殱、光标进去又露成可见色（看起来多了一个 `-`），
+    /// 大纲里还凭空多一个二级标题。逐行扫描说第 3 行是第 2 级列表项，那就它说了算：
+    /// **列表行下面的短划线优先读成空列表项**。
+    ///
+    /// 挖得很窄，只挖「正文行是列表行」+「下划线只有 1-3 个 `-`」这一种：
+    /// `甲\n---`、`甲\n===`、`- 甲\n  ===` 这些真 Setext 不受影响。
+    private static func isIndentedEmptyListItem(
+        content: NSRange,
+        underline: NSRange,
+        in ns: NSString,
+        listLineStarts: Set<Int>
+    ) -> Bool {
+        guard content.length > 0, content.location < ns.length else { return false }
+        guard underline.length >= 1, underline.length <= 3,
+              NSMaxRange(underline) <= ns.length else { return false }
+        let dashes = ns.substring(with: underline)
+        guard dashes.allSatisfy({ $0 == "-" }) else { return false }
+        let lineStart = ns.lineRange(for: NSRange(location: content.location, length: 0)).location
+        return listLineStarts.contains(lineStart)
     }
 
     /// 只认 1–3 级标题（S03）：两条路径（`swift-markdown` 解析与逐行扫描）共用这一个上限。
