@@ -152,7 +152,7 @@ scripts/release.sh --check-upload    # 验证上传通道
 - 剪藏标题不走 `validateTitle`，走 `ClipTitle`：去 Markdown 标记、换掉 `[ ] ( )`、日期式标题追加来源、重名追加来源或序号。日记标题是日期，撞上会建不出当天日记。
 - `note.tags` 只给 `tagsInBody=false` 的类型用；其他类型文件里的 `tags:` 原样留在未知层，不能丢。
 - 标签列表与计数必须带类型范围：概念侧栏不显示剪藏标签，剪藏范围不显示概念标签。
-- manifest 哈希是整篇（frontmatter + 正文），`VaultFormat.manifestSchema = 2`。改哈希算法要同时改 `verify()` 与导入判定。
+- manifest 哈希是整篇（frontmatter + 正文），`VaultFormat.manifestSchema = 4`（3 起带 AI 会话，4 起带日记模板）。改哈希算法要同时改 `verify()` 与导入判定。
 - 「同步剪藏」开关只在 `VaultSync.shouldSync(type:)` 判断；不要在导出、导入各写一份。
 - 索引重算只能走 `reindexAll(note:in:)`，顺序：引用 → 引用解析 → FTS → 提及 → 标签。
 - L3（概念抽取）与 L4（语义近邻）的建议永不改写用户正文。
@@ -167,6 +167,9 @@ scripts/release.sh --check-upload    # 验证上传通道
 - **vault 导出只写不删。** 库空了不能连带清空 vault（备份会一起没）。删除笔记走 `VaultSync.removeFromVault(id:)`。
 - **绝不让 git 做合并。** `git merge` 会把冲突标记写进正文。合并走 `LineMerge`，git 只收已解决干净的提交。
 - **判断 git 成败只看退出码。** `git remote get-url` 失败时也会往 stdout 写 `error: ...`，拿输出判空会误判。
+- **读 git 里的文件内容不 trim。** `GitClient.fileContent` 走 `runChecked(trimOutput: false)`：末尾换行被裁掉就会和磁盘、`.base/` 字节对不上，三方合并把「没改」判成「两边都改了」。
+- **路径 diff 用 `-z`，模板额外加 `--no-renames`。** 非 ASCII 文件名默认会被转义成八进制并加引号（「工作.md」→ `"templates/\345..."`）；模板改名要拆成「删旧 + 建新」两条，笔记不能关改名检测（改类型会换目录，拆开会把同一篇删掉）。
+- **日记模板与笔记同规则同步，但不进库。** 真相是 `templates/<名字>.md`；base 在 `.base/templates/`；合并走 `VaultSync.resolveTemplates`（`LineMerge`，合不干净留档报冲突）。新增类型目录或改路径口径时一起看 `VaultFormat.isTemplatePath`。
 - **AI 会话落 `ai/<note-id>.jsonl`，一条消息一行。** 清空写 `role=clear` 标记，不删文件；删文件会被另一台的追加复活。
 - **会话合并只能走 `AIConversation.merge`。** 按 `id` 去重、按 `at` 排序、用最新清空标记截断。别在别处另写一套。
 - **远端 `ai/*.jsonl` 必须先三方合并再交给 git。** `VaultSync.resolveRemote` 调 `mergeRemoteConversations`，因为 `beginMergeKeepingOurs` 会让 git 整篇保留我方版本。
@@ -245,7 +248,16 @@ open .build/Build/Products/Debug/Silvics.app \
 2. 只设 `SILVICS_VAULT` 等于没隔离。索引照样写真实库，真实库里就会出现演示笔记。
 3. 后台同步开关存在 UserDefaults（`silvics.sync.settings`），沙箱库隔离不了它。启动必须带 `SILVICS_NO_SYNC=1`。
 4. 播放演示数据（`SILVICS_SEED`、`SILVICS_SHOW=<场景>`）时，库与 vault 必须都在沙箱内。`DebugCapture` 自己再挡一层，不满足就拒绝播种并打印原因。
-5. 取证的标准启动：
+5. **`SILVICS_VAULT` / `SILVICS_REMOTE` 会写真实 UserDefaults。** `applySyncFlags` 会把它们存进 `silvics.sync.settings`（沙箱库隔离不了），所以取证后必须把 `vaultPath` 改回 `~/Documents/Silvics Vault`：
+
+```bash
+cp ~/Library/Preferences/com.silvics.app.plist /tmp/prefs-backup.plist   # 先备份
+defaults read com.silvics.app silvics.sync.settings                      # 记住 remoteURL
+# 取证结束后用 python 改回 vaultPath，再 defaults write ... -data <hex>
+```
+
+取证前要备份这份 plist，事后核对 `vaultPath` 已改回真实目录。
+6. 取证的标准启动：
 
 ```bash
 SANDBOX=/tmp/silvics-sandbox
@@ -257,7 +269,7 @@ open .build/Build/Products/Debug/Silvics.app \
   --env SILVICS_SHOW=<场景>
 ```
 
-6. 收尾要检查真实数据没被动过：`ls -la "$HOME/Library/Application Support/Silvics/"` 的修改时间、`git -C "$HOME/Documents/Silvics Vault" status --short` 为空、`git -C "$HOME/Documents/Silvics Vault" log --oneline -1` 没有新提交。
+7. 收尾要检查真实数据没被动过：`ls -la "$HOME/Library/Application Support/Silvics/"` 的修改时间、`defaults read com.silvics.app silvics.sync.settings` 里的 `vaultPath`、`git -C "$HOME/Documents/Silvics Vault" status --short` 为空、`git -C "$HOME/Documents/Silvics Vault" log --oneline -1` 没有新提交。
 
 事故事实（issue #70）：取证时只隔离了 vault，库与后台同步留在真实环境。同步把演示任务与演示日记推到真实 vault 远端，覆盖了当天日记，删除了 5 个模板。恢复提交在 vault 仓库 `772c6f3`。
 

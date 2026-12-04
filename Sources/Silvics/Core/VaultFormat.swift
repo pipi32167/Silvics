@@ -19,7 +19,8 @@ enum VaultFormat {
     static let schema = 1
     /// manifest 的版本。2 起哈希覆盖整篇（frontmatter + 正文），不只是正文。
     /// 3 起带 `conversations`：AI 会话文件也进 manifest，能查漂移。
-    static let manifestSchema = 3
+    /// 4 起带 `templates`：日记模板也进 manifest，缺失、多出、哈希不一致都能查出来。
+    static let manifestSchema = 4
     static let notesDir = "notes"
     static let templatesDir = "templates"
     /// AI 会话目录。一条笔记一个 `<note-id>.jsonl`。
@@ -168,6 +169,16 @@ enum VaultFormat {
         let parts = path.split(separator: "/")
         guard parts.count == 2 else { return false }
         return noteDirs.contains(String(parts[0]))
+    }
+
+    /// 这个相对路径是不是一份日记模板：`templates/<名字>.md`，且只有一层。
+    ///
+    /// 模板不是笔记：它没有 id，不进库，也不进「全部」。同步只搬文件、按行合并。
+    static func isTemplatePath(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        return parts.count == 2
+            && parts[0] == Substring(templatesDir)
+            && parts[1].hasSuffix(".md")
     }
 
     // MARK: - 去重
@@ -570,6 +581,8 @@ enum VaultFormat {
         var notes: [Entry]
         /// AI 会话文件。旧 manifest 没有这个字段，缺省空数组。
         var conversations: [ConversationEntry] = []
+        /// 日记模板（`templates/<名字>.md`）。旧 manifest 缺省空数组。
+        var templates: [TemplateEntry] = []
 
         struct Entry: Codable, Equatable {
             var id: String
@@ -588,14 +601,24 @@ enum VaultFormat {
             var hash: String
             var updated: Int64
         }
+
+        /// 一份模板的指纹。`name` 是文件名（含 `.md`），模板没有 id。
+        struct TemplateEntry: Codable, Equatable {
+            var name: String
+            var hash: String
+        }
     }
 
     /// 会话文件的整篇哈希。用来查「文件改过但没重写 manifest」。
     static func conversationHash(_ text: String) -> String { hash(text) }
 
+    /// 模板文件的整篇哈希。与笔记一样按字节算，改一个字就能查出来。
+    static func templateHash(_ text: String) -> String { hash(text) }
+
     static func makeManifest(
         _ notes: [Note],
-        conversations: [(id: String, text: String, updated: Int64)] = []
+        conversations: [(id: String, text: String, updated: Int64)] = [],
+        templates: [(name: String, text: String)] = []
     ) -> Manifest {
         Manifest(
             schema: manifestSchema,
@@ -620,7 +643,10 @@ enum VaultFormat {
                         updated: $0.updated
                     )
                 }
-                .sorted { $0.id < $1.id }
+                .sorted { $0.id < $1.id },
+            templates: templates
+                .map { Manifest.TemplateEntry(name: $0.name, hash: templateHash($0.text)) }
+                .sorted { $0.name < $1.name }
         )
     }
 

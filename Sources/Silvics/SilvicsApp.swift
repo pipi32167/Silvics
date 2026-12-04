@@ -13,6 +13,8 @@ struct SilvicsApp: App {
         VaultSwitchDrill.runIfRequested()
         // 仅 DEBUG：`SILVICS_JOURNAL_DRILL=<dir>` 跑「模板 + 待办融合 + journal/ 落盘」的命令行演练。
         JournalDrill.runIfRequested()
+        // 仅 DEBUG：`SILVICS_TEMPLATE_SYNC_DRILL=<dir>` 跑「两台设备同步日记模板」的命令行演练。
+        TemplateSyncDrill.runIfRequested()
         // 离屏截图：`@NSApplicationDelegateAdaptor` 的 `applicationDidFinishLaunching`
         // 在「一个可见窗口都没有」的会话里实测不触发，所以入口放在 init，投一次主队列。
         if OffscreenCapture.isRequested {

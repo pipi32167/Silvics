@@ -55,6 +55,13 @@ struct JournalTemplateView: View {
             applyDebugPrefill()
             #endif
         }
+        // 同步可能从别的设备拉回模板。面板开着时跟着重读磁盘；正在编辑表单就不动，不冲掉手上的输入。
+        .onChange(of: app.syncSettings.lastSyncedAt) { _, _ in
+            guard draft == nil else { return }
+            reloadChoices()
+            selected = Set(app.journalTemplateNames())
+            errorText = nil
+        }
         .alert("删除模板「\(pendingDelete?.name ?? "")」？", isPresented: deleteAlertBinding) {
             Button("删除", role: .destructive) { confirmDelete() }
             Button("取消", role: .cancel) { pendingDelete = nil }

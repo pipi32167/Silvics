@@ -29,7 +29,10 @@ struct GitClient {
 
     /// 执行并返回退出码与输出。判断成败只能看退出码：
     /// `allowFailure` 模式下 git 会把 `fatal: ...` 写进输出，拿输出内容当结果会误判。
-    func runChecked(_ args: [String]) -> (status: Int32, output: String) {
+    ///
+    /// `trimOutput` 默认开，适合给人看的命令输出；读文件内容时必须关掉，
+    /// 否则末尾换行被裁掉，字节与磁盘、base 副本对不上。
+    func runChecked(_ args: [String], trimOutput: Bool = true) -> (status: Int32, output: String) {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/git")
         process.arguments = args
@@ -59,8 +62,8 @@ struct GitClient {
         }
         let data = pipe.fileHandleForReading.readDataToEndOfFile()
         process.waitUntilExit()
-        let output = (String(data: data, encoding: .utf8) ?? "")
-            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = String(data: data, encoding: .utf8) ?? ""
+        let output = trimOutput ? raw.trimmingCharacters(in: .whitespacesAndNewlines) : raw
         return (process.terminationStatus, output)
     }
 
@@ -181,9 +184,20 @@ struct GitClient {
         return value.isEmpty ? nil : value
     }
 
-    func changedPaths(from: String, to: String) -> [String] {
-        let out = succeed(["diff", "--name-only", from, to]) ?? ""
-        return out.split(separator: "\n").map(String.init).filter { !$0.isEmpty }
+    /// 某个版本相对另一个版本改过的路径。
+    ///
+    /// 用 `-z`：非 ASCII 文件名（模板叫「工作」）默认会被 git 加引号并转成八进制转义，
+    /// 解析出来的路径既判不出目录也找不到文件。NUL 分隔拿到的是原始字节。
+    ///
+    /// `noRenames` 只给模板用。开着改名检测时，模板改名只报新增路径，「旧名字被删」
+    /// 那一半丢了，另一台机器上就会旧名、新名各留一份；关掉后就是「删旧 + 建新」两条。
+    /// 笔记不能关：改类型会让文件换目录，拆成删旧 + 建新会把同一篇当成「远端删了」删掉。
+    func changedPaths(from: String, to: String, noRenames: Bool = false) -> [String] {
+        var args = ["diff", "--name-only", "-z"]
+        if noRenames { args.append("--no-renames") }
+        args.append(contentsOf: [from, to])
+        let out = succeed(args) ?? ""
+        return out.split(separator: "\0", omittingEmptySubsequences: true).map(String.init)
     }
 
     func pathExists(_ path: String, ref: String) -> Bool {
@@ -191,9 +205,13 @@ struct GitClient {
     }
 
     /// 读某个版本里的文件内容。文件在该版本里不存在时返回 nil（表示「远端删了」）。
+    ///
+    /// 按原字节返回，不裁空白：模板的三方合并直接拿它和磁盘、`.base/` 比，
+    /// 末尾换行被裁掉就会把「没改」判成「两边都改了」。
     func fileContent(path: String, ref: String) -> String? {
         guard pathExists(path, ref: ref) else { return nil }
-        return succeed(["show", "\(ref):\(path)"])
+        let result = runChecked(["show", "\(ref):\(path)"], trimOutput: false)
+        return result.status == 0 ? result.output : nil
     }
 
     /// 以我方为准生成合并提交，冲突留给我们自己算，绝不让 git 往正文里写 `<<<<<<<`。

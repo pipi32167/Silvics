@@ -23,6 +23,8 @@ final class VaultSync {
     var baseURL: URL { vaultURL.appendingPathComponent(VaultFormat.baseDir, isDirectory: true) }
     var conflictsURL: URL { vaultURL.appendingPathComponent(VaultFormat.conflictsDir, isDirectory: true) }
     var trashURL: URL { vaultURL.appendingPathComponent(VaultFormat.trashDir, isDirectory: true) }
+    /// 日记模板目录。模板没有 id、不进库，真相就是这个目录里的文件。
+    var templatesURL: URL { vaultURL.appendingPathComponent(VaultFormat.templatesDir, isDirectory: true) }
 
     /// 某个类型目录的完整 URL。
     func noteDirURL(_ dir: String) -> URL {
@@ -43,7 +45,7 @@ final class VaultSync {
 
     func prepareDirectories() throws {
         let fm = FileManager.default
-        for dir in [vaultURL, baseURL, conflictsURL, trashURL] + noteDirURLs {
+        for dir in [vaultURL, baseURL, conflictsURL, trashURL, templatesURL] + noteDirURLs {
             try fm.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         // AI 会话目录。它在 vault 根下，和 notes/ 平级，跟着 git 同步。
@@ -94,7 +96,11 @@ final class VaultSync {
         _ = live
         let conversations = exportConversations()
         written += conversations.written
-        let manifest = VaultFormat.makeManifest(snapshot, conversations: conversations.entries)
+        let manifest = VaultFormat.makeManifest(
+            snapshot,
+            conversations: conversations.entries,
+            templates: readTemplateFiles()
+        )
         if try VaultFormat.writeAtomic(
             VaultFormat.encodeManifest(manifest),
             to: vaultURL.appendingPathComponent(VaultFormat.manifestName)
@@ -102,6 +108,20 @@ final class VaultSync {
             written += 1
         }
         return written
+    }
+
+    /// 读 `templates/*.md`。读不出来的（目录不在、编码不对）跳过，不抛错。
+    ///
+    /// 模板只存磁盘：`exportAll` 不写它们，manifest 与校验都从这里取。
+    private func readTemplateFiles() -> [(name: String, text: String)] {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: templatesURL.path)) ?? []
+        var out: [(name: String, text: String)] = []
+        for name in names.sorted() where name.hasSuffix(".md") {
+            guard let text = try? String(contentsOf: templatesURL.appendingPathComponent(name), encoding: .utf8)
+            else { continue }
+            out.append((name, text))
+        }
+        return out
     }
 
     /// 把 `ai/*.jsonl` 写进 vault。只写不删，和笔记一致。
@@ -268,6 +288,32 @@ final class VaultSync {
             problems.append("\(conversationMismatch) 个会话文件哈希与 manifest 不一致")
         }
 
+        // 模板校验。旧 manifest 没这个字段，按空数组对待；缺失、多出、被改过都报出来。
+        var diskTemplateHashes: [String: String] = [:]
+        for entry in readTemplateFiles() {
+            diskTemplateHashes[entry.name] = VaultFormat.templateHash(entry.text)
+        }
+        let manifestTemplateHashes = Dictionary(
+            manifest.templates.map { ($0.name, $0.hash) },
+            uniquingKeysWith: { first, _ in first }
+        )
+        let missingTemplates = Set(manifestTemplateHashes.keys).subtracting(diskTemplateHashes.keys)
+        let extraTemplates = Set(diskTemplateHashes.keys).subtracting(manifestTemplateHashes.keys)
+        if !missingTemplates.isEmpty {
+            problems.append("manifest 里有 \(missingTemplates.count) 份模板文件不存在")
+        }
+        if !extraTemplates.isEmpty {
+            problems.append("有 \(extraTemplates.count) 份模板不在 manifest 里，下次同步会补上")
+        }
+        var templateMismatch = 0
+        for (name, hash) in diskTemplateHashes {
+            guard let expected = manifestTemplateHashes[name] else { continue }
+            if hash != expected { templateMismatch += 1 }
+        }
+        if templateMismatch > 0 {
+            problems.append("\(templateMismatch) 份模板哈希与 manifest 不一致")
+        }
+
         let local = try repo.vaultNotes().filter { shouldSync(type: $0.type) }
         let enabledManifestCount = manifest.notes
             .filter { enabledDirs.contains($0.dir ?? VaultFormat.notesDir) }
@@ -299,6 +345,7 @@ final class VaultSync {
         var exportedFiles = 0
         var importedNotes = 0
         var removedNotes = 0
+        var templatesSynced = 0
         var pushed = false
         var conflicts: [String] = []
         var notes: [String] = []
@@ -307,6 +354,7 @@ final class VaultSync {
             var parts: [String] = []
             if importedNotes > 0 { parts.append("拉入 \(importedNotes) 篇") }
             if removedNotes > 0 { parts.append("远端删除 \(removedNotes) 篇") }
+            if templatesSynced > 0 { parts.append("模板 \(templatesSynced) 份") }
             if exportedFiles > 0 { parts.append("写出 \(exportedFiles) 个文件") }
             if pushed { parts.append("已推送") }
             if !conflicts.isEmpty { parts.append("\(conflicts.count) 处冲突待处理") }
@@ -363,6 +411,7 @@ final class VaultSync {
                 let resolution = try resolveRemote(branch: branch)
                 report.importedNotes += resolution.imported
                 report.removedNotes += resolution.removed
+                report.templatesSynced += resolution.templates
                 report.conflicts += resolution.conflicts
                 report.notes += resolution.notes
 
@@ -469,6 +518,7 @@ final class VaultSync {
     private struct Resolution {
         var imported = 0
         var removed = 0
+        var templates = 0
         var conflicts: [String] = []
         var notes: [String] = []
     }
@@ -482,6 +532,14 @@ final class VaultSync {
         // AI 会话按消息 id 三方合并，写回本地。
         // `beginMergeKeepingOurs` 会让 git 保留我们的版本，所以必须先合完再交给 git。
         mergeRemoteConversations(git: git, baseRev: baseRev, branch: branch, changed: changed)
+
+        // 模板真相是文件，直接按行三方合并写回 `templates/`。
+        // 模板要关改名检测：改名在另一边是「删旧 + 建新」两条，不能只收到新的那份。
+        let templateChanges = git.changedPaths(from: baseRev, to: "origin/\(branch)", noRenames: true)
+        let templates = resolveTemplates(git: git, branch: branch, changed: templateChanges)
+        result.templates = templates.changed
+        result.conflicts += templates.conflicts
+        result.notes += templates.notes
 
         var localById: [String: VaultFormat.Note] = [:]
         for note in try repo.vaultNotes() { localById[note.id] = note }
@@ -609,6 +667,113 @@ final class VaultSync {
             try? removeFromVault(id: id)
         }
         return result
+    }
+
+    // MARK: - 模板同步
+
+    /// `templates/*.md` 的 base 快照目录。与笔记的 `.base/<id>.md` 平行，一个文件一份。
+    private var baseTemplatesURL: URL {
+        baseURL.appendingPathComponent(VaultFormat.templatesDir, isDirectory: true)
+    }
+
+    private func baseTemplateURL(_ fileName: String) -> URL {
+        baseTemplatesURL.appendingPathComponent(fileName)
+    }
+
+    private func readBaseTemplate(_ fileName: String) -> String? {
+        try? String(contentsOf: baseTemplateURL(fileName), encoding: .utf8)
+    }
+
+    /// 远端改动过的模板做三方合并，结果写回本地 `templates/`。
+    ///
+    /// 规则与笔记一致：
+    /// - 一边改（另一边等于 base）：取改的那边。
+    /// - 两边改不同段：`LineMerge` 按行合。合不干净就保留本地、留档、报冲突。
+    /// - 远端删、本地没改：跟着删；本地改过：保留并报冲突。
+    /// - 本地删了、远端没改：尊重本机的删除。
+    ///
+    /// 不能交给 git：`beginMergeKeepingOurs` 的合并提交树取我方，
+    /// 只在远端存在的模板会被下一次推送删掉，两台机器就会来回推翻。
+    private func resolveTemplates(
+        git: GitClient,
+        branch: String,
+        changed: [String]
+    ) -> (changed: Int, conflicts: [String], notes: [String]) {
+        var count = 0
+        var conflicts: [String] = []
+        var notes: [String] = []
+        for path in changed where VaultFormat.isTemplatePath(path) {
+            guard let fileName = path.split(separator: "/").last.map(String.init) else { continue }
+            let name = fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName
+            let localURL = templatesURL.appendingPathComponent(fileName)
+            let remote = git.fileContent(path: path, ref: "origin/\(branch)")
+            let base = readBaseTemplate(fileName)
+            let local = try? String(contentsOf: localURL, encoding: .utf8)
+
+            switch (remote, local) {
+            case (nil, nil):
+                continue
+
+            case (nil, let local?):
+                if base == nil || base == local {
+                    try? FileManager.default.removeItem(at: localURL)
+                    count += 1
+                } else {
+                    conflicts.append("模板《\(name)》远端已删除，本地有改动，已保留")
+                    archiveTemplateToTrash(fileName, text: local)
+                }
+
+            case (let remote?, nil):
+                // 没有 base 是远端新建；有 base 且远端没变，说明本机删了它，尊重删除。
+                if base == nil || base != remote {
+                    if (try? VaultFormat.writeAtomic(Data(remote.utf8), to: localURL)) == true {
+                        count += 1
+                    }
+                    notes.append("拉入模板《\(name)》")
+                }
+
+            case (let remote?, let local?):
+                if remote == local || base == remote { continue }
+                if base == local {
+                    if (try? VaultFormat.writeAtomic(Data(remote.utf8), to: localURL)) == true {
+                        count += 1
+                    }
+                    continue
+                }
+                guard let merged = LineMerge.merge(base: base ?? "", ours: local, theirs: remote),
+                      merged.isClean
+                else {
+                    conflicts.append("模板《\(name)》两边都改了，未合并，已留档")
+                    archiveTemplateConflict(fileName, local: local, remote: remote)
+                    continue
+                }
+                if (try? VaultFormat.writeAtomic(Data(merged.text.utf8), to: localURL)) == true {
+                    count += 1
+                }
+            }
+        }
+        return (count, conflicts, notes)
+    }
+
+    /// 模板冲突留档：两边原文各一份，路径能看出是哪一份模板。
+    private func archiveTemplateConflict(_ fileName: String, local: String, remote: String) {
+        let stem = "template-\(templateStem(fileName)).\(deviceShortId()).\(timestamp())"
+        try? VaultFormat.writeAtomic(
+            Data(remote.utf8), to: conflictsURL.appendingPathComponent("\(stem).remote.md")
+        )
+        try? VaultFormat.writeAtomic(
+            Data(local.utf8), to: conflictsURL.appendingPathComponent("\(stem).local.md")
+        )
+    }
+
+    /// 远端删、本地改过时留下的副本。删错了能从 `.trash/` 找回来。
+    private func archiveTemplateToTrash(_ fileName: String, text: String) {
+        let url = trashURL.appendingPathComponent("template-\(templateStem(fileName)).remote-deleted.md")
+        try? VaultFormat.writeAtomic(Data(text.utf8), to: url)
+    }
+
+    private func templateStem(_ fileName: String) -> String {
+        fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName
     }
 
     /// 元数据三方合并的结果。`conflicts` 非空时调用方要留档（`.conflicts/`）。
@@ -786,6 +951,17 @@ final class VaultSync {
         for name in bases where name.hasSuffix(".md") {
             guard let id = VaultFormat.id(fromFileName: name), !live.contains(id) else { continue }
             try? FileManager.default.removeItem(at: baseFileURL(id))
+        }
+
+        // 模板同样记 base：一份文件一份快照，删掉的把快照也删掉。
+        let templates = readTemplateFiles()
+        let liveTemplates = Set(templates.map(\.name))
+        for entry in templates {
+            try VaultFormat.writeAtomic(Data(entry.text.utf8), to: baseTemplateURL(entry.name))
+        }
+        let baseTemplates = (try? FileManager.default.contentsOfDirectory(atPath: baseTemplatesURL.path)) ?? []
+        for name in baseTemplates where !liveTemplates.contains(name) {
+            try? FileManager.default.removeItem(at: baseTemplateURL(name))
         }
     }
 
