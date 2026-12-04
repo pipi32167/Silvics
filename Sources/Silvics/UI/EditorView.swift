@@ -866,6 +866,76 @@ final class EditorTextView: NSTextView {
         return nil
     }
 
+    // MARK: - 表格里的双击 / 三击 / 拖选（issue #79 P3）
+
+    /// 双击 / 三击落在渲染态表格里：返回源码选区（双击选词、三击选整行）。
+    ///
+    /// 不走 TextKit：那一块源码被折成 1 pt、字符全压到 0 宽，系统按 TextKit 算出来的选区
+    /// 落在整块源码的起止两端（双击会选中半张表），跟屏幕上看到的格子对不上。
+    /// 判据抽在这里，测试直接调，不必造鼠标跟踪循环。
+    func wrappedTableSelectionRange(at point: NSPoint, clickCount: Int) -> NSRange? {
+        guard clickCount >= 2, isEditable else { return nil }
+        for entry in activeWrappedTables {
+            guard let frame = wrappedTableFrame(entry), frame.contains(point) else { continue }
+            let local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+            guard let index = entry.table.characterIndex(at: local) else { continue }
+            if clickCount >= 3 { return entry.table.sourceRowRange(at: index) }
+            return entry.table.wordRange(at: index)
+        }
+        return nil
+    }
+
+    /// 这一次按下是不是落在渲染态表格里（拖选的起点）。
+    ///
+    /// - 双击 / 三击：直接落选区，不进拖选（三击之后不再向外扩）；
+    /// - 单击：放插入点，记下拖选起点，交给 `mouseDragged` 逐事件重算。
+    ///
+    /// 返回 true 时**不调 `super`**：一调就进 NSTextView 自己的跟踪循环，而它按折殁后的
+    /// 1 pt 行算命中，拖选跨格会选中整张表。
+    private func handleWrappedTableMouseDown(_ event: NSEvent, at point: NSPoint) -> Bool {
+        guard isEditable, let index = wrappedTableCharacterIndex(at: point) else { return false }
+        window?.makeFirstResponder(self)
+        if event.clickCount >= 2, let range = wrappedTableSelectionRange(at: point, clickCount: event.clickCount) {
+            tableDragAnchor = nil
+            setSelectedRange(range)
+            return true
+        }
+        tableDragAnchor = index
+        setSelectedRange(NSRange(location: index, length: 0))
+        return true
+    }
+
+    /// 从表格里起手的拖选：每个拖动事件按落点重算一次，跨格 / 跨行 / 拖出表格都成立。
+    ///
+    /// 落点用 `characterIndexForInsertion`：表格内走自绘几何，表格外交回 TextKit，
+    /// 所以从第 1 格拉到表格下面的正文也能正常选出中间那一段。
+    override func mouseDragged(with event: NSEvent) {
+        guard let anchor = tableDragAnchor else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        let length = (string as NSString).length
+        let current = min(max(characterIndexForInsertion(at: point), 0), length)
+        let range = current >= anchor
+            ? NSRange(location: anchor, length: current - anchor)
+            : NSRange(location: current, length: anchor - current)
+        setSelectedRange(range)
+        // 拖到视口边缘要跟着滚，否则长表拖不到头。
+        scrollRangeToVisible(range)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if tableDragAnchor != nil {
+            tableDragAnchor = nil
+            return
+        }
+        super.mouseUp(with: event)
+    }
+
+    /// 上一次在渲染态表格里按下的源码偏移（拖选的锚点）。nil = 这次拖选不是表格起的头。
+    private var tableDragAnchor: Int?
+
     /// 光标 / 选区落在渲染态表格块里时，把自绘几何滚进可视区，别让 TextKit 去滚那条 1 pt 折殁行。
     ///
     /// TextKit 眼里这一块只有 1 pt 高：它按折殁行算滚动，结果是把整张表的上沿（或下沿）
@@ -1092,26 +1162,34 @@ final class EditorTextView: NSTextView {
     /// 但只有极端单元格会撞上限，4–6 列的调研表整表都装得下。
     static let wideTableCapFactor: CGFloat = 2.5
 
-    /// 这一篇里最宽的表格要多宽（issue #78）。不撑开的三种情形一律返回 0：
+    /// 这一篇里最宽的表格要多宽（issue #78 / #79 P3）。不撑开的三种情形一律返回 0：
     /// 紧凑模式（AI 气泡）、自动高度、用户关掉列宽上限。
     ///
+    /// 两种口径：
+    /// - 换行表（默认）：列数 × 最小列宽仍超过 `available`（正文列文字宽）时，折行也塞不进去，
+    ///   撑开到 `TableWrap.fittingWidth`（上限 34 em × 2.5）并开横滚；4–6 列返回 0，不撑开。
+    /// - 旧渲染（`tableWrapEnabled = false`）：按表格自然宽撑开，与改动前一致。
+    ///
     /// 表格块走 `EditorStylePlan` 的缓存（按正文原文全等命中），不为量宽度再扫一遍全篇。
-    private func wideTableWidth(cap: CGFloat) -> CGFloat {
+    private func wideTableWidth(cap: CGFloat, available: CGFloat) -> CGFloat {
         guard managesColumnWidth, limitsLineWidth else { return 0 }
-        // 换行表接管了宽表的读法（issue #79 P2a）：普通 4–6 列表不再撑开正文列，
-        // 正文回到 34 em，表格自己按可用宽折行。P3 会重新引入兜底：列数 × 最小列宽
-        // 仍超过列宽时才撑开 + 横滚。
-        guard !tableWrapEnabled else { return 0 }
         #if DEBUG
         // 取证开关：同一份二进制拍「修复前 / 修复后」两张对照图（issue #78）。
-        // 只影响列宽楐开，不改正文、不改表格渲染，不影响正常启动。
+        // 只影响列宽撑开，不改正文、不改表格渲染，不影响正常启动。
         if ProcessInfo.processInfo.environment["SILVICS_NO_WIDE_TABLE"] == "1" { return 0 }
         #endif
         let text = textStorage?.string ?? string
         guard !text.isEmpty else { return 0 }
         let blocks = EditorStylePlan.plan(for: text).tables
         guard !blocks.isEmpty else { return 0 }
-        return min(TableLayout.widestTableWidth(blocks, in: text), cap * Self.wideTableCapFactor)
+        let capped = cap * Self.wideTableCapFactor
+        guard tableWrapEnabled else {
+            return min(TableLayout.widestTableWidth(blocks, in: text), capped)
+        }
+        // 兜底判据只有一处：`TableWrap.fittingWidth`（纯函数，可单测）。
+        // 不撑开时它原样返回 available，这里换成 0：`updateColumnLayout` 拿它跟正常列宽取 max。
+        let fitting = TableWrap.fittingWidth(for: blocks, availableWidth: available, cap: capped)
+        return fitting > available + 0.5 ? fitting : 0
     }
 
     /// 撑开 / 收回横向滚动与 frame 宽度（issue #78）。
@@ -1184,8 +1262,10 @@ final class EditorTextView: NSTextView {
         let cap = AppearanceSettings.columnCap(bodySize: Double(Theme.bodySize))
         // 34 em 的承诺：窗口装不下就退化成可用宽。
         let normalWidth = limitsLineWidth ? min(cap, available) : available
-        // 宽表需要宽（issue #78）：只有主编辑区 + 列宽上限生效时才算，其余三种情形恒为 0。
-        let tableWidth = wideTableWidth(cap: cap)
+        // 宽表需要宽（issue #78 / #79 P3）：只有主编辑区 + 列宽上限生效时才算，其余三种情形恒为 0。
+        // 判据拿 `normalWidth` 比：那才是这张表真的能用的文字宽（窗口很宽时可用宽比 34 em 大，
+        // 拿可用宽比会把「12 列塞不进 561 pt」漏掉）。
+        let tableWidth = wideTableWidth(cap: cap, available: normalWidth)
         let textWidth = max(normalWidth, tableWidth)
         // 关掉上限时容器宽取整数值 `可见宽 − 2 × 基础留白`，与改动前 widthTracksTextView 的结果一致。
         let containerWidth = limitsLineWidth
@@ -2218,24 +2298,23 @@ final class EditorTextView: NSTextView {
 
     /// 网格线：外框 + 每列竖线 + 每行横线。
     ///
-    /// 表头底线就是第 1 行的底线：它在表头与数据行之间那 6 pt 空档里，只画这一条，
+    /// 线位全取 `WrappedTable.horizontalRuleYs` / `verticalRuleXs`（纯函数，与断言同一份）：
+    /// 横线 = 外框上边 + 每行底边（`行数 + 1` 条），竖线 = 每列左缘 + 右外框（`列数 + 1` 条）。
+    /// 表头底线就是表头那一行的底边：它在表头与数据行之间那 6 pt 空档里，只画这一条，
     /// 不再给数据行单独露一条（两条相距 6 pt 的线会被读成一条错位框）。
     private func drawWrappedTableGrid(_ table: WrappedTable, in frame: NSRect) {
+        let path = NSBezierPath()
+        path.lineWidth = 1
         let top = frame.minY
         let bottom = frame.minY + table.size.height
         let right = frame.minX + table.size.width
-        let path = NSBezierPath()
-        path.lineWidth = 1
-        for column in table.columns {
-            let x = frame.minX + column.x
-            path.move(to: NSPoint(x: x, y: top))
-            path.line(to: NSPoint(x: x, y: bottom))
+        for x in table.verticalRuleXs {
+            path.move(to: NSPoint(x: frame.minX + x, y: top))
+            path.line(to: NSPoint(x: frame.minX + x, y: bottom))
         }
-        path.move(to: NSPoint(x: right, y: top))
-        path.line(to: NSPoint(x: right, y: bottom))
-        for y in [top] + table.rows.map({ frame.minY + $0.top + $0.height }) {
-            path.move(to: NSPoint(x: frame.minX, y: y))
-            path.line(to: NSPoint(x: right, y: y))
+        for y in table.horizontalRuleYs {
+            path.move(to: NSPoint(x: frame.minX, y: frame.minY + y))
+            path.line(to: NSPoint(x: right, y: frame.minY + y))
         }
         Theme.tableBorder.setStroke()
         path.stroke()
@@ -2308,6 +2387,9 @@ final class EditorTextView: NSTextView {
             setSelectedRange(NSRange(location: paragraph.paragraphRange.location, length: 0))
             return
         }
+        // 渲染态表格：单击放插入点、双击选词、三击选整行，拖选交给 `mouseDragged`（issue #79 P3）。
+        if handleWrappedTableMouseDown(event, at: point) { return }
+        tableDragAnchor = nil
         super.mouseDown(with: event)
     }
 

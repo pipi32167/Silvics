@@ -39,6 +39,8 @@ struct WrappedRow {
     var height: CGFloat
     var isHeader: Bool
     var cells: [WrappedCell]
+    /// 这一行在整篇正文里的源码区间（不含行尾换行）。三击选整行靠它。
+    var sourceRange: NSRange = NSRange(location: 0, length: 0)
 }
 
 /// 一张自绘表格的完整几何：列、行、总尺寸，以及坐标与源码偏移的双向映射。
@@ -54,6 +56,80 @@ struct WrappedTable {
     var lineHeight: CGFloat = 0
     /// 量宽用的字体。命中给字找 x 时必须与折行用同一个字号，不能每次重取默认值。
     var font: NSFont = Theme.tableFont
+
+    // MARK: - 网格线
+
+    /// 横线（相对表格顶部）：外框上边 + 每行底边，共 `行数 + 1` 条。
+    ///
+    /// 表头分隔线就是**表头这一行的底边**，已经含在里面：表头与第一条数据行之间那 6 pt
+    /// 空气（`TableWrap.headerGap`）里只画这一条，再给数据行顶边补一条就成了两条相距 6 pt
+    /// 的错位框。绘制与断言都读这一份，别各算一套。
+    var horizontalRuleYs: [CGFloat] {
+        [0] + rows.map { $0.top + $0.height }
+    }
+
+    /// 表头与数据行之间的分隔线（= 表头底边）。没有表头、或只有表头一行时返回 nil。
+    var headerSeparatorY: CGFloat? {
+        guard rows.count > 1, let header = rows.first, header.isHeader else { return nil }
+        return header.top + header.height
+    }
+
+    /// 竖线（相对表格左缘）：每列左缘 + 右外框，共 `列数 + 1` 条。
+    var verticalRuleXs: [CGFloat] {
+        columns.map(\.x) + [size.width]
+    }
+
+    // MARK: - 双击 / 三击（issue #79 P3）
+
+    /// 源码偏移落在哪一格。
+    func cell(at index: Int) -> (row: WrappedRow, columnIndex: Int, cell: WrappedCell)? {
+        for row in rows {
+            for (columnIndex, cell) in row.cells.enumerated() where columnIndex < columns.count {
+                let start = cell.sourceStart
+                let end = start + (cell.text as NSString).length
+                if index >= start, index <= end { return (row, columnIndex, cell) }
+            }
+        }
+        return nil
+    }
+
+    /// 双击选词：`index` 处那一个「词」在源码里的区间。
+    ///
+    /// 判据：按 `CharacterSet.alphanumerics` + 下划线切词（汉字算词，能与标点分开），
+    /// 落在标点 / 空格上时选那一段连成一串的非词字符；落在格尾时按最后一个字算。
+    /// 返回的是**源码**区间（= `cell.sourceStart + 格内偏移`），系统可以直接 `setSelectedRange`。
+    func wordRange(at index: Int) -> NSRange? {
+        guard let hit = cell(at: index) else { return nil }
+        let ns = hit.cell.text as NSString
+        let length = ns.length
+        guard length > 0 else { return NSRange(location: hit.cell.sourceStart, length: 0) }
+        var local = min(max(index - hit.cell.sourceStart, 0), length)
+        if local == length { local -= 1 }
+        let anchorIsWord = Self.isWordUnit(ns.character(at: local))
+        var start = local
+        while start > 0, Self.isWordUnit(ns.character(at: start - 1)) == anchorIsWord { start -= 1 }
+        var end = local + 1
+        while end < length, Self.isWordUnit(ns.character(at: end)) == anchorIsWord { end += 1 }
+        return NSRange(location: hit.cell.sourceStart + start, length: end - start)
+    }
+
+    /// 三击选一整行：`index` 所在那一行的源码区间（不含行尾换行）。
+    func sourceRowRange(at index: Int) -> NSRange? {
+        for row in rows {
+            let start = row.sourceRange.location
+            let end = start + row.sourceRange.length
+            if index >= start, index <= end { return row.sourceRange }
+        }
+        return nil
+    }
+
+    /// 一个 UTF-16 单元算不算「词」的一部分。
+    ///
+    /// 代理对（emoji 等）两半都算词，选出来的区间才不会切开一个字符。
+    private static func isWordUnit(_ unit: unichar) -> Bool {
+        guard let scalar = Unicode.Scalar(unit) else { return true }
+        return CharacterSet.alphanumerics.contains(scalar) || scalar == "_"
+    }
 
     // MARK: - 反查
 
@@ -283,6 +359,37 @@ enum TableWrap {
         return widths
     }
 
+    // MARK: - 兜底：多列撑开 + 横滚（issue #79 P3）
+
+    /// 一张表按最小列宽排开需要多宽：`列数 × minColumnWidth`。
+    static func minimumTableWidth(
+        for block: TableBlock,
+        unit: CGFloat = unitWidth(font: Theme.tableFont)
+    ) -> CGFloat {
+        CGFloat(max(block.columnCount, 0)) * minColumnWidth(unit: unit)
+    }
+
+    /// 正文列该有的文字宽（issue #79 P3 的兜底判据，纯函数）。
+    ///
+    /// **4–6 列靠换行塞进 34 em**：最小列宽压得下去，一律返回 `availableWidth`，不撑开。
+    /// **列太多时**（`列数 × minColumnWidth > availableWidth`，13 pt 等宽下约 12 列起）
+    /// 最小列宽也压不下去，折行塞不进正文列，这时才退回 issue #78 的兜底：
+    /// 正文列撑开到 `min(需要的最小宽, cap)`，再靠横向滚动读完。
+    ///
+    /// - `availableWidth`：现在这一列的**文字宽**（不是容器宽，也不含两侧 padding）。
+    /// - `cap`：撑开的硬上限，调用方传 `34 em × 2.5`。撞上上限的部分仍旧看不全。
+    static func fittingWidth(
+        for blocks: [TableBlock],
+        availableWidth: CGFloat,
+        cap: CGFloat,
+        unit: CGFloat = unitWidth(font: Theme.tableFont)
+    ) -> CGFloat {
+        guard !blocks.isEmpty, availableWidth > 0 else { return availableWidth }
+        let needed = blocks.reduce(CGFloat(0)) { max($0, minimumTableWidth(for: $1, unit: unit)) }
+        guard needed > availableWidth else { return availableWidth }
+        return max(availableWidth, min(needed, cap))
+    }
+
     // MARK: - 折行
 
     /// 单元格折行：返回相对 `text` 的每行区间。
@@ -401,7 +508,8 @@ enum TableWrap {
             }
             let height = CGFloat(maxLines) * rowLineHeight + 2 * cellPaddingY
             rows.append(WrappedRow(top: top, height: height,
-                                   isHeader: blockRow.isHeader, cells: cells))
+                                   isHeader: blockRow.isHeader, cells: cells,
+                                   sourceRange: blockRow.contentRange))
             top += height
         }
 
