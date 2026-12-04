@@ -327,44 +327,54 @@ final class Issue79WrappedTableRenderTests: XCTestCase {
         }
     }
 
-    // MARK: - 6. 活动态判据
+    // MARK: - 6. 活动态判据（P2b 后只剩两种例外）
 
-    /// 光标落进表格块、或切到源码模式时，这一块仍走旧渲染（P2a 的边界）。
-    func testCaretInsideTableFallsBackToLegacyRendering() throws {
+    /// 光标 / 选区落在表格块里也照样自绘；只有源码模式与「块内组字」退回旧渲染。
+    func testCaretAndSelectionInsideTableStayWrapped() throws {
         let text = fourColumn
         let block = try tableBlock(in: text)
         let firstRowStart = try XCTUnwrap(block.rows.first).contentRange.location
         let editor = makeEditor(text, caret: firstRowStart + 2)
         let textView = editor.textView
 
-        XCTAssertFalse(
-            textView.rendersWrappedTable(block.range, caretParagraph: textView.caretParagraph,
-                                         expanded: false, selection: nil),
-            "光标在表格块里时应走旧渲染"
+        XCTAssertTrue(
+            textView.rendersWrappedTable(block.range, expanded: false, selection: textView.selectedRange()),
+            "光标在表格块里时也要自绘（插入点由 P2b 自己画）"
         )
         XCTAssertFalse(
-            textView.rendersWrappedTable(block.range, caretParagraph: nil, expanded: true, selection: nil),
+            textView.rendersWrappedTable(block.range, expanded: true, selection: nil),
             "源码模式应走旧渲染"
         )
         XCTAssertTrue(
-            textView.rendersWrappedTable(block.range, caretParagraph: nil, expanded: false, selection: nil),
-            "光标不在块里且不是源码模式时才自绘"
+            textView.rendersWrappedTable(block.range, expanded: false, selection: nil),
+            "光标不在块里时同样自绘"
         )
-        XCTAssertFalse(textView.wrappedTables.contains { $0.range == block.range },
-                       "光标在块里时不该算自绘几何")
+        XCTAssertTrue(textView.wrappedTables.contains { $0.range == block.range },
+                      "光标在块里时也要算自绘几何")
+        XCTAssertEqual(textView.insertionPointColor, .clear, "光标在块里时系统的插入点要让位")
+
+        let inside = NSRange(location: block.rows[1].contentRange.location, length: 3)
+        XCTAssertTrue(
+            textView.rendersWrappedTable(block.range, expanded: false, selection: inside),
+            "选区在表格块里时也要自绘（选区由 P2b 自己画）"
+        )
     }
 
-    /// 选区落在表格块里也不自绘（P2b 才把选区搬进自绘层）。
-    func testSelectionInsideTableFallsBackToLegacyRendering() throws {
+    /// 块内有输入法组字：只有那一块退回旧渲染。
+    func testMarkedTextInsideTableFallsBackForThatBlockOnly() throws {
         let text = fourColumn
         let block = try tableBlock(in: text)
         let editor = makeEditor(text)
         let textView = editor.textView
-        let inside = NSRange(location: block.rows[1].contentRange.location, length: 3)
+        let inside = NSRange(location: block.rows[1].contentRange.location, length: 2)
 
         XCTAssertFalse(
-            textView.rendersWrappedTable(block.range, caretParagraph: nil, expanded: false, selection: inside),
-            "选区在表格块里时应走旧渲染"
+            textView.rendersWrappedTable(block.range, expanded: false, selection: inside, markedText: true),
+            "组字落在块内时必须露源码，否则看不到在打什么"
+        )
+        XCTAssertTrue(
+            textView.rendersWrappedTable(block.range, expanded: false, selection: inside, markedText: false),
+            "没在组字时不该退回旧渲染"
         )
     }
 }

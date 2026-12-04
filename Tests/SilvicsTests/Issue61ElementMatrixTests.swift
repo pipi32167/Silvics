@@ -329,13 +329,21 @@ final class Issue61ElementMatrixTests: XCTestCase {
     private var tableText: String { "| 甲 | 乙 |\n| --- | --- |\n| 丙 | 丁 |\n\n末尾" }
 
     /// 表头 / 分隔行 / 数据行：点 pipe、点单元格起点都进得去，不被吸附改写。
+    ///
+    /// 这条验的是**旧渲染**（issue #79 前）：行与行在屏幕上各有自己的位置，才谈得上「点哪一行进哪一行」。
+    /// 换行表（`tableWrapEnabled = true`，默认）里分隔行只是一条网格线、不占可点区域，
+    /// 改它得走源码模式（⌘/），所以这里显式回到旧路径，与 `Issue60TableHeaderTests` /
+    /// `Issue78WideTableTests` 同一做法。
     @MainActor
     func testTableCaretEntersEveryRowKind() throws {
         let text = tableText
         let ns = text as NSString
         let delimiter = ns.range(of: "| ---").location
         let dataRow = ns.range(of: "| 丙").location
-        let (textView, window, _) = makeEditor(text)
+        let (textView, window, coordinator) = makeEditor(text)
+        textView.tableWrapEnabled = false
+        coordinator.restyle(force: true)
+        textView.layoutSubtreeIfNeeded()
 
         let raw = click(atCharacter: ns.range(of: "|").location, in: textView)
         XCTAssertEqual(textView.selectedRange().location, min(raw, ns.length), "点 pipe 不被吸附挪走")
@@ -354,10 +362,16 @@ final class Issue61ElementMatrixTests: XCTestCase {
     }
 
     /// 分隔行渲染态压扁，光标进来恢复：行高回正文、pipe 露出来（S66 / S67）。
+    ///
+    /// 同 `testTableCaretEntersEveryRowKind`：验旧渲染。换行表里分隔行不参与自绘（只贡献一条网格线），
+    /// 源码模式才是改它的入口。
     @MainActor
     func testDelimiterRowRevealsPipesWhenCaretEnters() {
         let text = tableText
-        let (textView, _, _) = makeEditor(text)
+        let (textView, _, coordinator) = makeEditor(text)
+        textView.tableWrapEnabled = false
+        coordinator.restyle(force: true)
+        textView.layoutSubtreeIfNeeded()
         let delimiter = (text as NSString).range(of: "| ---").location
         let rendered = metrics(at: delimiter, in: textView)
         XCTAssertLessThan(rendered.alpha, 0.01, "分隔行渲染态透明")

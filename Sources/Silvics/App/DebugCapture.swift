@@ -2094,6 +2094,7 @@ enum DebugCapture {
         case "tables": runTableSelfTest()
         case "wide-table": runWideTableSelfTest()
         case "wrapped-table": runWrappedTableSelfTest()
+        case "wrapped-table-caret": runWrappedTableCaretSelfTest()
         case "link-jump": runLinkJumpSelfTest(app)
         case "cursor-unfocused": runUnfocusedCursorSelfTest(app)
         case "ime": runIMESelfTest(app)
@@ -2801,8 +2802,124 @@ enum DebugCapture {
         }
     }
 
-    /// 一段区间在容器坐标里的纵向高度（自检打印块高用）。
+    /// `SILVICS_SELFTEST=wrapped-table-caret`：量自绘插入点与选区的落点（issue #79 P2b）。
+    ///
+    /// 配 `SILVICS_SHOW=wrapped-table-demo` 启动。三步各拍一张：
+    /// 1. 光标放进第 2 行第 3 格中间 → `wrapped-table-caret`；
+    /// 2. 选区跨第 2 行的第 2–3 格 → `wrapped-table-selection`；
+    /// 3. 选区移到表格外的普通段落 → `wrapped-table-plain`。
+    ///
+    /// 打印：源码偏移 / caretRect / 该格源码区间与列范围 / 选区矩形块数 / 插入点与选区颜色。
     @MainActor
+    private static func runWrappedTableCaretSelfTest(after delay: TimeInterval = 2.8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let textView = findEditorTextView(in: window.contentView!) else {
+                print("[wrapped-table-caret] 找不到编辑区")
+                fflush(stdout)
+                return
+            }
+            // 激活要等一拍才落到 `isKeyWindow`：自绘插入点只在 key 窗口里露（与真人看到的一致）。
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(textView)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                runWrappedTableCaretProbe(window: window, textView: textView)
+            }
+        }
+    }
+
+    /// `runWrappedTableCaretSelfTest` 的第二拍：窗口已是 key，再放插入点 / 选区并拍照。
+    @MainActor
+    private static func runWrappedTableCaretProbe(window: NSWindow, textView: EditorTextView) {
+        window.layoutIfNeeded()
+        textView.layoutSubtreeIfNeeded()
+        if !window.isKeyWindow {
+            // 终端里直接启动拿不到 key（`NSApp.isActive` 恒 false）：真人看到的是 key 窗口，
+            // 这里用 DEBUG 专用开关补一张「插入点长什么样」的图，并在日志里写明原因。
+            textView.debugForceTableCaretVisible = true
+            print("[wrapped-table-caret] 窗口不是 key（isActive=\(NSApp.isActive)）："
+                + "已开 debugForceTableCaretVisible 补图，真机不受影响")
+            fflush(stdout)
+        }
+
+            func log(_ line: String) {
+                // 走 stdout 不走 `DebugLog`：那个文件多份临时 App 共用，日志会与别人的 run 交错。
+                print("[wrapped-table-caret] \(line)")
+                fflush(stdout)
+            }
+            func fmt(_ value: CGFloat) -> String { String(format: "%.1f", value) }
+            func background() -> String {
+                guard let color = textView.selectedTextAttributes[.backgroundColor] as? NSColor else { return "nil" }
+                return color == .clear ? "clear（自绘接管）" : "\(color)"
+            }
+
+            guard let entry = textView.wrappedTables.first,
+                  let frame = textView.wrappedTableFrame(entry),
+                  entry.table.rows.count > 1,
+                  entry.table.columns.count > 2 else {
+                log("没有可用的自绘表格（自绘=\(textView.wrappedTables.count)）")
+                return
+            }
+            let table = entry.table
+            let row = table.rows[1]
+            let cell = row.cells[2]
+            let column = table.columns[2]
+            let cellLength = (cell.text as NSString).length
+            let caret = cell.sourceStart + max(cellLength / 2, 0)
+
+            textView.setSelectedRange(NSRange(location: caret, length: 0))
+            textView.resetTableCaretBlink()
+            log("表格块=\(NSStringFromRange(entry.range)) 框架=(x=\(fmt(frame.minX)) y=\(fmt(frame.minY))"
+                + " w=\(fmt(frame.width)) h=\(fmt(frame.height)))")
+            log("第2行第3格：源码偏移=\(caret) 该格范围=\(NSStringFromRange(NSRange(location: cell.sourceStart, length: cellLength)))"
+                + " 文本=《\(cell.text)》")
+            if let rect = textView.tableCaretRect(at: caret) {
+                log("caretRect=(x=\(fmt(rect.minX)) y=\(fmt(rect.minY)) w=\(fmt(rect.width)) h=\(fmt(rect.height)))")
+            } else {
+                log("caretRect=nil")
+            }
+            log("该列范围=[\(fmt(frame.minX + column.x)), \(fmt(frame.minX + column.x + column.width))]"
+                + " 列宽=\(fmt(column.width))"
+                + " 该行范围=[\(fmt(frame.minY + row.top)), \(fmt(frame.minY + row.top + row.height))]")
+            log("insertionPointColor=\(textView.insertionPointColor == .clear ? "clear（自绘接管）" : "系统")"
+                + " keyWindow=\(window.isKeyWindow)"
+                + " 第一响应者=\(window.firstResponder === textView)"
+                + " 自绘插入点=\(textView.tableCaretRect(at: caret) == nil ? "nil" : "有")")
+            capture("wrapped-table-caret")
+
+            // 选区跨两格。
+            let second = row.cells[1]
+            let selection = NSRange(
+                location: second.sourceStart,
+                length: cell.sourceStart + cellLength - second.sourceStart
+            )
+            textView.setSelectedRange(selection)
+            textView.refreshTableCaretState()
+            let rects = textView.tableSelectionRects(for: selection)
+            log("跨格选区=\(NSStringFromRange(selection)) 矩形块数=\(rects.count) 底色=\(background())")
+            for (index, rect) in rects.enumerated() {
+                log("  选区块 \(index + 1)：x=\(fmt(rect.minX)) y=\(fmt(rect.minY))"
+                    + " w=\(fmt(rect.width)) h=\(fmt(rect.height))")
+            }
+            capture("wrapped-table-selection")
+
+            // 表格外的普通段落：证明普通段落没被影响。
+            let text = textView.string as NSString
+            let found = text.range(of: "上面那张")
+            let plain = found.location == NSNotFound ? max(0, text.length - 2) : found.location
+            let plainRange = NSRange(location: plain, length: min(8, text.length - plain))
+            textView.setSelectedRange(plainRange)
+            textView.refreshTableCaretState()
+            log("表格外选区=\(NSStringFromRange(plainRange))"
+                + " 自绘矩形=\(textView.tableSelectionDrawRects().count)"
+                + " 底色=\(background())"
+                + " insertionPointColor=\(textView.insertionPointColor == .clear ? "clear" : "系统")")
+            capture("wrapped-table-plain")
+    }
+
+    /// 一段区间在容器坐标里的纵向高度（自检打印块高用）。    @MainActor
     private static func blockExtent(_ range: NSRange, manager: NSTextLayoutManager) -> CGFloat? {
         let document = manager.documentRange
         guard let start = manager.location(document.location, offsetBy: range.location),
