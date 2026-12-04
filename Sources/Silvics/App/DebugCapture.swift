@@ -46,6 +46,7 @@ enum DebugCapture {
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
         "tasks-inline", "issue71-demo", "wide-table-demo", "space-demo",
+        "wrapped-table-demo",
     ]
 
     // MARK: - 演示正文
@@ -400,6 +401,7 @@ enum DebugCapture {
             case "indent", "indent-demo": seedIndentDemo(app)
             case "tables", "tables-demo": seedTablesDemo(app)
             case "wide-table-demo": seedWideTableDemo(app)
+            case "wrapped-table-demo": seedWrappedTableDemo(app)
             case "journal-today": app.goToToday()
             case "backdate":
                 // 取证：`SILVICS_BACKDATE=<YYYY-MM-DD>` 指定面板打开时选中的那天。
@@ -1856,6 +1858,77 @@ enum DebugCapture {
         }
     }
 
+    /// issue #79 P2a / P3 的换行表演示正文：4 列 CJK/英文混排 + 6 列 + 超长单元格 + 8 列 + 12 列，上下各有普通正文。
+    ///
+    /// 几张表的形状各不相同，一次截全几种情形：
+    /// - 4 列表（issue #78 那张）：每格折成两三行，验列宽按自然宽分配；
+    /// - 6 列表：`6 × 最小列宽` 仍装得进 34 em，验列数不撑开正文列；
+    /// - 超长单元格：一格折成很多行，块高跟着长（旧实现会把整篇正文撑开）；
+    /// - 8 列表：`8 × 48.2 = 386 pt`，换行仍塞得进 34 em（561 pt），**不做兜底**；
+    /// - 12 列表：`12 × 48.2 = 579 pt > 561 pt`，最小列宽也压不下去，走 P3 兜底 ——
+    ///   正文列撑到 579 pt；窗口再窄就开横向滚动（1440 宽时不需要滚）。
+    static let wrappedTableDemoBody = """
+    换行表格演示：表格按正文列宽折行，不再露源码。
+
+    | 任务 | 典型问题 | 最佳工具 | 原因 |
+    | --- | --- | --- | --- |
+    | 单位换算 | 物理量可换算但缩写不唯一 | pint | 物理量可换算，但单位缩写没有唯一写法，混用会算出另一种量纲，必须人工确认口径 |
+    | 日期解析 | 时区与夏令时让结果差一天 | dateutil | 无唯一标准答案，时区、夏令时与解析器默认值三处都能改结果，需要业务口径拍一个 |
+    | 金额计算 | 浮点累加在小数第三位就偏 | Decimal | 依赖业务规则，会计口径要求四舍五入到分，浮点累加在小数第三位就出现偏差 |
+    | 文本归类 | 关键词召回高但准确率低 | 嵌入向量 | 需要自然语言理解，模板与正则都拼不出来，只能靠语义近邻兜底再人工校 |
+
+    上面那张 4 列表里每一格都折成了多行，网格线跟着折行后的行高走。
+
+    | 日期 | 项目 | 状态 | 负责人 | 风险 | 备注 |
+    | --- | --- | --- | --- | --- | --- |
+    | 12-01 | 表格折行 | 进行中 | 甲 | 低 | wrapped table 已接入 |
+    | 12-02 | 自绘插入点 | 待开始 | 乙 | 中 | P2b 处理 |
+    | 12-03 | 宽表兜底 | 待开始 | 丙 | 中 | P3 重新引入 |
+
+    6 列表也一样：每列至少 6 个 ASCII 宽，整表仍装得进 34 em 的正文列。
+
+    | 场景 | 内容 |
+    | --- | --- |
+    | 超长单元格 | 这一段是同一个单元格，故意写得很长，让它在列宽里折成好几行：换行表必须按可用宽度重排，而不是像旧实现那样把整篇正文撑开；撑开之后正文行会变得很长，读者得横向滚动才能读完一句话，这在长文档里非常难受。 |
+    | 短 | 一行 |
+
+    | a1 | a2 | a3 | a4 | a5 | a6 | a7 | a8 |
+    | --- | --- | --- | --- | --- | --- | --- | --- |
+    | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 |
+    | 甲 | 乙 | 丙 | 丁 | 戊 | 己 | 庚 | 辛 |
+
+    上面这张 8 列表：8 × 最小列宽 = 386 pt，换行仍塞得进 34 em，正文列不撑开。
+
+    | b1 | b2 | b3 | b4 | b5 | b6 | b7 | b8 | b9 | b10 | b11 | b12 |
+    | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+    | 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 |
+    | 甲 | 乙 | 丙 | 丁 | 戊 | 己 | 庚 | 辛 | 壬 | 癸 | 子 | 丑 |
+
+    这张 12 列表 12 × 48.2 = 579 pt > 561 pt：最小列宽也压不下去，正文列撑到 579 pt；
+    窗口再窄一点就来横向滚动。
+
+    最后一段普通正文，用来对照表格与正文之间的间距。
+    """
+
+    /// 仅取证：`SILVICS_SHOW=wrapped-table-demo` 建一篇「换行表格演示」（issue #79 P2a）。
+    ///
+    /// 配 `SILVICS_SELFTEST=wrapped-table` 用：打印每张表的列数 / 源段落数 / 块高 / 自绘表高 /
+    /// 正文列宽 / 横滚，并拍一张图。窗口尺寸走 `SILVICS_WINDOW_SIZE=947x760|1440x760`。
+    @MainActor
+    private static func seedWrappedTableDemo(_ app: AppState) {
+        let title = "换行表格演示"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(wrappedTableDemoBody)
+            app.flushPendingSave()
+            return
+        }
+        guard let note = app.createNote(title: title) else { return }
+        app.bodyDidChange(wrappedTableDemoBody)
+        app.flushPendingSave()
+        app.select(note.id)
+    }
+
     /// 仅取证：`SILVICS_SHOW=wide-table-demo` 建一篇「宽表格演示」（issue #78）。
     ///
     /// 正文就是 `wideTableDemoBody`（与 `Issue78WideTableTests` 共用同一份）：
@@ -2073,6 +2146,9 @@ enum DebugCapture {
         case "convert": runConvertSelfTest(app)
         case "tables": runTableSelfTest()
         case "wide-table": runWideTableSelfTest()
+        case "wrapped-table": runWrappedTableSelfTest()
+        case "wrapped-table-caret": runWrappedTableCaretSelfTest()
+        case "wrapped-table-edge": runWrappedTableEdgeSelfTest()
         case "link-jump": runLinkJumpSelfTest(app)
         case "cursor-unfocused": runUnfocusedCursorSelfTest(app)
         case "ime": runIMESelfTest(app)
@@ -2850,6 +2926,401 @@ enum DebugCapture {
                     ))
                 }
                 print(String(format: "[tables]   最大列偏差 %.2f pt", worst))
+            }
+        }
+    }
+
+    /// `SILVICS_SELFTEST=wrapped-table`：量换行表的块高与自绘几何（issue #79 P2a）。
+    ///
+    /// 配 `SILVICS_SHOW=wrapped-table-demo` 启动。每张表打印：列数 / 源段落数 / 块高 /
+    /// 自绘表高 / 两者之差；另打印一次正文列宽、横滚、窗口尺寸。最后 `capture("wrapped-table")`。
+    ///
+    /// 判据：块高 = 自绘表高（±2 pt）、列宽 = 561（34 em）、`hasHorizontalScroller = false`。
+    @MainActor
+    private static func runWrappedTableSelfTest(after delay: TimeInterval = 2.8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let textView = findEditorTextView(in: window.contentView!),
+                  let storage = textView.textStorage else {
+                print("[wrapped-table] 找不到编辑区")
+                fflush(stdout)
+                return
+            }
+            window.layoutIfNeeded()
+            textView.layoutSubtreeIfNeeded()
+            guard let manager = textView.textLayoutManager else { return }
+            manager.ensureLayout(for: manager.documentRange)
+
+            let text = storage.string
+            let blocks = TableLayout.blocks(in: text)
+            let scroll = textView.enclosingScrollView
+            // 走 stdout 不走 `DebugLog`：那个文件多份临时 App 共用，日志会与别人的 run 交错。
+            print("[wrapped-table] 表格块=\(blocks.count) 自绘=\(textView.wrappedTables.count)"
+                + " 正文列宽=\(Int(textView.columnTextWidth))"
+                + " hasHorizontalScroller=\(scroll?.hasHorizontalScroller ?? false)"
+                + " 窗口=\(Int(window.frame.width))x\(Int(window.frame.height))"
+                + " 换行开关=\(textView.tableWrapEnabled)")
+            fflush(stdout)
+
+            for (index, entry) in textView.wrappedTables.enumerated() {
+                let sourceParagraphs = blocks.first { $0.range == entry.range }?.rows.count ?? 0
+                let blockHeight = blockExtent(entry.range, manager: manager) ?? 0
+                let tableHeight = entry.table.size.height
+                print(String(
+                    format: "[wrapped-table] 表 %d：列数=%d 源段落数=%d 块高=%.1f 自绘表高=%.1f 差=%.1f 宽=%.1f",
+                    index + 1, entry.table.columns.count, sourceParagraphs,
+                    blockHeight, tableHeight, blockHeight - tableHeight, entry.table.size.width
+                ))
+                fflush(stdout)
+            }
+            capture("wrapped-table")
+        }
+    }
+
+    /// `SILVICS_SELFTEST=wrapped-table-caret`：量自绘插入点与选区的落点（issue #79 P2b）。
+    ///
+    /// 配 `SILVICS_SHOW=wrapped-table-demo` 启动。三步各拍一张：
+    /// 1. 光标放进第 2 行第 3 格中间 → `wrapped-table-caret`；
+    /// 2. 选区跨第 2 行的第 2–3 格 → `wrapped-table-selection`；
+    /// 3. 选区移到表格外的普通段落 → `wrapped-table-plain`。
+    ///
+    /// 打印：源码偏移 / caretRect / 该格源码区间与列范围 / 选区矩形块数 / 插入点与选区颜色。
+    @MainActor
+    private static func runWrappedTableCaretSelfTest(after delay: TimeInterval = 2.8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let textView = findEditorTextView(in: window.contentView!) else {
+                print("[wrapped-table-caret] 找不到编辑区")
+                fflush(stdout)
+                return
+            }
+            // 激活要等一拍才落到 `isKeyWindow`：自绘插入点只在 key 窗口里露（与真人看到的一致）。
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(textView)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) {
+                runWrappedTableCaretProbe(window: window, textView: textView)
+            }
+        }
+    }
+
+    /// `runWrappedTableCaretSelfTest` 的第二拍：窗口已是 key，再放插入点 / 选区并拍照。
+    @MainActor
+    private static func runWrappedTableCaretProbe(window: NSWindow, textView: EditorTextView) {
+        window.layoutIfNeeded()
+        textView.layoutSubtreeIfNeeded()
+        if !window.isKeyWindow {
+            // 终端里直接启动拿不到 key（`NSApp.isActive` 恒 false）：真人看到的是 key 窗口，
+            // 这里用 DEBUG 专用开关补一张「插入点长什么样」的图，并在日志里写明原因。
+            textView.debugForceTableCaretVisible = true
+            print("[wrapped-table-caret] 窗口不是 key（isActive=\(NSApp.isActive)）："
+                + "已开 debugForceTableCaretVisible 补图，真机不受影响")
+            fflush(stdout)
+        }
+
+            func log(_ line: String) {
+                // 走 stdout 不走 `DebugLog`：那个文件多份临时 App 共用，日志会与别人的 run 交错。
+                print("[wrapped-table-caret] \(line)")
+                fflush(stdout)
+            }
+            func fmt(_ value: CGFloat) -> String { String(format: "%.1f", value) }
+            func background() -> String {
+                guard let color = textView.selectedTextAttributes[.backgroundColor] as? NSColor else { return "nil" }
+                return color == .clear ? "clear（自绘接管）" : "\(color)"
+            }
+
+            guard let entry = textView.wrappedTables.first,
+                  let frame = textView.wrappedTableFrame(entry),
+                  entry.table.rows.count > 1,
+                  entry.table.columns.count > 2 else {
+                log("没有可用的自绘表格（自绘=\(textView.wrappedTables.count)）")
+                return
+            }
+            let table = entry.table
+            let row = table.rows[1]
+            let cell = row.cells[2]
+            let column = table.columns[2]
+            let cellLength = (cell.text as NSString).length
+            let caret = cell.sourceStart + max(cellLength / 2, 0)
+
+            textView.setSelectedRange(NSRange(location: caret, length: 0))
+            textView.resetTableCaretBlink()
+            log("表格块=\(NSStringFromRange(entry.range)) 框架=(x=\(fmt(frame.minX)) y=\(fmt(frame.minY))"
+                + " w=\(fmt(frame.width)) h=\(fmt(frame.height)))")
+            log("第2行第3格：源码偏移=\(caret) 该格范围=\(NSStringFromRange(NSRange(location: cell.sourceStart, length: cellLength)))"
+                + " 文本=《\(cell.text)》")
+            if let rect = textView.tableCaretRect(at: caret) {
+                log("caretRect=(x=\(fmt(rect.minX)) y=\(fmt(rect.minY)) w=\(fmt(rect.width)) h=\(fmt(rect.height)))")
+            } else {
+                log("caretRect=nil")
+            }
+            log("该列范围=[\(fmt(frame.minX + column.x)), \(fmt(frame.minX + column.x + column.width))]"
+                + " 列宽=\(fmt(column.width))"
+                + " 该行范围=[\(fmt(frame.minY + row.top)), \(fmt(frame.minY + row.top + row.height))]")
+            log("insertionPointColor=\(textView.insertionPointColor == .clear ? "clear（自绘接管）" : "系统")"
+                + " keyWindow=\(window.isKeyWindow)"
+                + " 第一响应者=\(window.firstResponder === textView)"
+                + " 自绘插入点=\(textView.tableCaretRect(at: caret) == nil ? "nil" : "有")")
+            capture("wrapped-table-caret")
+
+            // 选区跨两格。
+            let second = row.cells[1]
+            let selection = NSRange(
+                location: second.sourceStart,
+                length: cell.sourceStart + cellLength - second.sourceStart
+            )
+            textView.setSelectedRange(selection)
+            textView.refreshTableCaretState()
+            let rects = textView.tableSelectionRects(for: selection)
+            log("跨格选区=\(NSStringFromRange(selection)) 矩形块数=\(rects.count) 底色=\(background())")
+            for (index, rect) in rects.enumerated() {
+                log("  选区块 \(index + 1)：x=\(fmt(rect.minX)) y=\(fmt(rect.minY))"
+                    + " w=\(fmt(rect.width)) h=\(fmt(rect.height))")
+            }
+            capture("wrapped-table-selection")
+
+            // 表格外的普通段落：证明普通段落没被影响。
+            let text = textView.string as NSString
+            let found = text.range(of: "上面那张")
+            let plain = found.location == NSNotFound ? max(0, text.length - 2) : found.location
+            let plainRange = NSRange(location: plain, length: min(8, text.length - plain))
+            textView.setSelectedRange(plainRange)
+            textView.refreshTableCaretState()
+            log("表格外选区=\(NSStringFromRange(plainRange))"
+                + " 自绘矩形=\(textView.tableSelectionDrawRects().count)"
+                + " 底色=\(background())"
+                + " insertionPointColor=\(textView.insertionPointColor == .clear ? "clear" : "系统")")
+            capture("wrapped-table-plain")
+    }
+
+    /// 一段区间在容器坐标里的纵向高度（自检打印块高用）。    @MainActor
+    private static func blockExtent(_ range: NSRange, manager: NSTextLayoutManager) -> CGFloat? {
+        let document = manager.documentRange
+        guard let start = manager.location(document.location, offsetBy: range.location),
+              let end = manager.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end) else { return nil }
+        manager.ensureLayout(for: textRange)
+        var top = CGFloat.greatestFiniteMagnitude
+        var bottom = -CGFloat.greatestFiniteMagnitude
+        manager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+            top = min(top, frame.minY)
+            bottom = max(bottom, frame.maxY)
+            return true
+        }
+        guard bottom > top else { return nil }
+        return bottom - top
+    }
+
+    /// `SILVICS_SELFTEST=wrapped-table-edge`：表格里的交互边缘（issue #79 P3）。
+    ///
+    /// 配 `SILVICS_SHOW=wrapped-table-demo` 启动。四步各拍一张，并把真值打到 stdout：
+    /// 1. 双击网格里的英文词 → 打印选区区间与高亮块数 → `wrapped-table-double-click`；
+    /// 2. 从第 1 格拖到第 3 格 → 打印选区与高亮块数 → `wrapped-table-drag`；
+    /// 3. 复制跨格选区 → 打印剪贴板长度与前 60 字；
+    /// 4. 在格子里按回车 / Tab → 打印正文长度与前 80 字（证明不崩）。
+    ///
+    /// 另先打一行组字判据的真值：`shouldRenderTableSource` 在「组字中」为 true、不在组字为 false。
+    /// 真实组字（拼音串上屏前的标记）没法自动造，所以只打判据，不拿它冒充「真输入法跑过」。
+    @MainActor
+    private static func runWrappedTableEdgeSelfTest(after delay: TimeInterval = 2.8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let textView = findEditorTextView(in: window.contentView!) else {
+                print("[wrapped-table-edge] 找不到编辑区")
+                fflush(stdout)
+                return
+            }
+            NSApp.setActivationPolicy(.regular)
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(textView)
+            textView.layoutSubtreeIfNeeded()
+
+            // 走 stdout 不走 `DebugLog`：那个文件多份临时 App 共用，日志会与别人的 run 交错。
+            func log(_ line: String) {
+                print("[wrapped-table-edge] \(line)")
+                fflush(stdout)
+            }
+            func fmt(_ value: CGFloat) -> String { String(format: "%.1f", value) }
+
+            let scroll = textView.enclosingScrollView
+            log("表格块=\(TableLayout.blocks(in: textView.string).count)"
+                + " 自绘=\(textView.wrappedTables.count)"
+                + " 正文列宽=\(Int(textView.columnTextWidth))"
+                + " hasHorizontalScroller=\(scroll?.hasHorizontalScroller ?? false)"
+                + " 窗口=\(Int(window.frame.width))x\(Int(window.frame.height))")
+
+            // 组字判据的真值：不靠输入法本身。
+            if let entry = textView.wrappedTables.first(where: { $0.table.columns.count >= 3 }),
+               let row = entry.table.rows.dropFirst().first {
+                let inside = NSRange(location: row.cells[0].sourceStart, length: 0)
+                let marked = EditorTextView.shouldRenderTableSource(
+                    block: entry.range, caret: inside, markedText: true
+                )
+                let idle = EditorTextView.shouldRenderTableSource(
+                    block: entry.range, caret: inside, markedText: false
+                )
+                log("组字判据：组字中露源码=\(marked) 没组字=\(idle)"
+                    + " （真组字没法自动造，这里只打纯函数真值）")
+            }
+
+            // ⓪ 先把多列表滚出来：8 列不撑开、12 列撑开（有横滚时再往右滚一下）。
+            if let wide = textView.wrappedTables.first(where: { $0.table.columns.count >= 12 }),
+               let wideFrame = textView.wrappedTableFrame(wide) {
+                let narrow = textView.wrappedTables.first(where: { $0.table.columns.count == 8 })
+                log("⓪ 多列兜底：8 列列宽=\(fmt(narrow?.table.columns.first?.width ?? -1))"
+                    + "（> 最小 \(fmt(TableWrap.minColumnWidth))，没被压到下限）"
+                    + " 12 列列宽=\(fmt(wide.table.columns.first?.width ?? -1))（= 最小列宽）"
+                    + " 12 列总宽=\(fmt(wide.table.size.width))"
+                    + " 正文列宽=\(Int(textView.columnTextWidth))"
+                    + " 12 列表框架=(x=\(fmt(wideFrame.minX)) y=\(fmt(wideFrame.minY))"
+                    + " w=\(fmt(wideFrame.width)))")
+                if let clip = scroll?.contentView {
+                    clip.scroll(to: NSPoint(x: 0, y: max(0, wideFrame.minY - 40)))
+                    scroll?.reflectScrolledClipView(clip)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                    capture("wrapped-table-12col")
+                    let clip = scroll?.contentView
+                    if let clip, let scroll, scroll.hasHorizontalScroller {
+                        clip.scroll(to: NSPoint(x: clip.bounds.origin.x + 80, y: clip.bounds.origin.y))
+                        scroll.reflectScrolledClipView(clip)
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                        log("⓪ 横滚：hasHorizontalScroller=\(scroll?.hasHorizontalScroller ?? false)"
+                            + " 滚到x=\(Int(scroll?.contentView.bounds.origin.x ?? 0))"
+                            + " 右缘渐隐=\(textView.horizontalOverflowRect == nil ? "无" : "有")")
+                        capture("wrapped-table-hscroll")
+                        // 回到顶部，后续步骤的坐标与截图才跟单测一致。
+                        if let clip = scroll?.contentView, let scroll {
+                            clip.scroll(to: NSPoint(x: 0, y: 0))
+                            scroll.reflectScrolledClipView(clip)
+                        }
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { runEdgeSteps() }
+                    }
+                }
+                return
+            }
+            runEdgeSteps()
+
+            /// ①–④ 四条交互（双击 / 拖选 / 复制 / 回车 Tab）。
+            @MainActor func runEdgeSteps() {
+            func point(in cell: WrappedCell, table: WrappedTable, frame: NSRect,
+                       row: WrappedRow, columnIndex: Int, offsetInCell: Int) -> NSPoint {
+                let column = table.columns[columnIndex]
+                let prefix = (cell.text as NSString).substring(
+                    with: NSRange(location: 0, length: min(offsetInCell, (cell.text as NSString).length))
+                )
+                return NSPoint(
+                    x: frame.minX + column.x + TableWrap.cellPaddingX
+                        + TableWrap.measure(prefix, font: table.font),
+                    y: frame.minY + row.top + TableWrap.cellPaddingY + table.lineHeight * 0.5
+                )
+            }
+
+            func mouse(_ type: NSEvent.EventType, at point: NSPoint, clicks: Int = 1) -> NSEvent? {
+                NSEvent.mouseEvent(
+                    with: type, location: textView.convert(point, to: nil),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil,
+                    eventNumber: 1, clickCount: clicks, pressure: 1
+                )
+            }
+
+            // ① 双击网格里的英文词：找一格含 "wrapped table" 的单元格。
+            guard let target = textView.wrappedTables.first(where: { entry in
+                entry.table.rows.contains { row in row.cells.contains { $0.text.contains("wrapped table") } }
+            }), let frame = textView.wrappedTableFrame(target) else {
+                log("演示正文里没有含「wrapped table」的格子（先跑 SILVICS_SHOW=wrapped-table-demo）")
+                return
+            }
+            let table = target.table
+            guard let rowIndex = table.rows.firstIndex(where: { $0.cells.contains { $0.text.contains("wrapped table") } }),
+                  let columnIndex = table.rows[rowIndex].cells.firstIndex(where: { $0.text.contains("wrapped table") }
+                  ) else {
+                log("找不到那一格")
+                return
+            }
+            let cell = table.rows[rowIndex].cells[columnIndex]
+            let wordOffset = (cell.text as NSString).range(of: "table").location
+            guard wordOffset != NSNotFound else {
+                log("那一格里没有「table」")
+                return
+            }
+            let wordPoint = point(in: cell, table: table, frame: frame,
+                                  row: table.rows[rowIndex], columnIndex: columnIndex,
+                                  offsetInCell: wordOffset + 2)
+            if let event = mouse(.leftMouseDown, at: wordPoint, clicks: 2) {
+                textView.mouseDown(with: event)
+            }
+            let doubleSelection = textView.selectedRange()
+            log("① 双击选词：选区=\(NSStringFromRange(doubleSelection))"
+                + " 文本=《\((textView.string as NSString).substring(with: doubleSelection))》"
+                + " 高亮块数=\(textView.tableSelectionRects(for: doubleSelection).count)"
+                + " 该格源码=\(NSStringFromRange(NSRange(location: cell.sourceStart, length: (cell.text as NSString).length)))")
+            capture("wrapped-table-double-click")
+
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                // ② 从第 1 格拖到第 3 格（同一行）。
+                guard let row = table.rows.dropFirst().first, table.columns.count >= 3,
+                      row.cells.count >= 3 else {
+                    log("没有可拖的表行")
+                    return
+                }
+                let start = point(in: row.cells[0], table: table, frame: frame,
+                                  row: row, columnIndex: 0, offsetInCell: 0)
+                let endPoint = point(in: row.cells[2], table: table, frame: frame,
+                                     row: row, columnIndex: 2, offsetInCell: 2)
+                if let down = mouse(.leftMouseDown, at: start),
+                   let drag = mouse(.leftMouseDragged, at: endPoint) {
+                    textView.mouseDown(with: down)
+                    textView.mouseDragged(with: drag)
+                }
+                let dragged = textView.selectedRange()
+                let dragRects = textView.tableSelectionRects(for: dragged)
+                log("② 拖选跨格：选区=\(NSStringFromRange(dragged)) 长度=\(dragged.length)"
+                    + " 高亮块数=\(dragRects.count)"
+                    + " 首块=(x=\(fmt(dragRects.first?.minX ?? -1)) y=\(fmt(dragRects.first?.minY ?? -1)))"
+                    + " 选区含换行=\((textView.string as NSString).substring(with: dragged).contains("\n"))"
+                    + " 选区文本=《\((textView.string as NSString).substring(with: dragged))》")
+
+                // ③ 复制：剪贴板里应是源码。
+                textView.copy(nil)
+                let copied = NSPasteboard.general.string(forType: .string) ?? ""
+                log("③ 复制：剪贴板长度=\((copied as NSString).length)"
+                    + " 含 pipe=\(copied.contains("|"))"
+                    + " 前60字=《\((copied as NSString).substring(to: min(60, (copied as NSString).length)))》")
+                capture("wrapped-table-drag")
+
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
+                    // ④ 在格子里按回车 / Tab：走真实 keyDown → 命令链路。
+                    let before = (textView.string as NSString).length
+                    var caretRow = table.rows.dropFirst().first
+                    if let entry = textView.wrappedTables.first(where: { $0.range == target.range }),
+                       let alive = entry.table.rows.dropFirst().first {
+                        caretRow = alive
+                    }
+                    let caret = (caretRow?.cells.first?.sourceStart ?? 0) + 1
+                    textView.setSelectedRange(NSRange(location: min(caret, max(before - 1, 0)), length: 0))
+                    for (name, characters, keyCode) in [("回车", "\r", UInt16(36)), ("Tab", "\t", UInt16(48))] {
+                        guard let event = NSEvent.keyEvent(
+                            with: .keyDown, location: .zero, modifierFlags: [],
+                            timestamp: ProcessInfo.processInfo.systemUptime,
+                            windowNumber: window.windowNumber, context: nil,
+                            characters: characters, charactersIgnoringModifiers: characters,
+                            isARepeat: false, keyCode: keyCode
+                        ) else { continue }
+                        textView.keyDown(with: event)
+                        let text = textView.string as NSString
+                        let head = text.substring(to: min(80, text.length))
+                        log("④ 按\(name)：正文长度=\(text.length)（按前 \(before)）"
+                            + " 选区=\(NSStringFromRange(textView.selectedRange()))"
+                            + " 前80字=《\(head.replacingOccurrences(of: "\\n", with: "⏎"))》")
+                    }
+                    fflush(stdout)
+                }
+            }
             }
         }
     }

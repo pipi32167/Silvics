@@ -546,6 +546,8 @@ final class EditorTextView: NSTextView {
             needsDisplay = true
             // 复选框在源码模式下不画、切回来要补上（不能只靠 needsDisplay 等下一次布局）。
             relayoutTodoCheckboxes()
+            // 源码模式下表格走旧渲染，自绘插入点 / 选区全部退出。
+            refreshTableCaretState()
         }
     }
 
@@ -573,6 +575,586 @@ final class EditorTextView: NSTextView {
     /// 由 `Coordinator` 接上做局部重排；在 `layout()` / `setFrameSize` 里触发，
     /// 所以回调里不能直接改属性存储（下一轮 runloop 再做）。
     var onImageWidthChanged: ((CGFloat) -> Void)?
+
+    /// 渲染态自绘的换行表：源码块区间 + 一次算好的几何（issue #79 P2a）。
+    ///
+    /// 与 `codeBlockRanges` 同一套：`restyle` 里算一次就存下，绘制时不再现算。
+    var wrappedTables: [(range: NSRange, table: WrappedTable)] = [] {
+        didSet {
+            if oldValue.map(\.range) != wrappedTables.map(\.range) { needsDisplay = true }
+            refreshTableCaretState()
+        }
+    }
+
+    /// 表格渲染态折殁成自绘换行表（issue #79）。
+    ///
+    /// 关掉时整条路径回到改动前：kern 对齐 + 撑开列宽 + 横向滚动。
+    /// 默认值读 `SILVICS_TABLE_WRAP=0`（仅 DEBUG）；测试直接设这个属性做前后对照。
+    var tableWrapEnabled: Bool = EditorTextView.defaultTableWrapEnabled {
+        didSet {
+            guard oldValue != tableWrapEnabled else { return }
+            needsDisplay = true
+            // 换行表接管了「宽表撑开列宽」（issue #78）：来回切一次，列宽要跟着回去。
+            updateColumnLayout()
+            refreshTableCaretState()
+        }
+    }
+
+    /// 默认是否把表格画成换行后的样子。`SILVICS_TABLE_WRAP=0` 关掉：
+    /// 同一份二进制能拍「改动前 / 改动后」两张对照图（与 `SILVICS_NO_WIDE_TABLE` 同一手法）。
+    static let defaultTableWrapEnabled: Bool = {
+        #if DEBUG
+        return ProcessInfo.processInfo.environment["SILVICS_TABLE_WRAP"] != "0"
+        #else
+        return true
+        #endif
+    }()
+
+    /// 这一块表格是否走旧渲染（露源码、kern 对齐）。
+    ///
+    /// P2b 起只剩两种情况，其余（光标在格子里、跨格选区、拖选）一律自绘：
+    /// 1. 源码模式（⌘/）；
+    /// 2. 该块里有输入法组字（`markedText` 为真且选区落在块内）。
+    ///
+    /// 组字例外是硬性要求，不是偷懒：组字标记（拼音串、候选窗锚点）必须落在真实字符位置上。
+    /// 整块被折殁成 0.1 pt 之后，用户看不到自己在打什么，输入法候选框也没处可锚。
+    /// 判据抽成纯函数，单测里造不出真的 `hasMarkedText()`（见 `Issue79TableCaretTests`）。
+    static func shouldRenderTableSource(block: NSRange, caret: NSRange?, markedText: Bool) -> Bool {
+        guard markedText, let caret else { return false }
+        return contains(block, caret)
+    }
+
+    /// `range` 是否整段落在 `block` 里（空区间按点判）。
+    static func contains(_ block: NSRange, _ range: NSRange) -> Bool {
+        guard block.length > 0, range.location >= block.location else { return false }
+        return range.location + max(range.length, 0) <= block.location + block.length
+    }
+
+    /// 两个区间是否相交；`other` 为空区间时按「点是否落在里面」判（插入点也要算命中）。
+    static func intersects(_ range: NSRange, _ other: NSRange) -> Bool {
+        guard range.length > 0, other.location >= 0 else { return false }
+        let otherEnd = other.location + max(other.length, 1)
+        return other.location < range.location + range.length && range.location < otherEnd
+    }
+
+    func rendersWrappedTable(_ block: NSRange, expanded: Bool, selection: NSRange?, markedText: Bool = false) -> Bool {
+        guard tableWrapEnabled, !expanded else { return false }
+        return !Self.shouldRenderTableSource(block: block, caret: selection, markedText: markedText)
+    }
+
+    // MARK: - 自绘插入点与选区（issue #79 P2b）
+
+    /// 组字结束（上屏或取消）后要重排一次：把组字期间临时露出的表格源码折回去。
+    ///
+    /// `restyle` 在组字期间一律让路（I01–I04），所以「取消组字」这条路（`unmarkText`）
+    /// 不会带来任何正文变化，也就没人把这一块重新折殁。
+    var onCompositionEnded: (() -> Void)?
+
+    /// 组字期间临时露出源码的那一块（表格块区间）。非 nil 时说明属性被改成旧渲染了。
+    private var compositionRevealedBlock: NSRange?
+
+    /// 自绘插入点：当前要画的矩形（视图坐标）。nil = 不接管，交回系统。
+    private var caretBlinkRect: NSRect?
+    /// 闪烁相位：true = 亮。
+    private var caretBlinkOn = true
+    private var caretBlinkTimer: Timer?
+    /// 藏系统插入点之前它的颜色，恢复时写回（不要写死 `.labelColor`）。
+    private var tableCaretColor: NSColor = .labelColor
+
+    /// 清掉系统选区底色之前，`selectedTextAttributes` 的原值。nil = 现在没被改过。
+    private var savedSelectionAttributes: [NSAttributedString.Key: Any]?
+    /// 自绘选区用的颜色（就是被清掉之前那个 `.backgroundColor` 的原值）。
+    private var tableSelectionColor: NSColor?
+    /// 上一次画出的自绘选区矩形，用于只刷这些块。
+    private var lastSelectionRects: [NSRect] = []
+
+    private var caretWindowObservers: [NSObjectProtocol] = []
+    private var caretScrollObserver: NSObjectProtocol?
+
+    /// 当前这一帧真正走自绘的表格块：源码模式、以及块内有输入法组字的那一块都不算。
+    ///
+    /// 插入点、选区、绘制、命中全部只认这一份，免得出现「属性已回到旧渲染，
+    /// 自绘层还在按折行表画插入点 / 清选区底色」这种两套渲染叠在一起的状态。
+    var activeWrappedTables: [(range: NSRange, table: WrappedTable)] {
+        guard tableWrapEnabled, !showsSource, !wrappedTables.isEmpty else { return [] }
+        let selection = selectedRange()
+        let marked = hasMarkedText()
+        return wrappedTables.filter {
+            rendersWrappedTable($0.range, expanded: showsSource, selection: selection, markedText: marked)
+        }
+    }
+
+    /// 一张自绘表格在视图坐标里的框架。绘制、命中、插入点、选区都从这里取同一份坐标。
+    ///
+    /// 纵向取整块源码区间的 `verticalExtent`（块高由最后一段撑到表格高，见 `applyWrappedTables`），
+    /// 横向从正文列左缘起。取不到排版结果时返回 nil（视口外且还没排版的块）。
+    func wrappedTableFrame(_ entry: (range: NSRange, table: WrappedTable)) -> NSRect? {
+        guard !entry.table.rows.isEmpty, !entry.table.columns.isEmpty,
+              entry.table.size.height > 0 else { return nil }
+        guard let extent = verticalExtent(of: entry.range) else { return nil }
+        let origin = textContainerOrigin
+        let padding = textContainer?.lineFragmentPadding ?? 5
+        return NSRect(
+            x: origin.x + padding,
+            y: origin.y + extent.top,
+            width: entry.table.size.width,
+            height: entry.table.size.height
+        )
+    }
+
+    /// 渲染态表格块里、光标偏移所在的那张表。
+    func wrappedTableEntry(containing index: Int) -> (range: NSRange, table: WrappedTable)? {
+        guard index >= 0 else { return nil }
+        for entry in activeWrappedTables {
+            let end = entry.range.location + entry.range.length
+            guard index >= entry.range.location, index <= end else { continue }
+            return entry
+        }
+        return nil
+    }
+
+    /// 源码偏移 → 自绘插入点的视图坐标矩形。偏移不在渲染态表格块里时返回 nil。
+    ///
+    /// 单元格首尾空白（pipe 两侧的空格）不参与排版，`caretRect(for:)` 对它们返回 nil：
+    /// 这里前后各找一个能画的位置。宁可差一个字，也不能「藏了系统插入点却没画自己的」。
+    func tableCaretRect(at index: Int) -> NSRect? {
+        guard let entry = wrappedTableEntry(containing: index) else { return nil }
+        guard let frame = wrappedTableFrame(entry) else { return nil }
+        for candidate in caretCandidates(index: index, in: entry.range) {
+            guard let local = entry.table.caretRect(for: candidate) else { continue }
+            return NSRect(
+                x: frame.minX + local.minX,
+                y: frame.minY + local.minY,
+                width: local.width,
+                height: local.height
+            )
+        }
+        return nil
+    }
+
+    /// 插入点的候选偏移：自己 → 往前逐字 → 往后逐字。空白区间只有靠前后邻字才量得到 x。
+    private func caretCandidates(index: Int, in block: NSRange) -> [Int] {
+        var out = [index]
+        var back = index - 1
+        while back >= block.location, out.count < 40 {
+            out.append(back)
+            back -= 1
+        }
+        var forward = index + 1
+        let end = block.location + block.length
+        while forward <= end, out.count < 80 {
+            out.append(forward)
+            forward += 1
+        }
+        return out
+    }
+
+    /// 源码区间 → 自绘选区矩形（视图坐标）。只给落在渲染态表格块里的部分。
+    func tableSelectionRects(for range: NSRange) -> [NSRect] {
+        guard range.length > 0 else { return [] }
+        var out: [NSRect] = []
+        for entry in activeWrappedTables {
+            guard Self.intersects(entry.range, range) else { continue }
+            guard let frame = wrappedTableFrame(entry) else { continue }
+            for rect in entry.table.selectionRects(for: range) {
+                out.append(rect.offsetBy(dx: frame.minX, dy: frame.minY))
+            }
+        }
+        return out
+    }
+
+    /// 选区是否与任一渲染态表格块相交：相交时系统那份被清掉，由本视图整条自绘。
+    var tableSelectionActive: Bool {
+        let active = activeWrappedTables
+        guard !active.isEmpty else { return false }
+        for value in selectedRanges where value.rangeValue.length > 0 {
+            for entry in active where Self.intersects(entry.range, value.rangeValue) {
+                return true
+            }
+        }
+        return false
+    }
+
+    /// 整条选区的自绘矩形：表格块内用 `WrappedTable.selectionRects`，块外用 TextKit 的视觉行。
+    func tableSelectionDrawRects() -> [NSRect] {
+        guard tableSelectionActive else { return [] }
+        let origin = textContainerOrigin
+        var out: [NSRect] = []
+        for value in selectedRanges {
+            let range = value.rangeValue
+            guard range.length > 0 else { continue }
+            out.append(contentsOf: tableSelectionRects(for: range))
+            for piece in rangesOutsideWrappedTables(range) {
+                for rect in selectionSegmentRects(piece) {
+                    out.append(rect.offsetBy(dx: origin.x, dy: origin.y))
+                }
+            }
+        }
+        return out
+    }
+
+    /// 区间里不属于任何渲染态表格块的那几段（交给 TextKit 量视觉行）。
+    private func rangesOutsideWrappedTables(_ range: NSRange) -> [NSRange] {
+        var pieces: [NSRange] = []
+        var cursor = range.location
+        let end = range.location + range.length
+        let blocks = activeWrappedTables.map(\.range)
+            .filter { $0.length > 0 && $0.location < end && cursor < $0.location + $0.length }
+            .sorted { $0.location < $1.location }
+        for block in blocks {
+            if block.location > cursor {
+                pieces.append(NSRange(location: cursor, length: min(block.location, end) - cursor))
+            }
+            cursor = max(cursor, block.location + block.length)
+            if cursor >= end { break }
+        }
+        if cursor < end { pieces.append(NSRange(location: cursor, length: end - cursor)) }
+        return pieces.filter { $0.length > 0 }
+    }
+
+    /// TextKit 2 的选区矩形（容器坐标，每视觉行一块）。纯查询，行不用自己算。
+    private func selectionSegmentRects(_ range: NSRange) -> [NSRect] {
+        guard let manager = textLayoutManager, let storage = textStorage,
+              range.length > 0, range.location >= 0,
+              range.location + range.length <= storage.length else { return [] }
+        let document = manager.documentRange
+        guard let start = manager.location(document.location, offsetBy: range.location),
+              let end = manager.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end) else { return [] }
+        manager.ensureLayout(for: textRange)
+        var out: [NSRect] = []
+        manager.enumerateTextSegments(in: textRange, type: .selection, options: []) { _, frame, _, _ in
+            out.append(frame)
+            return true
+        }
+        return out
+    }
+
+    /// 重算「插入点与选区要不要自己画」，并同步系统那份的可见性。
+    ///
+    /// 幂等，可以重复调。三处调用：选区变化、重排结束、源码模式 / 换行开关切换。
+    func refreshTableCaretState() {
+        updateTableSelectionAttributes()
+        let caret = selectedRange()
+        let rect = caret.length == 0 ? tableCaretRect(at: caret.location) : nil
+        if let rect {
+            // 只有在真的能画出自己的插入点时才藏系统那个：宁可两个都露，也不能一个都没有。
+            if insertionPointColor != .clear {
+                tableCaretColor = insertionPointColor
+                insertionPointColor = .clear
+            }
+            if rect != caretBlinkRect {
+                invalidateCaretArea(caretBlinkRect)
+                caretBlinkRect = rect
+                caretBlinkOn = true
+                invalidateCaretArea(rect)
+            }
+            startCaretBlinkTimer()
+        } else {
+            if insertionPointColor == .clear { insertionPointColor = tableCaretColor }
+            invalidateCaretArea(caretBlinkRect)
+            caretBlinkRect = nil
+            stopCaretBlinkTimer()
+        }
+        let rects = tableSelectionDrawRects()
+        if rects != lastSelectionRects {
+            for rect in lastSelectionRects { setNeedsDisplay(rect.insetBy(dx: -2, dy: -2)) }
+            for rect in rects { setNeedsDisplay(rect.insetBy(dx: -2, dy: -2)) }
+            lastSelectionRects = rects
+        }
+    }
+
+    /// 选区与渲染态表格相交时清掉系统选区底色，恢复时把原值原样写回。
+    ///
+    /// 只清 `.backgroundColor`，`.foregroundColor` 保留：系统选区本来就只改底色，
+    /// 顺手把字色也抹掉就变成「选中之后看不见字」。
+    private func updateTableSelectionAttributes() {
+        if tableSelectionActive {
+            guard savedSelectionAttributes == nil else { return }
+            let saved = selectedTextAttributes
+            savedSelectionAttributes = saved
+            tableSelectionColor = saved[.backgroundColor] as? NSColor ?? .selectedTextBackgroundColor
+            var cleared = saved
+            cleared[.backgroundColor] = NSColor.clear
+            selectedTextAttributes = cleared
+        } else if let saved = savedSelectionAttributes {
+            selectedTextAttributes = saved
+            savedSelectionAttributes = nil
+            tableSelectionColor = nil
+        }
+    }
+
+    /// 选区变了、滚动、切换笔记、窗口得失焦点：闪烁相位重置到「亮」，并重算接管状态。
+    func resetTableCaretBlink() {
+        caretBlinkOn = true
+        invalidateCaretArea(caretBlinkRect)
+        refreshTableCaretState()
+    }
+
+    private func invalidateCaretArea(_ rect: NSRect?) {
+        guard let rect else { return }
+        setNeedsDisplay(rect.insetBy(dx: -3, dy: -3))
+    }
+
+    private func startCaretBlinkTimer() {
+        guard caretBlinkTimer == nil else { return }
+        let timer = Timer(timeInterval: 0.5, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.toggleCaretBlink() }
+        }
+        // 滚轮、拖选都在 tracking / eventTracking 模式下跑：只挂 `.default` 的话一闪就停。
+        RunLoop.main.add(timer, forMode: .common)
+        caretBlinkTimer = timer
+    }
+
+    private func stopCaretBlinkTimer() {
+        caretBlinkTimer?.invalidate()
+        caretBlinkTimer = nil
+    }
+
+    /// 只重绘插入点那一小块，不整块刷新。
+    private func toggleCaretBlink() {
+        guard caretBlinkRect != nil else { return }
+        caretBlinkOn.toggle()
+        invalidateCaretArea(caretBlinkRect)
+    }
+
+#if DEBUG
+    /// 仅 DEBUG 取证：终端里直接启动时窗口拿不到 key（`NSApp.isActive` 恒 false），
+    /// 自绘插入点会按设计不出现。自检用它补一张「插入点长什么样」的图，
+    /// 并在日志里写明原因 —— 不拿它冒充「窗口是 key」。
+    var debugForceTableCaretVisible = false
+#endif
+
+    /// 自绘插入点：2 pt 竖线，高度取该视觉行行高。
+    ///
+    /// 只在窗口是 key、自己是第一响应者、选区为空时露：否则两个插入点（系统那个被藏了）
+    /// 会在失焦窗口里留下一条不会闪的竖线。
+    private func drawTableCaret() {
+        guard let rect = caretBlinkRect, caretBlinkOn, isEditable,
+              window?.firstResponder === self, selectedRange().length == 0 else { return }
+        var windowIsActive = window?.isKeyWindow == true
+        #if DEBUG
+        windowIsActive = windowIsActive || debugForceTableCaretVisible
+        #endif
+        guard windowIsActive else { return }
+        let bar = NSRect(x: rect.minX, y: rect.minY + 1, width: 2, height: max(rect.height - 2, 2))
+        tableCaretColor.setFill()
+        bar.fill()
+    }
+
+    /// 自绘选区：画在表格文字下面、底色上面，圆角 2 pt。
+    private func drawTableSelection() {
+        guard let color = tableSelectionColor, tableSelectionActive else { return }
+        let rects = tableSelectionDrawRects()
+        guard !rects.isEmpty else { return }
+        color.setFill()
+        for rect in rects {
+            NSBezierPath(roundedRect: rect, xRadius: 2, yRadius: 2).fill()
+        }
+    }
+
+    /// 点 → 源码偏移：命中渲染态表格就用自绘几何反查，其余交给 TextKit。
+    ///
+    /// 不接管的话，点在格子里拿到的是那条 1 pt 折殁行的行首（整块源码的起点），
+    /// 光标就永远落在表格第一行的第一个字符上。
+    override func characterIndexForInsertion(at point: NSPoint) -> Int {
+        if let index = wrappedTableCharacterIndex(at: point) { return index }
+        return super.characterIndexForInsertion(at: point)
+    }
+
+    /// 点 → 源码偏移（只查渲染态表格）。点不在任何表里返回 nil。
+    func wrappedTableCharacterIndex(at point: NSPoint) -> Int? {
+        for entry in activeWrappedTables {
+            guard let frame = wrappedTableFrame(entry), frame.contains(point) else { continue }
+            let local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+            if let index = entry.table.characterIndex(at: local) { return index }
+        }
+        return nil
+    }
+
+    // MARK: - 表格里的双击 / 三击 / 拖选（issue #79 P3）
+
+    /// 双击 / 三击落在渲染态表格里：返回源码选区（双击选词、三击选整行）。
+    ///
+    /// 不走 TextKit：那一块源码被折成 1 pt、字符全压到 0 宽，系统按 TextKit 算出来的选区
+    /// 落在整块源码的起止两端（双击会选中半张表），跟屏幕上看到的格子对不上。
+    /// 判据抽在这里，测试直接调，不必造鼠标跟踪循环。
+    func wrappedTableSelectionRange(at point: NSPoint, clickCount: Int) -> NSRange? {
+        guard clickCount >= 2, isEditable else { return nil }
+        for entry in activeWrappedTables {
+            guard let frame = wrappedTableFrame(entry), frame.contains(point) else { continue }
+            let local = CGPoint(x: point.x - frame.minX, y: point.y - frame.minY)
+            guard let index = entry.table.characterIndex(at: local) else { continue }
+            if clickCount >= 3 { return entry.table.sourceRowRange(at: index) }
+            return entry.table.wordRange(at: index)
+        }
+        return nil
+    }
+
+    /// 这一次按下是不是落在渲染态表格里（拖选的起点）。
+    ///
+    /// - 双击 / 三击：直接落选区，不进拖选（三击之后不再向外扩）；
+    /// - 单击：放插入点，记下拖选起点，交给 `mouseDragged` 逐事件重算。
+    ///
+    /// 返回 true 时**不调 `super`**：一调就进 NSTextView 自己的跟踪循环，而它按折殁后的
+    /// 1 pt 行算命中，拖选跨格会选中整张表。
+    private func handleWrappedTableMouseDown(_ event: NSEvent, at point: NSPoint) -> Bool {
+        guard isEditable, let index = wrappedTableCharacterIndex(at: point) else { return false }
+        window?.makeFirstResponder(self)
+        if event.clickCount >= 2, let range = wrappedTableSelectionRange(at: point, clickCount: event.clickCount) {
+            tableDragAnchor = nil
+            setSelectedRange(range)
+            return true
+        }
+        tableDragAnchor = index
+        setSelectedRange(NSRange(location: index, length: 0))
+        return true
+    }
+
+    /// 从表格里起手的拖选：每个拖动事件按落点重算一次，跨格 / 跨行 / 拖出表格都成立。
+    ///
+    /// 落点用 `characterIndexForInsertion`：表格内走自绘几何，表格外交回 TextKit，
+    /// 所以从第 1 格拉到表格下面的正文也能正常选出中间那一段。
+    override func mouseDragged(with event: NSEvent) {
+        guard let anchor = tableDragAnchor else {
+            super.mouseDragged(with: event)
+            return
+        }
+        let point = convert(event.locationInWindow, from: nil)
+        let length = (string as NSString).length
+        let current = min(max(characterIndexForInsertion(at: point), 0), length)
+        let range = current >= anchor
+            ? NSRange(location: anchor, length: current - anchor)
+            : NSRange(location: current, length: anchor - current)
+        setSelectedRange(range)
+        // 拖到视口边缘要跟着滚，否则长表拖不到头。
+        scrollRangeToVisible(range)
+    }
+
+    override func mouseUp(with event: NSEvent) {
+        if tableDragAnchor != nil {
+            tableDragAnchor = nil
+            return
+        }
+        super.mouseUp(with: event)
+    }
+
+    /// 上一次在渲染态表格里按下的源码偏移（拖选的锚点）。nil = 这次拖选不是表格起的头。
+    private var tableDragAnchor: Int?
+
+    /// 光标 / 选区落在渲染态表格块里时，把自绘几何滚进可视区，别让 TextKit 去滚那条 1 pt 折殁行。
+    ///
+    /// TextKit 眼里这一块只有 1 pt 高：它按折殁行算滚动，结果是把整张表的上沿（或下沿）
+    /// 顶出视口，看起来就是「点一下表格页面跳到别处」。
+    override func scrollRangeToVisible(_ range: NSRange) {
+        if let rect = wrappedTableScrollRect(for: range) {
+            scrollToVisible(rect)
+            return
+        }
+        super.scrollRangeToVisible(range)
+    }
+
+    /// 需要滚进可视区的自绘矩形。空区间（插入点）取插入点那一格，非空取选区各块的并集。
+    private func wrappedTableScrollRect(for range: NSRange) -> NSRect? {
+        guard !activeWrappedTables.isEmpty else { return nil }
+        if range.length == 0 { return tableCaretRect(at: range.location) }
+        var union: NSRect?
+        for rect in tableSelectionRects(for: range) {
+            union = union.map { $0.union(rect) } ?? rect
+        }
+        return union
+    }
+
+    // MARK: 组字例外
+
+    /// 组字开始：这一块临时退回旧渲染（源码可见）。
+    ///
+    /// 不能走 `restyle`：它在组字期间一律让路（I01–I04）。这里只把这一块的属性
+    /// 换成旧渲染那一套（`TableLayout.attributes(expanded: true)`），不重排全篇。
+    private func revealTableSourceForComposition() {
+        guard tableWrapEnabled, !showsSource, !wrappedTables.isEmpty,
+              let storage = textStorage else { return }
+        let text = string
+        let selection = selectedRange()
+        guard let block = TableLayout.blocks(in: text)
+            .first(where: { Self.contains($0.range, selection) }) else { return }
+        guard wrappedTables.contains(where: { $0.range == block.range }) else { return }
+        storage.beginEditing()
+        for item in TableLayout.attributes(for: block, in: text, caretParagraph: nil, expanded: true) {
+            let length = storage.length
+            guard item.range.location >= 0, item.range.location + item.range.length <= length else { continue }
+            storage.addAttributes(item.attributes, range: item.range)
+        }
+        storage.endEditing()
+        compositionRevealedBlock = block.range
+        needsDisplay = true
+        // 这一块已经回到旧渲染：插入点与选区交还系统，否则组字标记里的光标是隐藏的。
+        refreshTableCaretState()
+    }
+
+    /// 组字结束后把那一块折回去（取消组字时没有正文变化，没人会替我们重排）。
+    private func scheduleRestoreAfterComposition() {
+        guard compositionRevealedBlock != nil else { return }
+        compositionRevealedBlock = nil
+        DispatchQueue.main.async { [weak self] in self?.onCompositionEnded?() }
+    }
+
+    /// 窗口得失焦点、换窗口、滚动都要跟着调插入点：观察者挂在当前窗口与 clipView 上。
+    private func observeTableCaretEnvironment() {
+        let center = NotificationCenter.default
+        for token in caretWindowObservers { center.removeObserver(token) }
+        caretWindowObservers.removeAll()
+        if let token = caretScrollObserver {
+            center.removeObserver(token)
+            caretScrollObserver = nil
+        }
+        guard let window else {
+            stopCaretBlinkTimer()
+            return
+        }
+        for name in [NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification] {
+            caretWindowObservers.append(center.addObserver(forName: name, object: window, queue: .main) { [weak self] _ in
+                self?.resetTableCaretBlink()
+            })
+        }
+        if let clip = enclosingScrollView?.contentView {
+            clip.postsBoundsChangedNotifications = true
+            caretScrollObserver = center.addObserver(
+                forName: NSView.boundsDidChangeNotification, object: clip, queue: .main
+            ) { [weak self] _ in
+                self?.resetTableCaretBlink()
+            }
+        }
+    }
+
+    override func becomeFirstResponder() -> Bool {
+        let accepted = super.becomeFirstResponder()
+        if accepted { resetTableCaretBlink() }
+        return accepted
+    }
+
+    override func resignFirstResponder() -> Bool {
+        let accepted = super.resignFirstResponder()
+        if accepted { resetTableCaretBlink() }
+        return accepted
+    }
+
+    /// 插入点观察者 / 闪烁定时器的收尾（`deinit` 在下一个重写里）。
+    fileprivate func tearDownTableCaret() {
+        caretBlinkTimer?.invalidate()
+        caretBlinkTimer = nil
+        let center = NotificationCenter.default
+        for token in caretWindowObservers { center.removeObserver(token) }
+        caretWindowObservers.removeAll()
+        if let token = caretScrollObserver { center.removeObserver(token) }
+        caretScrollObserver = nil
+    }
+
+    /// 正文列宽变了：换行表的折行宽度跟着变，块高已烧进段落属性，得重排一次。
+    ///
+    /// 与 `onImageWidthChanged` 同一套：可能从 `layout()` 的调用链里触发，
+    /// 所以回调只能排到下一轮 runloop 去做（不在重排途中改属性存储）。
+    var onColumnWidthChanged: ((CGFloat) -> Void)?
 
     // MARK: 正文列宽（issue #57）
 
@@ -651,22 +1233,34 @@ final class EditorTextView: NSTextView {
     /// 但只有极端单元格会撞上限，4–6 列的调研表整表都装得下。
     static let wideTableCapFactor: CGFloat = 2.5
 
-    /// 这一篇里最宽的表格要多宽（issue #78）。不撑开的三种情形一律返回 0：
+    /// 这一篇里最宽的表格要多宽（issue #78 / #79 P3）。不撑开的三种情形一律返回 0：
     /// 紧凑模式（AI 气泡）、自动高度、用户关掉列宽上限。
     ///
+    /// 两种口径：
+    /// - 换行表（默认）：列数 × 最小列宽仍超过 `available`（正文列文字宽）时，折行也塞不进去，
+    ///   撑开到 `TableWrap.fittingWidth`（上限 34 em × 2.5）并开横滚；4–6 列返回 0，不撑开。
+    /// - 旧渲染（`tableWrapEnabled = false`）：按表格自然宽撑开，与改动前一致。
+    ///
     /// 表格块走 `EditorStylePlan` 的缓存（按正文原文全等命中），不为量宽度再扫一遍全篇。
-    private func wideTableWidth(cap: CGFloat) -> CGFloat {
+    private func wideTableWidth(cap: CGFloat, available: CGFloat) -> CGFloat {
         guard managesColumnWidth, limitsLineWidth else { return 0 }
         #if DEBUG
         // 取证开关：同一份二进制拍「修复前 / 修复后」两张对照图（issue #78）。
-        // 只影响列宽楐开，不改正文、不改表格渲染，不影响正常启动。
+        // 只影响列宽撑开，不改正文、不改表格渲染，不影响正常启动。
         if ProcessInfo.processInfo.environment["SILVICS_NO_WIDE_TABLE"] == "1" { return 0 }
         #endif
         let text = textStorage?.string ?? string
         guard !text.isEmpty else { return 0 }
         let blocks = EditorStylePlan.plan(for: text).tables
         guard !blocks.isEmpty else { return 0 }
-        return min(TableLayout.widestTableWidth(blocks, in: text), cap * Self.wideTableCapFactor)
+        let capped = cap * Self.wideTableCapFactor
+        guard tableWrapEnabled else {
+            return min(TableLayout.widestTableWidth(blocks, in: text), capped)
+        }
+        // 兜底判据只有一处：`TableWrap.fittingWidth`（纯函数，可单测）。
+        // 不撑开时它原样返回 available，这里换成 0：`updateColumnLayout` 拿它跟正常列宽取 max。
+        let fitting = TableWrap.fittingWidth(for: blocks, availableWidth: available, cap: capped)
+        return fitting > available + 0.5 ? fitting : 0
     }
 
     /// 撑开 / 收回横向滚动与 frame 宽度（issue #78）。
@@ -739,8 +1333,10 @@ final class EditorTextView: NSTextView {
         let cap = AppearanceSettings.columnCap(bodySize: Double(Theme.bodySize))
         // 34 em 的承诺：窗口装不下就退化成可用宽。
         let normalWidth = limitsLineWidth ? min(cap, available) : available
-        // 宽表需要宽（issue #78）：只有主编辑区 + 列宽上限生效时才算，其余三种情形恒为 0。
-        let tableWidth = wideTableWidth(cap: cap)
+        // 宽表需要宽（issue #78 / #79 P3）：只有主编辑区 + 列宽上限生效时才算，其余三种情形恒为 0。
+        // 判据拿 `normalWidth` 比：那才是这张表真的能用的文字宽（窗口很宽时可用宽比 34 em 大，
+        // 拿可用宽比会把「12 列塞不进 561 pt」漏掉）。
+        let tableWidth = wideTableWidth(cap: cap, available: normalWidth)
         let textWidth = max(normalWidth, tableWidth)
         // 关掉上限时容器宽取整数值 `可见宽 − 2 × 基础留白`，与改动前 widthTracksTextView 的结果一致。
         let containerWidth = limitsLineWidth
@@ -756,6 +1352,8 @@ final class EditorTextView: NSTextView {
         let insetChanged = abs(textContainerInset.width - side) > 0.5
             || abs(textContainerInset.height - inset.height) > 0.5
         // 文字宽是无条件算出来的真值，即使容器已经是这个宽（`NSTextView` 自己跟随时也可能恰好相等）。
+        let textWidthChanged = abs(textWidth - columnTextWidth) > 0.5
+        if textWidthChanged { onColumnWidthChanged?(textWidth) }
         columnTextWidth = textWidth
 
         #if DEBUG
@@ -868,11 +1466,15 @@ final class EditorTextView: NSTextView {
         installModifierMonitor()
         // 新视图进窗口时按当前 ⌘ 状态把 cursor rect 注册一次。
         window?.invalidateCursorRects(for: self)
+        // 自绘插入点（issue #79 P2b）：换窗口要重挂 key / 滚动的观察者。
+        observeTableCaretEnvironment()
+        refreshTableCaretState()
     }
 
     deinit {
         if let scrollObserver { NotificationCenter.default.removeObserver(scrollObserver) }
         if let modifierMonitor { NSEvent.removeMonitor(modifierMonitor) }
+        tearDownTableCaret()
     }
 
     /// 监听 ⌘ 的按下与松开。
@@ -1337,6 +1939,7 @@ final class EditorTextView: NSTextView {
         drawThematicBreakRules()
         drawInlineCodeBackgrounds()
         drawTableGrid()
+        drawWrappedTables()
         drawInlineImages()
         drawListDecorations()
         drawTrailingWhitespace(in: rect)
@@ -1674,6 +2277,13 @@ final class EditorTextView: NSTextView {
         var segments: [(CGFloat, CGFloat, CGFloat, CGFloat)] = []  // x1, y1, x2, y2
 
         for block in tableBlocks {
+            // 自绘换行表由 `drawWrappedTables()` 负责：它的源码行已被压成 1 pt，
+            // 再按 pipe 位置画旧网格线毫无意义（issue #79 P2a）。
+            // 反过来，换成旧渲染（`tableWrapEnabled = false` / `SILVICS_TABLE_WRAP=0`）时
+            // 这里必须照旧画网格线，否则回退路径上整张表没有框线。
+            guard !rendersWrappedTable(
+                block.range, expanded: showsSource, selection: selectedRange(), markedText: hasMarkedText()
+            ) else { continue }
             guard block.rows.count >= 2 else { continue }
             var rowTops: [CGFloat] = []
             var rowBottoms: [CGFloat] = []
@@ -1712,6 +2322,112 @@ final class EditorTextView: NSTextView {
             path.line(to: NSPoint(x: segment.2, y: segment.3))
         }
         path.stroke()
+    }
+
+    // MARK: - 自绘换行表（issue #79 P2a）
+
+    /// 把渲染态的表格画成「折行后」的样子。
+    ///
+    /// 分四步走，中间给自绘选区留一层（issue #79 P2b）：
+    /// 表头底色 + 网格线 → 自绘选区 → 表格文字 → 自绘插入点。
+    /// 几何由 `restyle` 算好存在 `wrappedTables` 里，这里不现算（一次重绘要扫很多张表）。
+    private func drawWrappedTables() {
+        drawWrappedTableBackgrounds()
+        drawTableSelection()
+        drawWrappedTableTexts()
+        drawTableCaret()
+    }
+
+    /// 渲染态表格的底色与网格线。
+    private func drawWrappedTableBackgrounds() {
+        guard !wrappedTables.isEmpty else { return }
+        // 上下各放宽一屏外的余量：表格跨半个视口时不该被裁掉。
+        let visible = visibleRect.insetBy(dx: 0, dy: -40)
+        for entry in visibleWrappedTables(in: visible) {
+            guard let frame = wrappedTableFrame(entry) else { continue }
+            drawWrappedTableHeader(entry.table, in: frame)
+            drawWrappedTableGrid(entry.table, in: frame)
+        }
+    }
+
+    /// 渲染态表格的每格每行文字。
+    private func drawWrappedTableTexts() {
+        guard !wrappedTables.isEmpty else { return }
+        let visible = visibleRect.insetBy(dx: 0, dy: -40)
+        for entry in visibleWrappedTables(in: visible) {
+            guard let frame = wrappedTableFrame(entry) else { continue }
+            drawWrappedTableText(entry.table, in: frame)
+        }
+    }
+
+    /// 这一帧真的要画的表格（与 `visible` 相交、且这一块走自绘）。
+    private func visibleWrappedTables(
+        in visible: NSRect
+    ) -> [(range: NSRange, table: WrappedTable)] {
+        return activeWrappedTables.filter { entry in
+            guard !entry.table.rows.isEmpty, !entry.table.columns.isEmpty,
+                  entry.table.size.height > 0 else { return false }
+            guard let frame = wrappedTableFrame(entry) else { return false }
+            return frame.intersects(visible)
+        }
+    }
+
+    /// 表头行底色：与代码块同一档（`Theme.codeBackground`），让表头看得出是表头。
+    private func drawWrappedTableHeader(_ table: WrappedTable, in frame: NSRect) {
+        guard let header = table.rows.first, header.isHeader else { return }
+        Theme.codeBackground.setFill()
+        NSRect(
+            x: frame.minX,
+            y: frame.minY + header.top,
+            width: frame.width,
+            height: header.height
+        ).fill()
+    }
+
+    /// 网格线：外框 + 每列竖线 + 每行横线。
+    ///
+    /// 线位全取 `WrappedTable.horizontalRuleYs` / `verticalRuleXs`（纯函数，与断言同一份）：
+    /// 横线 = 外框上边 + 每行底边（`行数 + 1` 条），竖线 = 每列左缘 + 右外框（`列数 + 1` 条）。
+    /// 表头底线就是表头那一行的底边：它在表头与数据行之间那 6 pt 空档里，只画这一条，
+    /// 不再给数据行单独露一条（两条相距 6 pt 的线会被读成一条错位框）。
+    private func drawWrappedTableGrid(_ table: WrappedTable, in frame: NSRect) {
+        let path = NSBezierPath()
+        path.lineWidth = 1
+        let top = frame.minY
+        let bottom = frame.minY + table.size.height
+        let right = frame.minX + table.size.width
+        for x in table.verticalRuleXs {
+            path.move(to: NSPoint(x: frame.minX + x, y: top))
+            path.line(to: NSPoint(x: frame.minX + x, y: bottom))
+        }
+        for y in table.horizontalRuleYs {
+            path.move(to: NSPoint(x: frame.minX, y: frame.minY + y))
+            path.line(to: NSPoint(x: right, y: frame.minY + y))
+        }
+        Theme.tableBorder.setStroke()
+        path.stroke()
+    }
+
+    /// 表格文字：每格每行一个属性串，基线落在「行 top + `cellPaddingY` + ascender」。
+    ///
+    /// 本视图是 flipped，`draw(at:)` 把文字**顶部**放在给定 y，基线于是落在 y + ascender，
+    /// 与 `cellPaddingY` 的口径一致。宽度不裁：`TableWrap` 已保证每行不超过列宽。
+    private func drawWrappedTableText(_ table: WrappedTable, in frame: NSRect) {
+        for row in table.rows {
+            let font = row.isHeader ? Theme.tableHeaderFont : table.font
+            let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: Theme.text]
+            for (columnIndex, cell) in row.cells.enumerated() where columnIndex < table.columns.count {
+                guard !cell.isEmpty else { continue }
+                let x = frame.minX + table.columns[columnIndex].x + TableWrap.cellPaddingX
+                let ns = cell.text as NSString
+                for (lineIndex, line) in cell.lines.enumerated() where line.range.length > 0 {
+                    let y = frame.minY + row.top + TableWrap.cellPaddingY
+                        + CGFloat(lineIndex) * table.lineHeight
+                    NSAttributedString(string: ns.substring(with: line.range), attributes: attributes)
+                        .draw(at: NSPoint(x: x, y: y))
+                }
+            }
+        }
     }
 
     /// 某个字符在容器坐标里的 x（表格竖线定位用）。
@@ -1759,6 +2475,9 @@ final class EditorTextView: NSTextView {
             setSelectedRange(NSRange(location: paragraph.paragraphRange.location, length: 0))
             return
         }
+        // 渲染态表格：单击放插入点、双击选词、三击选整行，拖选交给 `mouseDragged`（issue #79 P3）。
+        if handleWrappedTableMouseDown(event, at: point) { return }
+        tableDragAnchor = nil
         super.mouseDown(with: event)
     }
 
@@ -2034,6 +2753,8 @@ final class EditorTextView: NSTextView {
     override func setMarkedText(_ string: Any, selectedRange: NSRange, replacementRange: NSRange) {
         isComposingText = true
         super.setMarkedText(string, selectedRange: selectedRange, replacementRange: replacementRange)
+        // 组字标记必须落在真实字符位置上：表格块被折殁成 0.1 pt 时这一块先退回旧渲染（issue #79 P2b）。
+        revealTableSourceForComposition()
         // 组合串本身就是正文的一部分：浮层位置要跟着它走，属性一律不动（issue #49）。
         // 不能等 `textDidChange`：组字是「进行中的编辑」，实测它不改正文通知（同 I01）。
         refreshDecorationsDuringComposition()
@@ -2042,6 +2763,8 @@ final class EditorTextView: NSTextView {
     override func unmarkText() {
         super.unmarkText()
         isComposingText = false
+        // 取消组字不改正文，`textDidChange` 不会来：这一块得自己折回去。
+        scheduleRestoreAfterComposition()
     }
 
     /// 组字期间只重算「装饰画在哪里」，不碰字符属性、不改光标段落。
@@ -2688,6 +3411,9 @@ struct NoteEditorView: NSViewRepresentable {
         private var lastQuoteMarks: [QuoteMark] = []
         /// 上一次算出来的表格块。光标换行时要在「露源码 / 渲染」之间切换。
         private var lastTableBlocks: [TableBlock] = []
+        /// 上一次走自绘换行表的块区间（issue #79 P2a）。光标进出表格块时它变了，要整篇重排：
+        /// 旧渲染与折殁态的块高差一整张表，只补字色会把表格叠成一团。
+        private var lastWrappedTableRanges: [NSRange] = []
         /// 上一次算出来的标题前缀区间（`#` 加其后空格）。光标换行时重算压宽。
         private var lastHeadingMarkers: [NSRange] = []
         /// 上一次的分桶依据，避免同段落内的每次光标移动都重设属性。
@@ -2934,6 +3660,13 @@ struct NoteEditorView: NSViewRepresentable {
             }
             textView.onImageWidthChanged = { [weak self] maxWidth in
                 self?.refitInlineImages(maxWidth: maxWidth)
+            }
+            textView.onColumnWidthChanged = { [weak self] _ in
+                self?.refitWrappedTables()
+            }
+            textView.onCompositionEnded = { [weak self] in
+                // 组字结束（尤其是取消）：把组字期间临时露出的表格源码折回去。
+                self?.restyle(force: true)
             }
             // 任务行复选框：正文不动，回调交给上层写任务笔记（§6.4）。
             textView.onTaskToggle = { [weak self] taskId, status in
@@ -3338,6 +4071,25 @@ struct NoteEditorView: NSViewRepresentable {
             }
             // 独占一段的本地图片：几何（预留行高与绘制矩形）由 `InlineImageLayout` 算。
             let imageParagraphs = inlineImageParagraphs(in: text, spans: spans, textView: textView)
+            // 渲染态自绘换行表（issue #79 P2a）：几何先算好，块高要靠它撑。
+            // P2b 起只剩源码模式与「块内有输入法组字」两种例外（`shouldRenderTableSource`），
+            // 光标 / 选区落在块里一律自绘。
+            let markedText = textView.hasMarkedText()
+            let wrappedTables: [(range: NSRange, table: WrappedTable)] = textView.tableWrapEnabled
+                ? tableBlocks.compactMap { block -> (range: NSRange, table: WrappedTable)? in
+                    guard textView.rendersWrappedTable(
+                        block.range, expanded: expanded, selection: caret, markedText: markedText
+                    ) else { return nil }
+                    return (block.range, TableWrap.layout(
+                        block: block,
+                        in: text,
+                        availableWidth: textView.currentLineWidth,
+                        font: Theme.tableFont
+                    ))
+                }
+                : []
+            var wrappedByRange: [NSRange: WrappedTable] = [:]
+            for entry in wrappedTables { wrappedByRange[entry.range] = entry.table }
 
             // 面板派生的排版（AI 气泡）用面板字号 / 段距排自己那一块：属性在这一段里就烧进存储，
             // 退出时外观原样还回去。主编辑区传进来的就是全局那份，这一步等于没做。
@@ -3351,8 +4103,10 @@ struct NoteEditorView: NSViewRepresentable {
                 // 标题前缀与列表标记同一套：隐藏态压到 0 宽（issue #8）。
                 applyHeadingMarkers(spans.headingMarkers, expanded: expanded, storage: storage)
                 // 表格先写等宽 + kern，`applyInline` 的加粗 / 斜体再叠在它上面。
+                // 自绘换行表的块在这里不写：它要等所有字体 / 颜色都写完之后整块折殁。
                 applyTables(
-                    tableBlocks, in: text, caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                    tableBlocks, in: text, skip: wrappedTables.map(\.range),
+                    caretParagraph: caretParagraph, expanded: expanded, storage: storage
                 )
                 applyInline(spans, storage, fullRange)
                 applyBlocks(
@@ -3385,6 +4139,9 @@ struct NoteEditorView: NSViewRepresentable {
                 applyInlineImages(
                     imageParagraphs, caretParagraph: caretParagraph, expanded: expanded, storage: storage
                 )
+                // 表格源码折殁也排最后（issue #79 P2a）：加粗 / 斜体 / 链接 / 行内标记都会往格子里
+                // 写字体与颜色，先写就会被后面覆盖，格子里又冒出一份看得见的源码。
+                applyWrappedTables(tableBlocks, wrapped: wrappedByRange, in: text, storage: storage)
                 // 紧凑排版（AI 气泡）：空行只当一个段间距，不给整行高度。
                 if parent.compact { applyCompactBlankLines(storage, codeBlocks: spans.codeBlocks) }
 
@@ -3399,6 +4156,7 @@ struct NoteEditorView: NSViewRepresentable {
             lastLineIndents = lineIndents
             lastQuoteMarks = quoteMarks
             lastTableBlocks = tableBlocks
+            lastWrappedTableRanges = wrappedTables.map(\.range)
             lastHeadingMarkers = spans.headingMarkers
             lastCaretParagraph = caretParagraph
             lastCaretKey = caret.map { "\($0.location)-\($0.length)" } ?? "none"
@@ -3420,6 +4178,8 @@ struct NoteEditorView: NSViewRepresentable {
             textView.setCollapsedPrefixes(CollapsedPrefix.ranges(in: scan), parsedFrom: text)
             textView.quoteMarks = quoteMarks
             textView.tableBlocks = tableBlocks
+            // 自绘几何：绘制时直接用，不现算。
+            textView.wrappedTables = wrappedTables
             textView.caretParagraph = caretParagraph
             textView.imageParagraphs = renderedImageParagraphs(
                 imageParagraphs, caretParagraph: caretParagraph, expanded: expanded
@@ -3436,6 +4196,8 @@ struct NoteEditorView: NSViewRepresentable {
             } : []
             textView.externalLinks = spans.externalLinks
             textView.mentionRanges = parent.mentions.map(\.range)
+            // 自绘插入点与选区（issue #79 P2b）：重排后几何变了，接管状态要重算。
+            textView.refreshTableCaretState()
         }
 
         /// 未链接提及：淡色点状下划线（设计文档 5.4）。
@@ -3670,6 +4432,22 @@ struct NoteEditorView: NSViewRepresentable {
                 return
             }
 
+            // 光标进出表格块（issue #79 P2a）：自绘换行表与旧渲染的块高差一整张表，
+            // 只改字色会让两种态叠在一起，所以走一次整篇重排。
+            // P2b 起这一条只在「组字开始 / 结束」时触发（其余情况表格块始终自绘）。
+            let wrappedNow = textView.tableWrapEnabled
+                ? lastTableBlocks.filter {
+                    textView.rendersWrappedTable(
+                        $0.range, expanded: textView.showsSource, selection: caret,
+                        markedText: textView.hasMarkedText()
+                    )
+                }.map(\.range)
+                : []
+            if wrappedNow != lastWrappedTableRanges {
+                restyle(force: true)
+                return
+            }
+
             storage.beginEditing()
             let expanded = textView.showsSource
             applyInlineMarks(lastInlineMarks, caret: caret, expanded: expanded, storage: storage)
@@ -3679,8 +4457,8 @@ struct NoteEditorView: NSViewRepresentable {
                 lastSetextUnderlines, caretParagraph: caretParagraph, expanded: expanded, storage: storage
             )
             applyTables(
-                lastTableBlocks, in: storage.string, caretParagraph: caretParagraph,
-                expanded: expanded, storage: storage
+                lastTableBlocks, in: storage.string, skip: lastWrappedTableRanges,
+                caretParagraph: caretParagraph, expanded: expanded, storage: storage
             )
             storage.endEditing()
             lastCaretParagraph = caretParagraph
@@ -3818,17 +4596,65 @@ struct NoteEditorView: NSViewRepresentable {
         private func applyTables(
             _ blocks: [TableBlock],
             in text: String,
+            skip: [NSRange],
             caretParagraph: NSRange?,
             expanded: Bool,
             storage: NSTextStorage
         ) {
             guard !blocks.isEmpty else { return }
             for block in blocks {
+                // 自绘换行表：整块源码由 `applyWrappedTables` 在最后一步折殁，这里不写 kern、
+                // 也不给表格段落样式 —— 旧渲染的列宽对齐对它没有意义。
+                guard !skip.contains(block.range) else { continue }
                 for item in TableLayout.attributes(
                     for: block, in: text, caretParagraph: caretParagraph, expanded: expanded
                 ) {
                     guard let r = clamp(item.range, storage.length) else { continue }
                     storage.addAttributes(item.attributes, range: r)
+                }
+            }
+        }
+
+        /// 渲染态把整块表格源码折殁（issue #79 P2a）：字符透明 + 0.1 pt + 负 kern。
+        ///
+        /// 块高由**最后一段**撑起：前 n−1 段各 1 pt，剩下全给最后一段，
+        /// 于是整块高 = 自绘表格高，表内文字与源码行一一对齐（插入点是 P2b 的事）。
+        /// 正文一个字符不动，只是拍不到它了。
+        private func applyWrappedTables(
+            _ blocks: [TableBlock],
+            wrapped: [NSRange: WrappedTable],
+            in text: String,
+            storage: NSTextStorage
+        ) {
+            guard !wrapped.isEmpty else { return }
+            let ns = text as NSString
+            for block in blocks {
+                guard let table = wrapped[block.range] else { continue }
+                let rows = block.rows
+                guard !rows.isEmpty, table.size.height > 0 else { continue }
+                let lastHeight = max(1, table.size.height - CGFloat(rows.count - 1))
+                for (index, row) in rows.enumerated() {
+                    // 段落样式得盖到整段（含行尾换行），否则行高会退回正文。
+                    let paragraph = ns.paragraphRange(
+                        for: NSRange(location: row.contentRange.location, length: 0)
+                    )
+                    guard let range = clamp(paragraph, storage.length) else { continue }
+                    let style = Theme.collapsedParagraph().mutableCopy() as! NSMutableParagraphStyle
+                    style.lineBreakMode = .byClipping
+                    Theme.collapseTabStops(in: style)
+                    if index == rows.count - 1 {
+                        style.minimumLineHeight = lastHeight
+                        style.maximumLineHeight = lastHeight
+                    }
+                    // kern 按行内源码算（不含行尾换行），否则宽度会多算一个换行字宽。
+                    let source = ns.substring(with: row.contentRange)
+                    var attributes = Theme.zeroWidthAttributes(for: source)
+                    attributes[.paragraphStyle] = style
+                    // 行内链接 / 提及会留下下划线，这里一并清掉：文字都不见了，
+                    // 残留的点状下划线会浮在自绘表格上面。
+                    attributes[.underlineStyle] = 0
+                    attributes[.underlineColor] = NSColor.clear
+                    storage.addAttributes(attributes, range: range)
                 }
             }
         }
@@ -3919,6 +4745,19 @@ struct NoteEditorView: NSViewRepresentable {
                 guard let alt = InlineImageLayout.altRange(in: ns, imageRange: paragraph.imageRange),
                       let r = clamp(alt, storage.length) else { continue }
                 storage.addAttributes(Theme.zeroWidthAttributes(for: ns.substring(with: r)), range: r)
+            }
+        }
+
+        /// 列宽变了：换行表要按新宽度重折一次（块高是按旧宽度撑的）。
+        ///
+        /// 不在重排途中改属性存储：`updateColumnLayout` 可能在 `layout()` 里被叫到，
+        /// 与 `refitInlineImages` 同一套写法，排到下一轮 runloop 再做。
+        private func refitWrappedTables() {
+            guard let textView, textView.tableWrapEnabled, !textView.tableBlocks.isEmpty else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, let textView = self.textView,
+                      !self.isApplyingStyles, !textView.hasMarkedText() else { return }
+                self.restyle(force: true)
             }
         }
 
@@ -4316,6 +5155,8 @@ struct NoteEditorView: NSViewRepresentable {
             snapSelectionToCollapsedPrefix()
             // 光标移动要重算「哪一段露源码」，但不能重排全篇（否则滚动会跳）。
             refreshSyntaxMarksForCaret()
+            // 自绘插入点与选区（issue #79 P2b）：几何不变，但要重算接管状态并重置闪烁相位。
+            textView?.resetTableCaretBlink()
             // 选中一段：防抖后把文字交出去（AI 面板自动引用，issue #58 R4）。
             scheduleQuoteReport()
             // 插入点变了也回报一次位置（与滚动共用同一道节流，不是每条按键都报）。
