@@ -306,6 +306,36 @@ enum Theme {
     /// 相邻两块底色之间至少留出的空隙。
     static let codeBlockMinimumClearance: CGFloat = 2
 
+    /// 分隔符（thematic break）画的那条细线（issue #71）。
+    ///
+    /// 与 `tableBorder` 同一观感：比正文弱一档，又不能弱到看不见。
+    /// 浅色 `white 0 / 0.14`、深色 `white 1 / 0.22`，与表格网格线（`0.16` / `0.22`）几乎同档。
+    /// 为什么不比网格线更重：分隔线横跨整个正文列，同样的透明度看着已经比表内短线明显。
+    static let divider = NSColor(name: "divider") { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(white: 1, alpha: 0.22)
+            : NSColor(white: 0, alpha: 0.14)
+    }
+
+    /// 分隔符行的段落样式：16 pt 一行，上下各 10 pt 呼吸。
+    ///
+    /// 三个数的来历：16 pt 是「一条线 + 两侧各 3 pt 空隙」的最小可辨高度（线本身 1 pt，
+    /// 再矮会与正文行贴住）；10 pt 与正文段间距（9）同量级、比标题段前距（16）小，
+    /// 分隔线才不会把上下两段拆成两个独立板块。
+    /// `lineBreakMode = .byClipping`：分隔符行一旦软换行（窗口极窄），不该把 `---` 折到第二行。
+    /// 行高写死而字号不变：符号靠 `foregroundColor = .clear` 藏起来，字符宽度仍在，
+    /// 插入点能照常落在字符之间（不新增吸附，issue #71）。
+    static func thematicBreakParagraph() -> NSParagraphStyle {
+        let p = NSMutableParagraphStyle()
+        p.minimumLineHeight = 16
+        p.maximumLineHeight = 16
+        p.lineSpacing = 0
+        p.paragraphSpacingBefore = 10
+        p.paragraphSpacing = 10
+        p.lineBreakMode = .byClipping
+        return p
+    }
+
     /// 折殁后的围栏行高（S65：整行压成一条线）。
     static let collapsedFenceHeight: CGFloat = 1
 

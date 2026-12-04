@@ -157,7 +157,11 @@ final class Issue60SetextHeadingTests: XCTestCase {
         XCTAssertGreaterThan(caretHeight, 10, "插入点框要有正文那么高：实测 \(caretHeight)")
     }
 
-    /// 删掉文字行：`---` 退回普通段落（不再是折殁的下划线）。
+    /// 删掉文字行：`---` 不再是 Setext 下划线。
+    ///
+    /// issue #71 之后它按分隔符渲染：符号透明、行高 16 pt、由视图自绘一条细线
+    /// （上一行成了空行，正好符合分隔线的成立条件）。所以这里断言的是
+    /// 「不再是折殁的 1 pt 下划线」与「按分隔线折殁」，不再断言普通可见正文。
     @MainActor
     func testDeletingSetextTextLineTurnsUnderlineIntoParagraph() {
         let before = "甲标题\n---\n\n尾段"
@@ -176,9 +180,11 @@ final class Issue60SetextHeadingTests: XCTestCase {
             font(at: dash, in: textView)?.pointSize ?? 0, Theme.bodyFont.pointSize, accuracy: 0.01,
             "`---` 回到正文字号"
         )
-        XCTAssertEqual(paragraphStyle(at: dash, in: textView)?.maximumLineHeight ?? 0, 0, accuracy: 0.01,
-                       "不再折殁成 1 pt 行高")
-        XCTAssertGreaterThan(color(at: dash, in: textView)?.alphaComponent ?? 0, 0.5, "`---` 是普通可见正文")
+        XCTAssertEqual(paragraphStyle(at: dash, in: textView)?.maximumLineHeight ?? 0, 16, accuracy: 0.01,
+                       "不再是 1 pt 下划线，改成 16 pt 的分隔线行高（issue #71）")
+        XCTAssertEqual(color(at: dash, in: textView)?.alphaComponent ?? -1, 0, accuracy: 0.01,
+                       "符号藏起来，屏幕上只剩视图自绘的细线")
+        XCTAssertEqual(textView.thematicBreakRanges, [NSRange(location: 1, length: 3)], "这一行按分隔线折殁")
     }
 
     // MARK: - `####`：两条路径同口径（S03）

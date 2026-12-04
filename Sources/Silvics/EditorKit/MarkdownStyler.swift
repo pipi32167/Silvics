@@ -67,6 +67,8 @@ struct LineScan {
     var headings: [NSRange]
     var todos: [NSRange]
     var fences: [NSRange]
+    /// 分隔符行（issue #71）。
+    var thematicBreaks: [MarkdownStyler.ThematicBreak]
     /// 每行的原始标记，供「语法标记」再拼一遍。
     var lines: [MarkdownStyler.LineMarkers]
 }
@@ -928,6 +930,18 @@ enum MarkdownStyler {
         block(in: ns, span: span).regions
     }
 
+    /// 一行分隔符（thematic break）：`---` / `***` / `___`（issue #71）。
+    ///
+    /// 渲染态折殁成一条通栏细线，符号藏起来；光标进这一行才露原文。
+    /// 识别在 `scanLineMarkers` 里做，规则比 CommonMark 窄，只认「不歧义」的那几种：
+    /// 列表标记 / Setext 下划线的歧义全部排除，免得把用户正在写的正文改坏。
+    struct ThematicBreak: Equatable {
+        /// 整行区间（行首到行尾，不含换行）。
+        var lineRange: NSRange
+        /// 符号串本身（含中间的空格，不含行首缩进与行尾空白）。渲染态这一段设为透明。
+        var symbolRange: NSRange
+    }
+
     /// 一行上可能出现的行首标记。
     struct LineMarkers {
         /// 整行区间（行首到行尾，不含换行）。合并连续引用块时要用。
@@ -935,6 +949,8 @@ enum MarkdownStyler {
         var heading: NSRange?
         var todo: NSRange?
         var fence: NSRange?
+        /// 分隔符行（issue #71）。命中时不再生成列表 / 待办 / 标题标记。
+        var thematicBreak: ThematicBreak?
         var list: ListMarker?
         var quote: NSRange?
         /// 引用行的嵌套层级（issue #50）。不是引用行时无意义。
@@ -959,6 +975,7 @@ enum MarkdownStyler {
             headings: lines.compactMap(\.heading),
             todos: lines.compactMap(\.todo),
             fences: lines.compactMap(\.fence),
+            thematicBreaks: lines.compactMap(\.thematicBreak),
             lines: lines
         )
     }
@@ -1001,8 +1018,13 @@ enum MarkdownStyler {
     private static func scanLineMarkers(in text: String, maxLevel: Int = maxHeadingLevel) -> [LineMarkers] {
         var out: [LineMarkers] = []
         var fence: (ch: Character, count: Int)? = nil
+        /// 上一行是不是空行（文档第一行按空行算）。`-` 型分隔线的额外条件（issue #71）。
+        /// 必须在**任何** return 之前更新：围栏行、分隔线行都会提前返回。
+        var previousLineBlank = true
 
         forEachLine(in: text) { line, offset in
+            let startsAfterBlankLine = previousLineBlank
+            previousLineBlank = line.allSatisfy { $0 == " " || $0 == "\t" }
             var markers = LineMarkers()
             markers.lineRange = NSRange(location: offset, length: line.utf16.count)
 
@@ -1053,7 +1075,18 @@ enum MarkdownStyler {
                 return
             }
 
-            // 2. 标题前缀：≤3 个前导空格 + 1–maxLevel 个 `#` + 空格（S02 / S03 / S21 / S53）
+            // 3. 分隔符（issue #71）：`---` / `***` / `___`。
+            //    排在列表标记之前：`- - -` 命中后不能再生成一个列表标记与项目符号。
+            if let hit = thematicBreak(in: line, offset: offset, startsAfterBlankLine: startsAfterBlankLine) {
+                markers.thematicBreak = hit.break
+                if hit.indentCount > 0 {
+                    markers.indent = NSRange(location: offset, length: hit.indentCount)
+                }
+                out.append(markers)
+                return
+            }
+
+            // 4. 标题前缀：≤3 个前导空格 + 1–maxLevel 个 `#` + 空格（S02 / S03 / S21 / S53）
             //
             // 前导空格按 CommonMark 最多 3 个：4 个空格是缩进代码块，`    ## 甲` 仍是原文。
             // 前缀区间从 `#` 起算，缩进单独记在 `markers.indent`，交给「永不占宽」那一组。
@@ -1076,7 +1109,7 @@ enum MarkdownStyler {
                 }
             }
 
-            // 3. 行首前缀：待办 > 无序列表 > 有序列表（引用已在第 1 步算过）
+            // 5. 行首前缀：待办 > 无序列表 > 有序列表（引用已在第 1 步算过）
             let raw = String(line)
             let ns = raw as NSString
             let whole = NSRange(location: 0, length: ns.length)
@@ -1130,6 +1163,80 @@ enum MarkdownStyler {
             out.append(markers)
         }
         return out
+    }
+
+    /// 分隔符行识别（issue #71）：容器前缀之后整行只剩同一种 `-` / `*` / `_`，
+    /// 同类字符之间允许空格，个数 ≥ 3，行尾允许空白。
+    ///
+    /// 刻意窄于 CommonMark 的三条：
+    /// - **缩进最多 3 个**：4 个空格是缩进代码块，`    ---` 仍是原文；
+    /// - **围栏内与围栏行不算**（调用方在围栏状态之后才调用这里）；
+    /// - **只有 `-` 型要求上一行是空行（或文档第一行）**：否则那一行更可能是 Setext 下划线
+    ///   （`甲\n---` 是二级标题）或缩进后的空列表项（`- 乙\n  - `），交给 `analyze` 与列表扫描处理。
+    ///   `*` / `_` 型在 CommonMark 里永远不是 Setext 下划线，不受这条限制。
+    ///
+    /// 列表标记不跳到后面去：`- - -` 在 CommonMark 里是分隔线而不是列表项。
+    private static func thematicBreak(
+        in line: Substring,
+        offset: Int,
+        startsAfterBlankLine: Bool
+    ) -> (break: ThematicBreak, indentCount: Int)? {
+        // 行首缩进：只有 ≤3 列才算（tab 按 4 列）。
+        var index = line.startIndex
+        var indentWidth = 0
+        while index < line.endIndex {
+            let ch = line[index]
+            if ch == " " {
+                indentWidth += 1
+            } else if ch == "\t" {
+                indentWidth += 4
+            } else {
+                break
+            }
+            index = line.index(after: index)
+        }
+        let indentCount = line[line.startIndex..<index].utf16.count
+        guard indentWidth <= 3 else { return nil }
+
+        // 引用前缀（`> `）：引用里的分隔线照样是分隔线。
+        while index < line.endIndex, line[index] == ">" {
+            index = line.index(after: index)
+            if index < line.endIndex, line[index] == " " || line[index] == "\t" { index = line.index(after: index) }
+            while index < line.endIndex, line[index] == " " || line[index] == "\t" {
+                index = line.index(after: index)
+            }
+        }
+
+        let contentStart = index
+        guard contentStart < line.endIndex else { return nil }
+        let symbol = line[contentStart]
+        guard symbol == "-" || symbol == "*" || symbol == "_" else { return nil }
+
+        var count = 0
+        var lastSymbol = contentStart
+        var cursor = contentStart
+        while cursor < line.endIndex {
+            let ch = line[cursor]
+            if ch == symbol {
+                count += 1
+                lastSymbol = cursor
+            } else if ch != " " && ch != "\t" {
+                return nil
+            }
+            cursor = line.index(after: cursor)
+        }
+        guard count >= 3 else { return nil }
+        if symbol == "-", !startsAfterBlankLine { return nil }
+
+        let symbolStart = offset + line[line.startIndex..<contentStart].utf16.count
+        let symbolEnd = offset + line[line.startIndex..<lastSymbol].utf16.count + 1
+        return (
+            ThematicBreak(
+                lineRange: NSRange(location: offset, length: line.utf16.count),
+                symbolRange: NSRange(location: symbolStart, length: symbolEnd - symbolStart)
+            ),
+            indentCount
+        )
     }
 
     // MARK: - 标记的小工具

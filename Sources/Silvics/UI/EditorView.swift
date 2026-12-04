@@ -266,6 +266,16 @@ final class EditorTextView: NSTextView {
         }
     }
 
+    /// 渲染态折殁成一条细线的分隔符行（`---` / `***` / `___`，issue #71）。
+    ///
+    /// 区间是**已折殁**的那些整行：符号被设成透明、行高 16 pt，屏幕上只剩细线自己画的那条。
+    /// 光标进入这一行、或切到源码模式时，它不在这份名单里。
+    var thematicBreakRanges: [NSRange] = [] {
+        didSet {
+            if oldValue != thematicBreakRanges { needsDisplay = true }
+        }
+    }
+
     /// 渲染态要自己画底色的行内代码区间（含两侧反引号）。
     ///
     /// 颜色不写 `.backgroundColor`：属性只能按字形游程上色，软换行处会断开、也没有内边距。
@@ -1112,6 +1122,7 @@ final class EditorTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         drawCodeBlockBackgrounds()
+        drawThematicBreakRules()
         drawInlineCodeBackgrounds()
         drawTableGrid()
         drawInlineImages()
@@ -1225,6 +1236,48 @@ final class EditorTextView: NSTextView {
             )
             NSGraphicsContext.restoreGraphicsState()
         }
+    }
+
+    /// 分隔符行的通栏细线（issue #71）。
+    ///
+    /// 为什么不画 `.strikethroughStyle` 或 `.underline`：那两个只贴字形跑，
+    /// `---` 三个符号被透明后什么都不剩；这里按行自绘 —— 从正文列左缘画到
+    /// 「左缘 + `currentLineWidth`」，与正文列等宽，不铺满整块视图（视图两侧还有留白）。
+    /// y 取行的纵向中点：行高 16 pt 是给这条线 + 上下呼吸用的。
+    private func drawThematicBreakRules() {
+        let rects = thematicBreakRuleRects()
+        guard !rects.isEmpty else { return }
+        let visible = visibleRect
+        Theme.divider.setStroke()
+        for line in rects {
+            guard line.intersects(visible) else { continue }
+            // 整数 y + 1 pt 线宽：2x 屏上正好落在像素行上，不模糊。
+            let y = line.midY.rounded()
+            let path = NSBezierPath()
+            path.move(to: NSPoint(x: line.minX, y: y))
+            path.line(to: NSPoint(x: line.maxX, y: y))
+            path.lineWidth = 1
+            path.stroke()
+        }
+    }
+
+    /// 每条分隔线细线的矩形（文本容器坐标，已含 `textContainerOrigin`）。
+    ///
+    /// 自绘与测试共用同一份几何：左缘对齐正文列、宽度等于正文列宽、y 取整行的纵向中点。
+    /// 与 `codeBlockBackgroundBoxes` 同一套写法。
+    func thematicBreakRuleRects() -> [NSRect] {
+        guard !showsSource, !thematicBreakRanges.isEmpty else { return [] }
+        let origin = textContainerOrigin
+        let padding = textContainer?.lineFragmentPadding ?? 5
+        let left = origin.x + padding
+        let width = currentLineWidth
+        guard width > 0 else { return [] }
+        var out: [NSRect] = []
+        for range in thematicBreakRanges {
+            guard let extent = verticalExtent(of: range) else { continue }
+            out.append(NSRect(x: left, y: origin.y + (extent.top + extent.bottom) / 2 - 0.5, width: width, height: 1))
+        }
+        return out
     }
 
     private func drawCodeBlockBackgrounds() {
@@ -2259,6 +2312,8 @@ struct NoteEditorView: NSViewRepresentable {
         private var lastFenceLines: [CodeFenceLine] = []
         /// 上一次算出来的 Setext 下划线行（`甲\n---` 的第二行）。与围栏行同一套折殁规则。
         private var lastSetextUnderlines: [NSRange] = []
+        /// 上一次算出来的分隔符行（`---` / `***` / `___`，issue #71）。
+        private var lastThematicBreaks: [MarkdownStyler.ThematicBreak] = []
         /// 上一次算出来的「带标记行的行首缩进」。光标移动不走它，但它必须一直压着（issue #41）。
         private var lastLineIndents: [NSRange] = []
         /// 上一次算出来的列表行（含缩进与标记区间），光标移动时重算压宽。
@@ -2809,6 +2864,7 @@ struct NoteEditorView: NSViewRepresentable {
             let lineIndents = scan.indents
             let quoteMarks = scan.quotes
             let tableBlocks = plan.tables
+            let thematicBreaks = scan.thematicBreaks
             let fullRange = NSRange(location: 0, length: storage.length)
             let caretParagraph = parent.editable ? paragraphRange(at: textView.selectedRange().location) : nil
             let caret = parent.editable ? textView.selectedRange() : nil
@@ -2816,6 +2872,10 @@ struct NoteEditorView: NSViewRepresentable {
             let inlineMarks = MarkdownStyler.inlineSyntaxMarks(in: text, spans: spans, links: wikis)
             // 源码模式（⌘/）：所有标记恢复原宽，装饰一律不画。
             let expanded = textView.showsSource
+            // 分隔符行的「已折殁区间」：光标行与源码模式不算（判据与 `applyThematicBreaks` 一致）。
+            let collapsedThematicBreaks: [NSRange] = expanded ? [] : thematicBreaks.map(\.lineRange).filter { range in
+                !(caretParagraph.map { overlaps(range, $0) } ?? false)
+            }
             // 独占一段的本地图片：几何（预留行高与绘制矩形）由 `InlineImageLayout` 算。
             let imageParagraphs = inlineImageParagraphs(in: text, spans: spans, textView: textView)
 
@@ -2857,6 +2917,10 @@ struct NoteEditorView: NSViewRepresentable {
                 applySetextUnderlines(
                     spans.setextUnderlines, caretParagraph: caretParagraph, expanded: expanded, storage: storage
                 )
+                // 分隔符行：渲染态藏符号 + 16 pt 行高（细线由视图自绘），光标进来 / 源码模式露原文。
+                applyThematicBreaks(
+                    thematicBreaks, caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                )
                 // 图片段落改行高与 alt 宽度，必须排在所有设段落样式、字号的步骤之后。
                 applyInlineImages(
                     imageParagraphs, caretParagraph: caretParagraph, expanded: expanded, storage: storage
@@ -2870,6 +2934,7 @@ struct NoteEditorView: NSViewRepresentable {
             lastInlineMarks = inlineMarks
             lastFenceLines = plan.fenceLines
             lastSetextUnderlines = spans.setextUnderlines
+            lastThematicBreaks = thematicBreaks
             lastListMarkers = listMarkers
             lastLineIndents = lineIndents
             lastQuoteMarks = quoteMarks
@@ -2880,6 +2945,8 @@ struct NoteEditorView: NSViewRepresentable {
             lastCollapsedCaretRange = collapsedCaretRange(for: caretParagraph)
             // 块底色由视图自绘，区间变了要重画。
             textView.codeBlockRanges = spans.codeBlocks
+            // 分隔符行只在「真折殁」时交给视图画线：光标行与源码模式不画。
+            textView.thematicBreakRanges = collapsedThematicBreaks
             textView.inlineCodeRanges = spans.inlineCodes
             textView.setListMarkers(listMarkers, parsedFrom: text)
             // 任务行：勾选态取任务状态，点击只发状态命令（§6.3 / §6.4）。
@@ -3050,6 +3117,32 @@ struct NoteEditorView: NSViewRepresentable {
             }
         }
 
+        /// 分隔符行（`---` / `***` / `___`，issue #71）：渲染态整行 16 pt 行高、符号透明，
+        /// 屏幕上只剩 `EditorTextView` 自绘的一条通栏细线；光标进这一行或源码模式才露原文。
+        ///
+        /// 为何不用折殁行那一套（0.1 pt 字号 + 1 pt 行高）：这一行要占一个正经的行高，
+        /// 细线画在行中间、上下各留 10 pt 呼吸。符号用「透明」而不是「压宽」：
+        /// 字符宽度仍在，插入点能照常落在字符之间（不新增交互）。
+        private func applyThematicBreaks(
+            _ lines: [MarkdownStyler.ThematicBreak],
+            caretParagraph: NSRange?,
+            expanded: Bool,
+            storage: NSTextStorage
+        ) {
+            guard !lines.isEmpty else { return }
+            for line in lines {
+                guard let whole = clamp(line.lineRange, storage.length),
+                      let symbol = clamp(line.symbolRange, storage.length) else { continue }
+                if expanded || (caretParagraph.map { overlaps(line.lineRange, $0) } ?? false) {
+                    // 光标行 / 源码模式：段落样式与字号保持原状，只把符号露出来。
+                    storage.addAttribute(.foregroundColor, value: Theme.syntaxMarkActive, range: symbol)
+                } else {
+                    storage.addAttribute(.paragraphStyle, value: Theme.thematicBreakParagraph(), range: whole)
+                    storage.addAttribute(.foregroundColor, value: Theme.syntaxMarkHidden, range: symbol)
+                }
+            }
+        }
+
         /// 折殁的围栏行上方留多少：块首留代码块的段前距；空块的两条围栏之间顶起一行代码的高度。
         ///
         /// 这两条间距本来由 `Theme.codeParagraph` 给整块，被折殁行自己的段落样式盖掉了（issue #60 D03）。
@@ -3088,7 +3181,7 @@ struct NoteEditorView: NSViewRepresentable {
             guard !lastInlineMarks.isEmpty || !lastListMarkers.isEmpty || !lastQuoteMarks.isEmpty
                     || !lastTableBlocks.isEmpty || !lastHeadingMarkers.isEmpty
                     || !lastLineIndents.isEmpty || !lastFenceLines.isEmpty
-                    || !lastSetextUnderlines.isEmpty
+                    || !lastSetextUnderlines.isEmpty || !lastThematicBreaks.isEmpty
                     || !lastImageParagraphs.isEmpty else {
                 return
             }
@@ -3132,10 +3225,10 @@ struct NoteEditorView: NSViewRepresentable {
             textView.caretParagraph = caretParagraph
         }
 
-        /// 光标段落相交的那条折殁行（围栏行 / Setext 下划线）；不在折殁行上则 nil。
+        /// 光标段落相交的那条折殁行（围栏行 / Setext 下划线 / 分隔符行）；不在折殁行上则 nil。
         private func collapsedCaretRange(for caretParagraph: NSRange?) -> NSRange? {
             guard let caretParagraph else { return nil }
-            return (lastFenceLines.map(\.range) + lastSetextUnderlines)
+            return (lastFenceLines.map(\.range) + lastSetextUnderlines + lastThematicBreaks.map(\.lineRange))
                 .first { overlaps($0, caretParagraph) }
         }
 
