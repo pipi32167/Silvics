@@ -45,8 +45,40 @@ enum DebugCapture {
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
-        "tasks-inline", "issue71-demo",
+        "tasks-inline", "issue71-demo", "wide-table-demo",
     ]
+
+    // MARK: - 演示正文
+
+    /// issue #78 的宽表格演示正文：一段普通正文 + issue 里那张 4 列表 + 一段普通正文 + 一张 2 列窄表。
+    ///
+    /// 表头照 issue（`任务 / 典型问题 / 最佳工具 / 原因`），原因列那几句话也按截图里能看到的
+    /// 开头（物理量可…／无唯一…／依赖业务…／需要自然…）补齐。
+    /// `TableLayout.widestTableWidth` 量出来比 947 的窗口还宽：修复前第 4 列整列被裁掉，
+    /// 修复后这篇正文列被撑开、横向滚一下能看全。
+    ///
+    /// 测试（`Issue78WideTableTests`）与取证（`SILVICS_SHOW=wide-table-demo`）共用这一份，
+    /// 否则报告上的图与用例验的不是同一张表。
+    static let wideTableDemoBody = """
+    调研笔记：这几种任务该交给哪个工具
+
+    | 任务 | 典型问题 | 最佳工具 | 原因 |
+    | --- | --- | --- | --- |
+    | 单位换算 | 物理量可换算但缩写不唯一 | pint | 物理量可换算，但单位缩写没有唯一写法，混用会算出另一种量纲，必须人工确认口径 |
+    | 日期解析 | 时区与夏令时让结果差一天 | dateutil | 无唯一标准答案，时区、夏令时与解析器默认值三处都能改结果，需要业务口径拍一个 |
+    | 金额计算 | 浮点累加在小数第三位就偏 | Decimal | 依赖业务规则，会计口径要求四舍五入到分，浮点累加在小数第三位就出现偏差 |
+    | 文本归类 | 关键词召回高但准确率低 | 嵌入向量 | 需要自然语言理解，模板与正则都拼不出来，只能靠语义近邻兜底再人工校 |
+
+    上面那张表比 34 em 的正文列宽得多。这一篇的正文列会按表格自然宽撑开，
+    装不下就允许横向滚动；下面这张窄表也跟着这一篇的列宽走，不单独撑。
+
+    | 项 | 值 |
+    | --- | --- |
+    | 列宽上限 | 34 em |
+    | 表格字号 | 13 pt |
+
+    最后一段普通正文。
+    """
 
     // MARK: - 演示数据沙箱
 
@@ -366,6 +398,7 @@ enum DebugCapture {
             case "ai-link-demo": seedAIWikiLinkDemo(app)
             case "indent", "indent-demo": seedIndentDemo(app)
             case "tables", "tables-demo": seedTablesDemo(app)
+            case "wide-table-demo": seedWideTableDemo(app)
             case "journal-today": app.goToToday()
             case "backdate":
                 // 取证：`SILVICS_BACKDATE=<YYYY-MM-DD>` 指定面板打开时选中的那天。
@@ -1789,6 +1822,26 @@ enum DebugCapture {
         }
     }
 
+    /// 仅取证：`SILVICS_SHOW=wide-table-demo` 建一篇「宽表格演示」（issue #78）。
+    ///
+    /// 正文就是 `wideTableDemoBody`（与 `Issue78WideTableTests` 共用同一份）：
+    /// 普通段 + issue 里那张 4 列表 + 普通段 + 2 列窄表。
+    /// 配 `SILVICS_SELFTEST=wide-table` 用：打印列宽 / 横滚 / 末 pipe 的 x，并拍两张图。
+    @MainActor
+    private static func seedWideTableDemo(_ app: AppState) {
+        let title = "宽表格演示"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(wideTableDemoBody)
+            app.flushPendingSave()
+            return
+        }
+        guard let note = app.createNote(title: title) else { return }
+        app.bodyDidChange(wideTableDemoBody)
+        app.flushPendingSave()
+        app.select(note.id)
+    }
+
     /// 仅取证：`SILVICS_TEMPLATES=1` 往 vault 的 `templates/` 写三份演示模板（order 1/2/3）。
     /// `SILVICS_TEMPLATE_MEMORY=工作,复盘` 再预置记忆，便于截到「部分勾选」的状态。
     ///
@@ -1985,6 +2038,7 @@ enum DebugCapture {
         switch raw {
         case "convert": runConvertSelfTest(app)
         case "tables": runTableSelfTest()
+        case "wide-table": runWideTableSelfTest()
         case "link-jump": runLinkJumpSelfTest(app)
         case "cursor-unfocused": runUnfocusedCursorSelfTest(app)
         case "ime": runIMESelfTest(app)
@@ -2641,6 +2695,61 @@ enum DebugCapture {
                     ))
                 }
                 print(String(format: "[tables]   最大列偏差 %.2f pt", worst))
+            }
+        }
+    }
+
+    /// `SILVICS_SELFTEST=wide-table`：量宽表格撑开的列宽与横向滚动（issue #78）。
+    ///
+    /// 配 `SILVICS_SHOW=wide-table-demo` 启动。打印七样真值：文字宽 / 表格自然宽 / 容器宽 /
+    /// textView frame 宽 / hasHorizontalScroller / 第一行最后一根 pipe 的 x / 窗口宽。
+    /// 然后拍两张：初始态，以及把 clipView 往右滚 200 pt 之后 —— 后者用来证明右侧内容
+    /// 真的看得到，不是被裁掉了。
+    ///
+    /// 判据：文字宽 = min(表格自然宽, 34 em × 2.5)、横滚开、末 pipe 的 x 落在 frame 内、
+    /// 且大于可见宽（不滚就看不到，才有横滚的意义）。
+    @MainActor
+    private static func runWideTableSelfTest(after delay: TimeInterval = 2.8) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let textView = findEditorTextView(in: window.contentView!),
+                  let scrollView = textView.enclosingScrollView else {
+                print("[wide-table] 找不到编辑区或滚动视图")
+                fflush(stdout)
+                return
+            }
+
+            @MainActor func report(_ label: String) {
+                let text = textView.string
+                let natural = TableLayout.widestTableWidth(in: text)
+                let containerWidth = textView.textContainer?.containerSize.width ?? 0
+                let clip = scrollView.contentView.bounds.width
+                var pipeX: CGFloat = -1
+                if let pipe = TableLayout.blocks(in: text).first?.rows.first?.pipes.last,
+                   let x = textView.xPosition(ofCharacterAt: pipe.location) {
+                    pipeX = x
+                }
+                // 走 stdout 不走 `DebugLog`：那个文件多份临时 App 共用，日志会与别人的 run 交错。
+                print("[wide-table] \(label) 文字宽=\(Int(textView.columnTextWidth))"
+                    + " 表格自然宽=\(Int(natural)) 容器宽=\(Int(containerWidth))"
+                    + " frame宽=\(Int(textView.frame.width)) 可见宽=\(Int(clip))"
+                    + " hasHorizontalScroller=\(scrollView.hasHorizontalScroller)"
+                    + " 末pipe_x=\(String(format: "%.1f", pipeX))"
+                    + " 滚到x=\(Int(scrollView.contentView.bounds.origin.x))"
+                    + " 窗口宽=\(Int(window.frame.width)) 窗口高=\(Int(window.frame.height))")
+                fflush(stdout)
+            }
+
+            report("初始")
+            capture("wide-table")
+
+            // 横向滚 200 pt：右侧内容真能看见，不靠“内容本来就在可见区内”蒙过去。
+            let clip = scrollView.contentView
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x + 200, y: clip.bounds.origin.y))
+            scrollView.reflectScrolledClipView(clip)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
+                report("横滚200pt")
+                capture("wide-table-scrolled")
             }
         }
     }

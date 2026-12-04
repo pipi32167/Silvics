@@ -447,6 +447,8 @@ final class EditorTextView: NSTextView {
     var tableBlocks: [TableBlock] = [] {
         didSet {
             needsDisplay = true
+            // 表格增删可能改变「最宽表格」（issue #78）：列宽要跟着重算，否则得等一次窗口 resize。
+            if oldValue != tableBlocks { updateColumnLayout() }
         }
     }
 
@@ -542,24 +544,102 @@ final class EditorTextView: NSTextView {
         return max(1, container.size.width - padding * 2)
     }
 
+    /// 图片可用宽度（issue #78）：宽表撑开的是文字列，图片不能跟着放大。
+    ///
+    /// 上界是 34 em 的列宽上限。宽表把这一篇的列撑到两千点时，拿列宽去放图会把一张图铺满屏幕，
+    /// 读者要横向滚才能看完一张图；图片按 34 em 缩放就够了。
+    var imageColumnWidth: CGFloat {
+        min(currentLineWidth, AppearanceSettings.columnCap(bodySize: Double(Theme.bodySize)))
+    }
+
+    /// 当前可见视口宽度：有滚动视图时取 clip view 的宽，没有就退回自身 frame。
+    ///
+    /// 不能直接用 `bounds.width`：宽表把这一篇的 frame 撑开之后，`bounds.width` 就是撑开后的值，
+    /// 再拿它判「装不装得下」会永远认为装得下，横滚也就再也关不掉（issue #78）。
+    var viewportWidth: CGFloat {
+        if let clip = enclosingScrollView?.contentView, clip.bounds.width > 1 {
+            return clip.bounds.width
+        }
+        return bounds.width
+    }
+
     /// 可用宽度变了就叫一声。只在真变了才叫：窗口拖动时 `layout()` 会跑很多轮。
     private var lastImageWidth: CGFloat = 0
 
     private func notifyImageWidthIfNeeded() {
-        let width = InlineImageLayout.maxImageWidth(columnWidth: currentLineWidth)
+        let width = InlineImageLayout.maxImageWidth(columnWidth: imageColumnWidth)
         guard abs(width - lastImageWidth) > 1 else { return }
         lastImageWidth = width
         onImageWidthChanged?(width)
     }
 
-    /// 重算列宽并横向居中（issue #57）。
+    /// 宽表把正文列撑开的硬上限倍数：`34 em × 2.5`（issue #78）。
     ///
-    /// 三个量（`padding` = `lineFragmentPadding`，默认 5 pt，容器两侧各吃掉一次）：
-    /// - 文字宽 = min(34 em, 视图宽 − 2 × 基础留白 − 2 × padding)
+    /// 取舍：不给上限时，一个几千字的单元格会把整篇正文撑到几千点 —— 横滚条拖不到头，
+    /// 正文行也长到读不下去。超上限的部分仍旧被 `byClipping` 裁掉，与修复前一样「看不见」，
+    /// 但只有极端单元格会撞上限，4–6 列的调研表整表都装得下。
+    static let wideTableCapFactor: CGFloat = 2.5
+
+    /// 这一篇里最宽的表格要多宽（issue #78）。不撑开的三种情形一律返回 0：
+    /// 紧凑模式（AI 气泡）、自动高度、用户关掉列宽上限。
+    ///
+    /// 表格块走 `EditorStylePlan` 的缓存（按正文原文全等命中），不为量宽度再扫一遍全篇。
+    private func wideTableWidth(cap: CGFloat) -> CGFloat {
+        guard managesColumnWidth, limitsLineWidth else { return 0 }
+        #if DEBUG
+        // 取证开关：同一份二进制拍「修复前 / 修复后」两张对照图（issue #78）。
+        // 只影响列宽楐开，不改正文、不改表格渲染，不影响正常启动。
+        if ProcessInfo.processInfo.environment["SILVICS_NO_WIDE_TABLE"] == "1" { return 0 }
+        #endif
+        let text = textStorage?.string ?? string
+        guard !text.isEmpty else { return 0 }
+        let blocks = EditorStylePlan.plan(for: text).tables
+        guard !blocks.isEmpty else { return 0 }
+        return min(TableLayout.widestTableWidth(blocks, in: text), cap * Self.wideTableCapFactor)
+    }
+
+    /// 撑开 / 收回横向滚动与 frame 宽度（issue #78）。
+    ///
+    /// `autoresizingMask` 是 `.width`：窗口一变（哪怕只是纵向滚动条出现），滚动视图就会把
+    /// documentView 的宽度压回可见宽。所以这里每次都自己再算一遍，不能只设一次。
+    private func applyHorizontalScroll(
+        needsScroll: Bool,
+        viewport: CGFloat,
+        containerWidth: CGFloat,
+        base: CGFloat
+    ) {
+        if let scroll = enclosingScrollView, scroll.hasHorizontalScroller != needsScroll {
+            scroll.hasHorizontalScroller = needsScroll
+        }
+        if isHorizontallyResizable != needsScroll {
+            isHorizontallyResizable = needsScroll
+        }
+        // 横滚关掉时把偏移收回左缘：切到一篇没有宽表的笔记、或把表格删了之后，
+        // 残留的 x 偏移会让正文从中间开始（issue #78）。
+        if !needsScroll, let scroll = enclosingScrollView, scroll.contentView.bounds.origin.x != 0 {
+            let clip = scroll.contentView
+            clip.scroll(to: NSPoint(x: 0, y: clip.bounds.origin.y))
+            scroll.reflectScrolledClipView(clip)
+        }
+        let target = max(1, needsScroll ? containerWidth + base * 2 : viewport)
+        if abs(frame.width - target) > 0.5 {
+            // 直接改 frame 会再回调 `setFrameSize` → `updateColumnLayout`，靠 `isUpdatingColumn` 挡住重入。
+            setFrameSize(NSSize(width: target, height: frame.height))
+        }
+    }
+
+    /// 重算列宽并横向居中（issue #57），宽表撑开列宽 + 横向滚动（issue #78）。
+    ///
+    /// 四个量（`padding` = `lineFragmentPadding`，默认 5 pt，容器两侧各吃掉一次）：
+    /// - 可见宽 = 滚动视图 clip view 的宽（没有滚动视图时退回自身 frame）
+    /// - 文字宽 = max(min(34 em, 可见宽 − 2 × 基础留白 − 2 × padding), 宽表需要宽)
     /// - 容器宽 = 文字宽 + 2 × padding（开启上限时另补 0.5 pt，见下）
-    /// - 两侧留白 = max(基础留白, (视图宽 − 容器宽)/2)
+    /// - 两侧留白 = max(基础留白, (可见宽 − 容器宽)/2)
     ///
     /// 所以窗口窄到装不下 34 em 时，文字宽退化成可用宽，与关掉上限的行为完全一致。
+    /// 宽表需要宽 = min(最宽表格自然宽, 34 em × 2.5)：表格行不能软换行，装不下就只能裁，
+    /// 撑开列宽 + 开横向滚动是「一个字符都不丢」的唯一办法。容器比可见宽宽时不再居中
+    /// （`side` 封底在基础留白），并把自己的 frame 撑到「容器宽 + 两侧基础留白」。
     /// 0.5 pt 的余量只在上限生效时加：34 个汉字正好 561 pt，浮点相等会让第 34 个字被挤下去
     /// （实测一行只排下 33 个）。关掉上限时不留余量，保证与改动前逐像素一致。
     /// 居中靠左右对称的 `textContainerInset`，容器自身不铺满视图 —— 后面所有拿
@@ -574,17 +654,24 @@ final class EditorTextView: NSTextView {
 
         let base = baseTextInset.width
         let padding = container.lineFragmentPadding
-        // 视图里真正能排字的宽度：两侧基础留白之内，还要再去掉容器两侧的 padding。
-        let available = max(1, bounds.width - base * 2 - padding * 2)
-        let textWidth = limitsLineWidth
-            ? min(AppearanceSettings.columnCap(bodySize: Double(Theme.bodySize)), available)
-            : available
-        // 关掉上限时容器宽取整数值 `视图宽 − 2 × 基础留白`，与改动前 widthTracksTextView 的结果一致。
+        let viewport = viewportWidth
+        // 真正能排字的宽度：可见宽两侧去掉基础留白，还要再去掉容器两侧的 padding。
+        let available = max(1, viewport - base * 2 - padding * 2)
+        let cap = AppearanceSettings.columnCap(bodySize: Double(Theme.bodySize))
+        // 34 em 的承诺：窗口装不下就退化成可用宽。
+        let normalWidth = limitsLineWidth ? min(cap, available) : available
+        // 宽表需要宽（issue #78）：只有主编辑区 + 列宽上限生效时才算，其余三种情形恒为 0。
+        let tableWidth = wideTableWidth(cap: cap)
+        let textWidth = max(normalWidth, tableWidth)
+        // 关掉上限时容器宽取整数值 `可见宽 − 2 × 基础留白`，与改动前 widthTracksTextView 的结果一致。
         let containerWidth = limitsLineWidth
             ? textWidth + padding * 2 + 0.5
-            : bounds.width - base * 2
-        let side = max(base, (bounds.width - containerWidth) / 2)
+            : viewport - base * 2
+        let side = max(base, (viewport - containerWidth) / 2)
         let inset = NSSize(width: side, height: baseTextInset.height)
+        // 只有「表格真把列撑开了」且「撑开后还是比可见宽宽」才需要横滚。
+        // 两个条件都要：只按宽度判，窄窗里那 0.5 pt 的余量会把普通正文也判成溢出。
+        let needsScroll = textWidth > normalWidth + 1 && containerWidth + base * 2 > viewport + 1
 
         let widthChanged = abs(containerWidth - container.containerSize.width) > 0.5
         let insetChanged = abs(textContainerInset.width - side) > 0.5
@@ -595,12 +682,19 @@ final class EditorTextView: NSTextView {
         #if DEBUG
         if ProcessInfo.processInfo.environment["SILVICS_COLUMN_TRACE"] != nil {
             DebugLog.write("[editor] 列宽=\(Int(textWidth)) 容器宽=\(Int(containerWidth)) 两侧留白=\(Int(side))"
-                + " 视图宽=\(Int(bounds.width)) 上限=\(limitsLineWidth ? "开" : "关")"
+                + " 可见宽=\(Int(viewport)) 宽表=\(Int(tableWidth)) 横滚=\(needsScroll ? "开" : "关")"
+                + " 上限=\(limitsLineWidth ? "开" : "关")"
                 + " 字号=\(Theme.bodySize) 首行字数=\(firstLineCharacterCount(containerWidth: containerWidth))"
                 + " 改=\(widthChanged || insetChanged ? "是" : "否")"
                 + " 在窗口=\(window == nil ? "否" : "是")")
         }
         #endif
+
+        // 横滚与 frame 宽不受「容器宽变没变」影响：窗口一变宽，`autoresizingMask` 就把 frame
+        // 压回可见宽，必须自己再撑开一次，所以放在早退之前（issue #78）。
+        applyHorizontalScroll(
+            needsScroll: needsScroll, viewport: viewport, containerWidth: containerWidth, base: base
+        )
 
         guard widthChanged || insetChanged || container.widthTracksTextView else { return }
 
@@ -1503,7 +1597,10 @@ final class EditorTextView: NSTextView {
     }
 
     /// 某个字符在容器坐标里的 x（表格竖线定位用）。
-    private func xPosition(ofCharacterAt index: Int) -> CGFloat? {
+    ///
+    /// 不公开 API，但 `SILVICS_SELFTEST=wide-table` 要拿它证明「末一根 pipe 落在哪」，
+    /// 所以去掉 `private`。
+    func xPosition(ofCharacterAt index: Int) -> CGFloat? {
         guard let manager = textLayoutManager, let storage = textStorage,
               index >= 0, index < storage.length else { return nil }
         guard let location = manager.location(manager.documentRange.location, offsetBy: index),
@@ -3593,7 +3690,7 @@ struct NoteEditorView: NSViewRepresentable {
                 in: text,
                 imageSpans: spans.images,
                 vaultRoot: parent.vaultURL,
-                maxWidth: InlineImageLayout.maxImageWidth(columnWidth: textView.currentLineWidth),
+                maxWidth: InlineImageLayout.maxImageWidth(columnWidth: textView.imageColumnWidth),
                 naturalSize: { InlineImageStore.shared.naturalSize(for: $0) }
             )
         }

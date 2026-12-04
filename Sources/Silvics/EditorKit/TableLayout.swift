@@ -320,6 +320,52 @@ enum TableLayout {
         return index
     }
 
+    // MARK: - 自然宽度（issue #78）
+
+    /// 一张表格的自然宽度：pipe 对齐成立时这一行至少要占多宽。
+    ///
+    /// 与 `pipeStarts` 同一口径：`Σ columnTargets + unit × (列数 + 1)` ——
+    /// 后者是每条 pipe 各占一个 ASCII 字宽（首尾两条也算）。
+    /// 表格行不许软换行（`Theme.tableParagraph` 的 `byClipping`），
+    /// 所以这是「一个字符都不被裁掉」的下限，调用方据此决定正文列要不要放宽。
+    static func naturalWidth(
+        _ block: TableBlock,
+        in text: String,
+        font: NSFont = Theme.tableFont
+    ) -> CGFloat {
+        let ns = text as NSString
+        let rows = block.rows.map { row in
+            row.cells.map { cell -> String in
+                // 正文与块不同源（调用方传错字串）时宁可当空格，也不要越界崩。
+                guard cell.location >= 0, cell.length >= 0,
+                      cell.location + cell.length <= ns.length else { return "" }
+                return ns.substring(with: cell)
+            }
+        }
+        let unit = unitWidth(font: font)
+        let targets = columnTargets(rows, unit: unit)
+        guard !targets.isEmpty else { return 0 }
+        return targets.reduce(0, +) + unit * CGFloat(targets.count + 1)
+    }
+
+    /// 正文里最宽的一张表要占多宽。没有表格返回 0（调用方据此保持原列宽）。
+    static func widestTableWidth(in text: String, font: NSFont = Theme.tableFont) -> CGFloat {
+        widestTableWidth(blocks(in: text), in: text, font: font)
+    }
+
+    /// 已经识别过块时用这一条：`EditorStylePlan` 的缓存里就有块，别为量宽度再扫一遍全篇。
+    static func widestTableWidth(
+        _ blocks: [TableBlock],
+        in text: String,
+        font: NSFont = Theme.tableFont
+    ) -> CGFloat {
+        var widest: CGFloat = 0
+        for block in blocks {
+            widest = max(widest, naturalWidth(block, in: text, font: font))
+        }
+        return widest
+    }
+
     // MARK: - 网格
 
     /// 渲染态里折殁的分隔行：分隔行不在光标段落里、也不是源码模式。
