@@ -413,12 +413,14 @@ private struct EditorPane: View {
 
     /// 返回 / 前进。放在标题左侧，与浏览器和设置页的 ‹ › 语义一致。
     private var navButtons: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: 4) {
             Button {
                 app.goBack()
             } label: {
                 Image(systemName: "chevron.backward")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
@@ -431,7 +433,9 @@ private struct EditorPane: View {
                 app.goForward()
             } label: {
                 Image(systemName: "chevron.forward")
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.system(size: 12, weight: .semibold))
+                    .frame(width: 20, height: 20)
+                    .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
             .controlSize(.small)
@@ -440,6 +444,8 @@ private struct EditorPane: View {
             .accessibilityLabel("前进")
             .accessibilityIdentifier("editor-forward")
         }
+        // 两个按钮之间留 4 pt，各自 20×20 的可点区：只给字形的话点起来太窄。
+        .padding(.trailing, 4)
         // 头部这一行按首行基线对齐，图标要压在文字的垂直中线上。
         // 不给统一的 `foregroundStyle`：渲染态禁用时系统会自己压淡，写死颜色就分不出启没启。
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
