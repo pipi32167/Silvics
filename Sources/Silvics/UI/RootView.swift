@@ -335,12 +335,17 @@ private struct EditorPane: View {
             onCreateNote: { title in app.createIfNeeded(title: title) },
             onOpenLink: { title in app.openTitle(title) },
             onCompletionVisibilityChange: { visible in app.setCompletionVisible(visible) },
-            onTextSelection: { text in app.captureAutoQuote(text) }
+            onTextSelection: { text in app.captureAutoQuote(text) },
+            viewportRestore: app.viewportRestore,
+            onViewportChange: { scrollY, caret in
+                app.updateViewport(scrollY: scrollY, caret: caret)
+            }
         )
     }
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
+            navButtons
             if let note = app.current {
                 Button {
                     app.isShowingRenameSheet = true
@@ -404,6 +409,40 @@ private struct EditorPane: View {
         .padding(.horizontal, 16)
         .padding(.vertical, 8)
         .frame(height: 34)
+    }
+
+    /// 返回 / 前进。放在标题左侧，与浏览器和设置页的 ‹ › 语义一致。
+    private var navButtons: some View {
+        HStack(spacing: 2) {
+            Button {
+                app.goBack()
+            } label: {
+                Image(systemName: "chevron.backward")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .disabled(!app.canGoBack)
+            .help("后退 ⌘[")
+            .accessibilityLabel("后退")
+            .accessibilityIdentifier("editor-back")
+
+            Button {
+                app.goForward()
+            } label: {
+                Image(systemName: "chevron.forward")
+                    .font(.system(size: 11, weight: .medium))
+            }
+            .buttonStyle(.borderless)
+            .controlSize(.small)
+            .disabled(!app.canGoForward)
+            .help("前进 ⌘]")
+            .accessibilityLabel("前进")
+            .accessibilityIdentifier("editor-forward")
+        }
+        // 头部这一行按首行基线对齐，图标要压在文字的垂直中线上。
+        // 不给统一的 `foregroundStyle`：渲染态禁用时系统会自己压淡，写死颜色就分不出启没启。
+        .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
     }
 
     /// 日记专用：把上一篇的未完成项并进同名段、选下次新建的模板。

@@ -53,6 +53,17 @@ struct SilvicsApp: App {
             }
 
             CommandMenu("视图") {
+                // 笔记的返回 / 前进。与编辑区头部两个按钮同一个动作。
+                Button("后退") { app.goBack() }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .disabled(!app.canGoBack)
+
+                Button("前进") { app.goForward() }
+                    .keyboardShortcut("]", modifiers: .command)
+                    .disabled(!app.canGoForward)
+
+                Divider()
+
                 // 键位来自 `AppModule.shortcutKey`，与模块栏显示同一份，不各写一份。
                 ForEach(AppModule.allCases) { module in
                     Button(module.title) { app.selectModule(module) }

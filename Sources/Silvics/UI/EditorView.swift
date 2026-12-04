@@ -2080,6 +2080,20 @@ enum StyleTrace {
     }
 }
 
+// MARK: - 视图位置的恢复指令
+
+/// 一条「把编辑区挪回去」的指令（issue #71 返回 / 前进）。
+///
+/// `id` 自增：编辑器记下已经应用过的那个 id，同一条不重复应用（恢复本身会改动滚动位置，
+/// 再应用一次就会把用户的滚动拍回去）。
+struct EditorViewportRestore: Equatable {
+    var id: Int
+    /// 要滚到的纵向偏移（会按正文高度夹住）。
+    var scrollY: CGFloat
+    /// 要落的插入点（UTF-16 偏移，会按正文长度夹住）。
+    var caret: Int
+}
+
 // MARK: - SwiftUI 桥
 
 struct NoteEditorView: NSViewRepresentable {
@@ -2141,6 +2155,10 @@ struct NoteEditorView: NSViewRepresentable {
     /// 不接这个回调的视图（AI 气泡）不报。
     var onTextSelection: ((String?) -> Void)?
     var outlineJump: EditorOutlineJump?
+    /// 要恢复的滚动位置与插入点（返回 / 前进时由 `AppState` 下发）。同一 `id` 只应用一次。
+    var viewportRestore: EditorViewportRestore?
+    /// 滚动条位置或插入点变了（节流 0.25 s）。参数是 `(clipView 纵向偏移, 插入点)`。
+    var onViewportChange: ((CGFloat, Int) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -2270,6 +2288,8 @@ struct NoteEditorView: NSViewRepresentable {
         textView.limitsLineWidth = clampsLineWidth
         textView.updateColumnLayout()
         context.coordinator.scrollToOutlineHeading(outlineJump)
+        // 返回 / 前进：把滚动位置与插入点挪回去。同一个 id 只应用一次。
+        context.coordinator.applyViewportRestore(viewportRestore)
     }
 
     /// 气泡高度：按给定宽度把正文排完，返回实际高度（issue #50）。
@@ -2301,6 +2321,17 @@ struct NoteEditorView: NSViewRepresentable {
 
         private var isApplyingStyles = false
         private var lastOutlineJumpID: UUID?
+
+        // MARK: 视图位置回报与恢复（issue #71）
+
+        /// 滚动位置回报的节流间隔。滚动与选区变化共用这一道。
+        static let viewportThrottle: TimeInterval = 0.25
+        private var viewportObserver: NSObjectProtocol?
+        private var viewportWork: DispatchWorkItem?
+        private var lastViewportReportAt: Date?
+        /// 正在按 `viewportRestore` 挪位置：期间不回报，免得自己把自己的位置覆盖掉。
+        private var isApplyingViewport = false
+        private var lastAppliedViewportRestoreID: Int?
 
         func scrollToOutlineHeading(_ jump: EditorOutlineJump?) {
             guard let jump, jump.id != lastOutlineJumpID, let textView else { return }
@@ -2584,6 +2615,10 @@ struct NoteEditorView: NSViewRepresentable {
             idleCommitWork = nil
             quoteWork?.cancel()
             quoteWork = nil
+            viewportWork?.cancel()
+            viewportWork = nil
+            if let viewportObserver { NotificationCenter.default.removeObserver(viewportObserver) }
+            viewportObserver = nil
             pendingEdit = nil
             undoStack.removeAll()
             textView?.onUndo = nil
@@ -2633,6 +2668,96 @@ struct NoteEditorView: NSViewRepresentable {
             self.scrollView = scrollView
             resetUndoState(text: textView.string, clearStack: false)
             resetTaskCommandSnapshot(to: textView.string)
+            observeViewport(scrollView: scrollView)
+        }
+
+        // MARK: 视图位置（issue #71 返回 / 前进）
+
+        /// 监听 clipView 的 bounds：`NSTextView` 是 documentView，自己不动，滚动是 clipView 在变。
+        private func observeViewport(scrollView: NSScrollView) {
+            if let viewportObserver { NotificationCenter.default.removeObserver(viewportObserver) }
+            viewportObserver = nil
+            guard parent.onViewportChange != nil else { return }
+            let clip = scrollView.contentView
+            clip.postsBoundsChangedNotifications = true
+            viewportObserver = NotificationCenter.default.addObserver(
+                forName: NSView.boundsDidChangeNotification,
+                object: clip,
+                queue: .main
+            ) { [weak self] _ in
+                self?.scheduleViewportReport()
+            }
+        }
+
+        /// 节流回报：距上次满 0.25 s 就立刻报，否则排一次尾随回报。
+        ///
+        /// 不用防抖：滚动停下来的那一刻才报，会漏掉「一边滚一边点链接」的那一次。
+        private func scheduleViewportReport() {
+            guard !isApplyingViewport, parent.onViewportChange != nil else { return }
+            let elapsed = Date().timeIntervalSince(lastViewportReportAt ?? .distantPast)
+            if elapsed >= Self.viewportThrottle {
+                reportViewport()
+                return
+            }
+            guard viewportWork == nil else { return }
+            let work = DispatchWorkItem { [weak self] in self?.reportViewport() }
+            viewportWork = work
+            DispatchQueue.main.asyncAfter(deadline: .now() + (Self.viewportThrottle - elapsed), execute: work)
+        }
+
+        private func reportViewport() {
+            viewportWork?.cancel()
+            viewportWork = nil
+            lastViewportReportAt = Date()
+            guard !isApplyingViewport,
+                  let textView,
+                  let scrollView,
+                  let report = parent.onViewportChange else { return }
+            report(scrollView.contentView.bounds.origin.y, textView.selectedRange().location)
+        }
+
+        /// 应用一次恢复指令。同一个 `id` 只应用一次。
+        func applyViewportRestore(_ restore: EditorViewportRestore?) {
+            guard let restore, restore.id != lastAppliedViewportRestoreID else { return }
+            guard textView != nil, scrollView != nil else { return }
+            lastAppliedViewportRestoreID = restore.id
+            isApplyingViewport = true
+            // 等这一轮 SwiftUI 提交与排版走完再动滚动：此刻 documentView 的高度还是旧的，
+            // 拿它夹取会把目标位置算成 0。
+            DispatchQueue.main.async { [weak self] in
+                self?.applyScroll(restore, attempt: 0)
+            }
+        }
+
+        private func applyScroll(_ restore: EditorViewportRestore, attempt: Int) {
+            guard let textView, let scrollView else {
+                isApplyingViewport = false
+                return
+            }
+            scrollView.layoutSubtreeIfNeeded()
+            let clip = scrollView.contentView
+            // 目标 y 夹在「0 … 正文底部」之间。
+            let maxY = max(0, textView.frame.height - clip.bounds.height)
+            let targetY = max(0, min(restore.scrollY, maxY))
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: targetY))
+            scrollView.reflectScrolledClipView(clip)
+
+            // 正文还没有完全排完时，documentView 高度不够，位置会被夹小。再补一次。
+            if attempt == 0, abs(clip.bounds.origin.y - restore.scrollY) > 1 {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) { [weak self] in
+                    self?.applyScroll(restore, attempt: 1)
+                }
+                return
+            }
+
+            let length = (textView.string as NSString).length
+            textView.setSelectedRange(NSRange(location: max(0, min(restore.caret, length)), length: 0))
+            // 设选区会让编辑器自己滚到光标处：最后再夹一次，以恢复的滚动位置为准。
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: targetY))
+            scrollView.reflectScrolledClipView(clip)
+            isApplyingViewport = false
+            // 刚恢复完不该马上回报一次：那会把用户的滚动当成新位置记下来。
+            lastViewportReportAt = Date()
         }
 
         // MARK: 撤销（issue #35）
@@ -3904,6 +4029,8 @@ struct NoteEditorView: NSViewRepresentable {
             refreshSyntaxMarksForCaret()
             // 选中一段：防抖后把文字交出去（AI 面板自动引用，issue #58 R4）。
             scheduleQuoteReport()
+            // 插入点变了也回报一次位置（与滚动共用同一道节流，不是每条按键都报）。
+            scheduleViewportReport()
             // 光标移动时刷新补全的候选（在同一条引用内左右移动）
             if completion.isVisible {
                 refreshCompletionIfNeeded()

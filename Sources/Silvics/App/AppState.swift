@@ -148,6 +148,21 @@ final class AppState: ObservableObject {
     @Published private(set) var syncSettings: SyncSettings = .load()
     @Published private(set) var isSyncing: Bool = false
 
+    // MARK: - 访问历史（返回 / 前进）
+
+    /// 能不能回退 / 前进。菜单项与编辑区头部的两个按钮都读它。
+    @Published private(set) var canGoBack = false
+    @Published private(set) var canGoForward = false
+    /// 编辑区要应用的「挪回去」指令。id 自增，编辑器按 id 判这条是否已应用。
+    @Published private(set) var viewportRestore: EditorViewportRestore?
+    private var viewportRestoreSeq = 0
+    /// 访问历史。只活在本进程：重启即清空，不落库、不进 vault。
+    private var history = NavigationHistory()
+    /// 每篇笔记最近一次的滚动位置与插入点（编辑器回报，`updateViewport` 写入）。
+    private var viewports: [String: NavigationEntry] = [:]
+    /// 正在按历史跳转：此时 `select` 不记历史。
+    private var isRestoringHistory = false
+
     // MARK: - 内部
 
     var repo: GRDBNoteRepository
@@ -590,6 +605,9 @@ final class AppState: ObservableObject {
                 mentions = []
                 aliases = []
             }
+            // 启动自动选中的第一条、删除后落到的那一条，也要进历史：
+            // 否则「最早那一篇」永远回不去（它没经过 `select`）。
+            recordCurrentInHistory()
             refreshMentionGroups()
         } catch {
             statusMessage = "载入失败：\(error.localizedDescription)"
@@ -632,9 +650,78 @@ final class AppState: ObservableObject {
         // 编辑中直接点别的笔记 / 剪藏也要先把正文存下去。
         endClipBodyEdit()
         flushPendingSave()
+        // 访问历史的唯一记账点（回退 / 前进时由 `isRestoringHistory` 挡住）。
+        recordCurrentInHistory(to: id)
         selection = id
         loadNote(id: id)
         markOpenedClipReadIfNeeded(id: id)
+    }
+
+    // MARK: - 返回 / 前进
+
+    /// 编辑器回报滚动位置与插入点。同一篇反复刷新只留最后一次。
+    func updateViewport(scrollY: CGFloat, caret: Int) {
+        guard let id = selection else { return }
+        viewports[id] = NavigationEntry(noteID: id, scrollY: scrollY, caret: caret)
+        // 当前条目跟着走：离开时它就是「回到这里要恢复的位置」。
+        if history.current?.noteID == id {
+            history.updateCurrent(scrollY: scrollY, caret: caret)
+        }
+    }
+
+    /// 回退到上一篇。跳过已删除的笔记；一条都去不了就什么都不做。
+    func goBack() {
+        navigate { $0.goBack() }
+    }
+
+    /// 前进到下一篇。
+    func goForward() {
+        navigate { $0.goForward() }
+    }
+
+    private func navigate(_ step: (inout NavigationHistory) -> NavigationEntry?) {
+        guard !isRestoringHistory else { return }
+        // 先清掉已删除的笔记：不清的话按钮亮着、点了没反应，或者反复跳过同一条。
+        let known = Set(summaries.map(\.id))
+        history.prune { !known.contains($0) }
+        while let entry = step(&history) {
+            guard let position = position(for: entry) else { continue }
+            viewportRestore = EditorViewportRestore(
+                id: nextViewportRestoreID(),
+                scrollY: position.scrollY,
+                caret: position.caret
+            )
+            isRestoringHistory = true
+            select(entry.noteID)
+            isRestoringHistory = false
+            refreshHistoryFlags()
+            return
+        }
+        refreshHistoryFlags()
+    }
+
+    /// 条目对应的恢复位置。库里没有这篇（已删除）返回 nil，让调用方跳过。
+    private func position(for entry: NavigationEntry) -> NavigationEntry? {
+        guard summaries.contains(where: { $0.id == entry.noteID }) else { return nil }
+        return viewports[entry.noteID] ?? entry
+    }
+
+    /// 记当前选中的这一篇（`to` 为空时用 `selection`）。同一篇重复调用不产生新条目。
+    private func recordCurrentInHistory(to destination: String? = nil) {
+        guard !isRestoringHistory else { return }
+        guard let id = destination ?? selection else { return }
+        history.record(viewports[id] ?? NavigationEntry(noteID: id))
+        refreshHistoryFlags()
+    }
+
+    private func refreshHistoryFlags() {
+        canGoBack = history.canGoBack
+        canGoForward = history.canGoForward
+    }
+
+    private func nextViewportRestoreID() -> Int {
+        viewportRestoreSeq += 1
+        return viewportRestoreSeq
     }
 
     /// 打开剪藏时按设置自动标已读。放在统一的选择入口，侧栏、⌘P、右栏跳转都会命中。
