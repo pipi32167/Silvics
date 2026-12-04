@@ -153,17 +153,21 @@ enum Theme {
     ///
     /// 半透明叠色，跟着任意主题色走：浅色用黑压、深色用白提。比正文淡得多，
     /// 只在插入点那一行出现，不抢正文的注意力。
+    ///
+    /// 浅色 0.42 / 深色 0.46：原来的 0.32 / 0.36 在 16.5 pt 正文旁几乎看不见（issue #80）。
     static let trailingSpaceMark = NSColor(name: "trailingSpaceMark") { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(white: 1, alpha: 0.36)
-            : NSColor(white: 0, alpha: 0.32)
+            ? NSColor(white: 1, alpha: 0.46)
+            : NSColor(white: 0, alpha: 0.42)
     }
 
     /// 行尾空白里的「宽字符」：制表符与全角空格。形状相同，颜色深一档，提示它不是普通空格。
+    ///
+    /// 浅色 0.66 / 深色 0.70：与普通空白的差距要能一眼看出（原来 0.55 / 0.60 差得太小）。
     static let trailingSpaceMarkStrong = NSColor(name: "trailingSpaceMarkStrong") { appearance in
         appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-            ? NSColor(white: 1, alpha: 0.60)
-            : NSColor(white: 0, alpha: 0.55)
+            ? NSColor(white: 1, alpha: 0.70)
+            : NSColor(white: 0, alpha: 0.66)
     }
 
     /// 非输入区的压暗蒙版：正文列两侧的留白盖一层半透明灰，让正文列读起来像「一张纸」（issue #71）。

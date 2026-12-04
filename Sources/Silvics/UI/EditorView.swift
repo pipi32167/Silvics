@@ -316,7 +316,7 @@ final class EditorTextView: NSTextView {
         guard !onLine.isEmpty else { return [] }
 
         let origin = textContainerOrigin
-        let radius: CGFloat = 2
+        let radius: CGFloat = 1.5
         var out: [(rect: NSRect, kind: TrailingWhitespace.Mark.Kind, strong: Bool)] = []
         for mark in onLine {
             guard let line = visualLineFrame(containingCharacter: mark.range.location) else { continue }
@@ -328,7 +328,7 @@ final class EditorTextView: NSTextView {
                 let lastIndex = mark.range.location + mark.range.length - 1
                 let lastX = xPosition(ofCharacterAt: lastIndex) ?? firstX
                 let centerX = (firstX + lastX + characterAdvance(at: lastIndex)) / 2
-                let side: CGFloat = 10
+                let side: CGFloat = 12
                 out.append((
                     NSRect(x: centerX - side / 2, y: midY - side / 2, width: side, height: side),
                     .hardBreak, false
@@ -1345,7 +1345,8 @@ final class EditorTextView: NSTextView {
     /// 行尾空白标记（issue #80）：插入点那一行的行尾空格 / 制表符 / 全角空格。
     ///
     /// 几何全在 `trailingWhitespaceDotFrames` 里算，这里只负责上色与画形状：
-    /// 普通空白画半径 2 pt 的实心圆，制表符与全角空格同形状但用深一档的颜色，
+    /// 普通空白画半径 1.5 pt 的实心圆（直径 3 pt，小于空格推进宽，相邻圆点之间留缝），
+    /// 制表符与全角空格同形状但用深一档的颜色，
     /// 硬换行（行尾正好 2 个空格）画一个 `↵`。
     private func drawTrailingWhitespace(in rect: NSRect) {
         let dots = trailingWhitespaceDotFrames
@@ -1356,7 +1357,7 @@ final class EditorTextView: NSTextView {
             switch dot.kind {
             case .hardBreak:
                 let symbol = NSAttributedString(string: "\u{21B5}", attributes: [
-                    .font: NSFont.systemFont(ofSize: 10),
+                    .font: NSFont.systemFont(ofSize: 11),
                     .foregroundColor: color,
                 ])
                 let size = symbol.size()
