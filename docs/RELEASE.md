@@ -85,6 +85,83 @@ docs/acceptance/ime-render-v0.8.1/artifacts/
 拿到 Developer ID 后，把脚本里 `codesign --sign -` 换成证书名，再加
 `xcrun notarytool submit` 与 `xcrun stapler staple` 两步即可。
 
+## 本机安装
+
+本机（要跑起来用的那台）不走浏览器，走 `scripts/install.sh`：
+
+```bash
+scripts/install.sh                 # 装 GitHub 上的最新版，装完启动
+scripts/install.sh 0.17.0          # 装指定版本
+scripts/install.sh 0.17.0 --no-launch   # 只装不启动
+scripts/install.sh --help          # 用法
+```
+
+它做这几件事，任何一步失败都打印原因、退出码非 0，且不动 `/Applications`：
+
+1. 取版本与资产地址：有 `gh`（已登录）就 `gh release view`，否则直连
+   `https://api.github.com/repos/pipi32167/Silvics/releases`。
+2. 从 release 说明里的 `sha256: <64 位>` 取校验和，下载后 `shasum -a 256` 比对，不符即中止。
+3. `curl --noproxy '*'` 下载到 `mktemp -d` 的临时目录。
+4. `hdiutil attach -nobrowse -readonly -mountpoint <临时目录里的空目录>`，并核对卷内 App 版本。
+5. 退出正在运行的 Silvics（只认 `/Applications/Silvics.app` 起的进程；先发 quit 事件，20 s 未退才强杀），
+   `rm -rf` 旧 App，`ditto` 拷新的。
+6. **拷贝之后**才 `xattr -dr com.apple.quarantine`，然后校验版本、`codesign --verify --strict`、启动。
+7. `trap` 里卸挂载、删临时目录：任何退出路径都不留挂载。
+
+脚本只替换 `/Applications/Silvics.app`，不读写 `~/Library/Application Support/Silvics`（库）
+与 `~/Documents/Silvics Vault`（笔记）。
+
+### 为什么每次新版本都要重新信任
+
+这个包是 ad-hoc 签名（`codesign --sign -`），没有 Team ID，Gatekeeper 的 designated requirement
+退化成 cdhash：
+
+```text
+Signature=adhoc
+TeamIdentifier=not set
+designated => cdhash H"e4ecbb0e..."
+```
+
+cdhash 由可执行文件内容算出，每次重新构建都变。所以新版本在系统眼里是**另一个陌生 App**，
+上一版的「仍要打开」记录不继承 —— 这就是「每发一版都要去隐私与安全性里点一次」的根因。
+签名身份（Developer ID + Team ID）才会稳定，DR 就会变成「同一开发者签的都信任」。
+
+### 为什么脚本不弹窗
+
+两个条件缺一不可：
+
+- **不带 `com.apple.quarantine`**：这个标记是浏览器打上的；`curl` 下载不打标记，
+  所以第一次评估 Gatekeeper 时就没有「从网上下载」这个前提。
+- **从 `/Applications` 启动**：带隔离标记的 App 首次启动会被搬到
+  `/private/var/folders/.../AppTranslocation/` 里跑，进程路径能看出来。
+
+顺序也重要：`ditto` 会把源卷上的隔离标记一起带过来，**先清源卷无效**，必须在拷到
+`/Applications` 之后对目标 `xattr -dr`。
+
+所以 `scripts/install.sh` 装完不弹「无法验证开发者」。从浏览器下 DMG 手动装的路径仍然会弹——
+那是 Gatekeeper 在评估带 quarantine 的包，跟签名方式无关。
+
+### 前提与限制
+
+- 需要 macOS 14+、Apple 芯片（包是 arm64）。
+- 需要写 `/Applications` 的权限（用 sudo 跑会装成 root 所有，别这么干）。
+- ad-hoc 签名只能保证「包没被损坏」（`codesign --verify --strict`），**不证明来源**。
+- 要彻底不弹窗、别人的机器上也不弹，只有一条路：Apple 开发者账号 → Developer ID
+  证书签名 → `xcrun notarytool submit` 公证 → `xcrun stapler staple`。届时签名步骤换成
+  证书名，本脚本的其余逻辑不用改。
+- 不装证书的替代做法就两种：本机自己用走 `scripts/install.sh`；给别人时在 release notes 里
+  写清右键「打开」。
+
+### 常见失败
+
+| 现象 | 原因与处理 |
+| --- | --- |
+| `取不到发布信息` | 版本不存在（`gh` 打印 `release not found`），或 `gh` 未登录、`api.github.com` 不通 |
+| `sha256 不符` | 下载被截断或代理改了内容，重跑即可；连续不符就别装 |
+| `DMG 里的 App 是 X，期望 Y` | 挂到了别的卷。脚本用的是具名 mountpoint，正常撞不上；查 `mount \| grep -i silvics` 有无残留 |
+| `安装可能不完整` | 版本/签名/隔离标记三者之一不符，脚本已替换 App。按提示重跑 |
+| `20 秒内没退出，强制结束` | App 有模态对话框或卡在同步。已强杀，未保存的输入会丢 |
+
 ## 失败处理
 
 | 现象 | 处理 |
