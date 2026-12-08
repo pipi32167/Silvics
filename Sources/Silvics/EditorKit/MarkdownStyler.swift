@@ -255,34 +255,35 @@ enum MarkdownStyler {
     ///
     /// `swift-markdown` 的 Heading 区间从文字行行首盖到下划线行行尾（含换行），
     /// 标题样式落在下划线上就是一个 23 pt 的 `---`、再加上 22 pt 空白（D13）。
-    /// 判据：正文区间之后、标题区间的最后一行，去掉容器前缀（`> ` / 缩进）后只剩 `-` 或 `=`。
+    /// 判据：**正文最后一行的下一行**，去掉容器前缀（`> ` / 缩进）后只剩 `-` 或 `=`。
     /// ATX 标题的正文区间后面只剩空白，拿不出下划线，返回 nil。
+    ///
+    /// 取「正文的下一行」而不是「标题区间的最后一行」（issue #91）：标题区间不一定停在下划线行上。
+    /// `- 白天\n  - \n  - 继续优化` 的 Heading 区间盖到第 3 行（cmark 把下划线后面的嵌套列表
+    /// 一起算进标题），取最后一行就永远匹配不到纯短划线 → 下划线找不到 → 上一行按 H2 排字。
+    /// 只有「下划线是标题区间最后一行的最后一段」时才去取最后一行，是旧实现的边界漏洞。
     static func setextUnderlineRange(heading: NSRange, content: NSRange, in text: NSString) -> NSRange? {
-        guard content.length > 0 else { return nil }
-        let start = content.location + content.length
+        guard content.length > 0, heading.length > 0 else { return nil }
+        let contentEnd = content.location + content.length
         let end = heading.location + heading.length
-        guard start < end, end <= text.length else { return nil }
+        guard contentEnd <= text.length, end <= text.length, contentEnd < end else { return nil }
 
-        // 去掉行尾换行，再取最后一行。
-        var tail = NSRange(location: start, length: end - start)
-        while tail.length > 0 {
-            let ch = text.character(at: tail.location + tail.length - 1)
-            if ch == 0x0A || ch == 0x0D { tail.length -= 1 } else { break }
-        }
-        var lineStart = tail.location
-        var index = tail.location + tail.length - 1
-        while index >= tail.location {
-            let ch = text.character(at: index)
-            if ch == 0x0A || ch == 0x0D {
-                lineStart = index + 1
-                break
-            }
-            index -= 1
+        // 正文最后一行的行尾 → 下划线从它的下一行开始。
+        let contentLine = text.lineRange(for: NSRange(location: contentEnd - 1, length: 0))
+        let lineStart = NSMaxRange(contentLine)
+        guard lineStart < end, lineStart < text.length else { return nil }
+
+        // 下划线行的右端：下一个换行，或标题区间末尾，谁先到算谁。
+        var lineEnd = lineStart
+        while lineEnd < end, lineEnd < text.length {
+            let ch = text.character(at: lineEnd)
+            if ch == 0x0A || ch == 0x0D { break }
+            lineEnd += 1
         }
 
         // 行内找那一段 `-` / `=`：前面只允许容器前缀（缩进、`> `）。
         var runStart = lineStart
-        while runStart < tail.location + tail.length {
+        while runStart < lineEnd {
             let ch = text.character(at: runStart)
             if ch == 0x20 || ch == 0x09 || ch == UInt16(UInt8(ascii: ">")) {
                 runStart += 1
@@ -290,7 +291,7 @@ enum MarkdownStyler {
             }
             break
         }
-        var runEnd = tail.location + tail.length
+        var runEnd = lineEnd
         while runEnd > runStart {
             let ch = text.character(at: runEnd - 1)
             if ch == 0x20 || ch == 0x09 { runEnd -= 1 } else { break }
