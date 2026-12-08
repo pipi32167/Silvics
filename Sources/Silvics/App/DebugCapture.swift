@@ -48,7 +48,7 @@ enum DebugCapture {
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
         "new-task-panel", "new-task-from-row", "new-task-from-row-result",
         "tasks-inline", "issue71-demo", "wide-table-demo", "space-demo",
-        "wrapped-table-demo",
+        "wrapped-table-demo", "issue91-demo",
     ]
 
     // MARK: - 演示正文
@@ -411,6 +411,7 @@ enum DebugCapture {
             case "lists", "lists-demo": seedListsDemo(app)
             case "issue71-demo": seedIssue71Demo(app)
             case "space-demo": seedSpaceDemo(app)
+            case "issue91-demo": seedIssue91Demo(app)
             case "link-demo": seedLinkDemo(app)
             case "clip-images": seedClipImageDemo(app)
             case "image-demo": seedImageNoteDemo(app)
@@ -1021,6 +1022,41 @@ enum DebugCapture {
     ---
     ```
     """#
+
+    /// issue #91 的演示正文：父列表项下面紧跟一行只有标记的空子列表行。
+    ///
+    /// 父子两行之间**没有空行**。空行会让 `swift-markdown` 把两行拆成两个块，
+    /// 复现不出来 —— 复现的关键正是「`- 白天` + `  - `」相邻，被读成 Setext 标题。
+    private static let issue91EmptyChildBody = "## 日记\n- 白天\n  - \n  - 继续优化 DreamRealm，主要\n- 晚上回去出租屋重启了网络，又好了，网络时好时坏的。"
+
+    /// 仅取证：`SILVICS_SHOW=issue91-demo` 建 issue #91 的演示笔记。
+    ///
+    /// 配 `SILVICS_CARET=<关键字>` 决定插入点在哪一行；修好之后父项「白天」必须与
+    /// 其它列表项同字号，空子行只剩压宽后的 `-`。
+    @MainActor
+    private static func seedIssue91Demo(_ app: AppState) {
+        let title = "空子列表演示"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(issue91EmptyChildBody)
+            app.flushPendingSave()
+        } else if let note = app.createNote(title: title) {
+            app.bodyDidChange(issue91EmptyChildBody)
+            app.flushPendingSave()
+            app.select(note.id)
+        } else {
+            print("[Silvics] issue #91 演示笔记没有建出来")
+            return
+        }
+
+        // `SILVICS_SELECT` 跑得比建笔记早，建完再选一次（同 `seedIssue71Demo`）。
+        if let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT"],
+           let match = app.summaries.first(where: { $0.title.contains(keyword) }) {
+            app.selectModule(.notes)
+            app.applyScope(.note(.all))
+            app.select(match.id)
+        }
+    }
 
     /// 仅取证：`SILVICS_SHOW=issue71-demo` 建两篇 issue #71 的演示笔记。
     ///
@@ -2196,6 +2232,7 @@ enum DebugCapture {
         case "nav-toggle": runNavToggleSelfTest(app)
         case "issue71-tab": runIssue71TabSelfTest(app)
         case "issue71-history": runIssue71HistorySelfTest(app)
+        case "issue91": runIssue91SelfTest(app)
         case "space-delete": runSpaceDeleteSelfTest(app)
         default: return
         }
@@ -2297,6 +2334,100 @@ enum DebugCapture {
                 && levels == [1, 1, 2]
                 && abs(secondSize - Theme.bodySize) < 0.01
             log("判定=\(ok ? "通过" : "不通过")")
+        }
+    }
+
+    /// issue #91：空子列表行让父项变成 Setext 二级标题的取证 + 判定。
+    ///
+    /// 配 `SILVICS_SHOW=issue91-demo` 启动。两张图：
+    /// 1. `-before`：插入点停在只有标记的空子列表行行尾（用户报的原样状态）；
+    /// 2. `-after`：在那一行键入 `1`，子行不再是纯短划线。
+    ///
+    /// 两次都打父项「白天」的字号与段高。修好之后两张图的父项必须一样：字号 = 正文字号，
+    /// 段高 = 正文段高。修之前 `-before` 是 23.1 pt（H2）。
+    @MainActor
+    private static func runIssue91SelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) {
+            print("[issue91] \(line)")
+            fflush(stdout)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            log("笔记=\(app.current?.title ?? "nil") 正文=\(editor.string.debugDescription)")
+
+            /// 段落起点那一行的行高与「白天」的字号。行高走 TextKit 2 的线段，不是字体度量。
+            @MainActor func probe(_ label: String) -> (size: CGFloat, height: CGFloat, levels: [Int]) {
+                let ns = editor.string as NSString
+                let spans = MarkdownStyler.analyze(editor.string)
+                let parentLine = paragraph(1, in: ns)
+                var size: CGFloat = -1
+                if let index = lastVisibleIndex(of: parentLine, in: ns) {
+                    size = (editor.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont)?
+                        .pointSize ?? -1
+                }
+                var height: CGFloat = -1
+                if let manager = editor.textLayoutManager,
+                   let start = manager.location(manager.documentRange.location, offsetBy: parentLine.location),
+                   let end = manager.location(start, offsetBy: parentLine.length),
+                   let range = NSTextRange(location: start, end: end) {
+                    manager.ensureLayout(for: range)
+                    _ = manager.enumerateTextSegments(in: range, type: .standard, options: []) { _, frame, _, _ in
+                        height = frame.height
+                        return false
+                    }
+                }
+                let headingList = spans.headings
+                    .map { "\($0.level)@\($0.range.location)" }
+                    .joined(separator: ",")
+                let levelList = MarkdownStyler.listMarkers(in: editor.string)
+                    .map(\.level)
+                    .map(String.init)
+                    .joined(separator: ",")
+                log("\(label) 标题=[\(headingList)]"
+                    + " 下划线=\(spans.setextUnderlines.count)"
+                    + " 层级=[\(levelList)]"
+                    + " 父项字号=\(String(format: "%.2f", size))"
+                    + " 父项段高=\(String(format: "%.2f", height))")
+                return (size, height, MarkdownStyler.listMarkers(in: editor.string).map(\.level))
+            }
+
+            // 插入点落到只有标记的空子列表行行尾（第 2 段，0 基）。
+            let ns = editor.string as NSString
+            let emptyLine = paragraph(2, in: ns)
+            var caret = emptyLine.location + emptyLine.length
+            while caret > emptyLine.location {
+                let ch = ns.character(at: caret - 1)
+                guard ch == 0x0A || ch == 0x0D else { break }
+                caret -= 1
+            }
+            await placeCaret(in: editor, at: caret, then: window)
+            editor.setSelectedRange(NSRange(location: caret, length: 0))
+            await settleCaret(in: editor, at: caret)
+            let before = probe("键入前")
+            capture("before")
+
+            // 真按键：走 `keyDown` → `insertText`，与用户敲一个字符同一条链路。
+            press(SyntheticKey(keyCode: 18, characters: "1"), in: editor)
+            await settle(editor)
+            let after = probe("键入后")
+            capture("after")
+
+            let bodySize = Theme.bodySize
+            let ok = abs(before.size - bodySize) < 0.01
+                && abs(after.size - bodySize) < 0.01
+                && abs(before.height - after.height) < 0.5
+                && before.levels == [1, 2, 2, 1]
+            log("判定=\(ok ? "通过" : "不通过")（正文字号 \(String(format: "%.2f", bodySize))）")
+            app.bodyDidChange(editor.string)
+            app.flushPendingSave()
         }
     }
 
