@@ -25,11 +25,10 @@ struct TaskStatusMenuItem: Identifiable, Equatable {
     let isCurrent: Bool
 
     var id: String { status.rawValue }
-    /// 中文名（计划 §5）。
-    var title: String { status.label }
-    /// 复选框图形与列表同一份（计划 §5）。
-    var symbol: String { status.listSymbol }
-    /// 菜单里的标题。菜单项只有一个图形槽，选中标记只能跟在文字后面。
+    /// 菜单项文案：「emoji + 中文名」，与列表图标槽、正文行尾拿到的是同一份
+    /// （`TaskStatus.emoji` / `label`）。
+    var title: String { "\(status.emoji) \(status.label)" }
+    /// 菜单里的标题。菜单项只有一个图形槽，emoji 占了那一格，选中标记只能跟在文字后面。
     var menuTitle: String { isCurrent ? "\(title) ✓" : title }
 
     /// 六项。`current` 是不认识的状态（nil）时一项都不选中，用户仍能选回已知的六个值。
@@ -54,24 +53,30 @@ struct TaskStatusMenu: View {
                 Button {
                     app.setTaskStatus(id: note.id, status: item.status)
                 } label: {
-                    Label(item.menuTitle, systemImage: item.symbol)
+                    Text(item.menuTitle)
                 }
             }
         } label: {
-            Label(labelText, systemImage: current?.listSymbol ?? "questionmark.square.dashed")
+            Text(labelText)
                 .font(.system(size: 11))
                 .foregroundStyle(Tokens.ink2)
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
         .help("改任务状态")
-        .accessibilityLabel("状态：\(labelText)")
+        .accessibilityLabel("状态：\(statusName)")
         .accessibilityIdentifier("task-status-menu")
     }
 
     /// 不认识的值显示原值（计划 §4 规则 1）：界面不替用户改文件里的字。
-    private var labelText: String {
+    private var statusName: String {
         current?.label ?? note.taskStatusRaw ?? "未知状态"
+    }
+
+    /// 控件上显示的文字：`emoji + 中文名`，与列表、正文行尾同一份。
+    private var labelText: String {
+        guard let current else { return statusName }
+        return "\(current.emoji) \(current.label)"
     }
 }
 

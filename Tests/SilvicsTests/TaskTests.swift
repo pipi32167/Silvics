@@ -117,14 +117,33 @@ final class TaskTests: XCTestCase {
         XCTAssertNil(TaskStatus(rawValue: "doing"), "不认识的值不映射到任何状态")
     }
 
+    /// 六个状态各一个 emoji，非空且两两不重复：浅色下要能一眼分清（issue #94 第 2 条）。
+    func testTaskStatusEmojiDistinctAndNonEmpty() {
+        let emoji = TaskStatus.allCases.map(\.emoji)
+        XCTAssertEqual(emoji.count, 6)
+        XCTAssertFalse(emoji.contains(where: \.isEmpty), "每个状态都要有 emoji")
+        XCTAssertEqual(Set(emoji).count, 6, "六个 emoji 互不相同")
+        XCTAssertEqual(
+            TaskStatus.allCases.map { "\($0.emoji) \($0.label)" },
+            ["⏳ 待整理", "⬜ 待办", "🔄 进行中", "🧪 测试中", "✅ 完成", "❌ 已取消"],
+            "同一份 emoji 表：列表、正文行尾、详情菜单都从这里取"
+        )
+    }
+
     // MARK: - 状态文字（§6.3）
 
+    /// 行尾状态文字 = `emoji + 空格 + 中文名`，取舍不变：只在四种状态挂。
     func testRowLabelOnlyForFourStates() {
         XCTAssertEqual(
             TaskStatus.allCases.compactMap(\.rowLabel),
-            ["待整理", "进行中", "测试中", "已取消"],
+            ["⏳ 待整理", "🔄 进行中", "🧪 测试中", "❌ 已取消"],
             "`todo` 由空框、`done` 由勾选表达，行尾不再挂字"
         )
+        for status in TaskStatus.allCases where status.rowLabel != nil {
+            XCTAssertEqual(status.rowLabel, "\(status.emoji) \(status.label)", "文案就是 emoji 加中文名")
+        }
+        XCTAssertNil(TaskStatus.todo.rowLabel)
+        XCTAssertNil(TaskStatus.done.rowLabel)
     }
 
     // MARK: - T11 未完成任务改 done

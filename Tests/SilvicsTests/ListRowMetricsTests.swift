@@ -105,4 +105,33 @@ final class ListRowMetricsTests: XCTestCase {
         XCTAssertEqual(title, ListRowMetrics.titleLineHeight, accuracy: 0.5, "13.5 pt 衬线标题一行 20 pt")
         XCTAssertEqual(detail, ListRowMetrics.detailLineHeight, accuracy: 0.5, "11 pt 系统字形副信息一行 14 pt")
     }
+
+    /// 待办行的图标槽换成 emoji 后行高不变（issue #94 第 2 条）：emoji 与 SF Symbol 同占
+    /// 16 pt 槽、字号都取 `Tokens.TypeScale.label.size`，行高仍按标题与副信息算，emoji 不撑高。
+    @MainActor
+    func testEmojiGlyphKeepsRowHeight() {
+        func height(_ glyph: ListRowGlyph) -> CGFloat {
+            let row = ListRowBody(
+                glyph: glyph,
+                iconTint: Tokens.ink2,
+                title: "确认 PG 版本",
+                detail: "到期 12-06",
+                titleLines: 2,
+                isSelected: false
+            )
+            .environment(\.listTitleWidth, 240)
+            let host = NSHostingView(rootView: row)
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+
+        let emoji = height(.emoji(TaskStatus.workInProgress.emoji))
+        XCTAssertEqual(emoji, height(.symbol("circle.lefthalf.filled")), accuracy: 0.5, "换图标不改行高")
+        XCTAssertEqual(
+            emoji,
+            ListRowMetrics.height(title: "确认 PG 版本", detail: "到期 12-06", limit: 2, availableWidth: 240),
+            accuracy: 0.5,
+            "行高仍由标题与副信息算，emoji 不撑高"
+        )
+    }
 }

@@ -38,11 +38,27 @@ enum TaskStatus: String, Codable, CaseIterable, Sendable {
         }
     }
 
-    /// 任务行行尾的状态文字（计划 §6.3）。只在这四种状态出现：`todo` 由复选框的空框表达、
-    /// `done` 由勾选表达，再挂一段字只是重复。
+    /// 状态的 emoji。待办列表的图标槽、正文任务行的行尾状态、详情的状态菜单三处共用这一份。
+    ///
+    /// 用 emoji 不用 SF Symbol：模块图标已经是 emoji（`Navigation`），状态图形要跟着区分六种，
+    /// emoji 自带颜色，不必为状态新增语义色（计划 §5）。六个值互不相同，浅色下一眼可分。
+    var emoji: String {
+        switch self {
+        case .backlog: return "⏳"
+        case .todo: return "⬜"
+        case .workInProgress: return "🔄"
+        case .test: return "🧪"
+        case .done: return "✅"
+        case .cancel: return "❌"
+        }
+    }
+
+    /// 任务行行尾的状态文字（计划 §6.3）：`emoji + 空格 + 中文名`。
+    ///
+    /// 只在这四种状态出现：`todo` 由复选框的空框表达、`done` 由勾选表达，再挂一段字只是重复。
     var rowLabel: String? {
         switch self {
-        case .workInProgress, .test, .backlog, .cancel: return label
+        case .workInProgress, .test, .backlog, .cancel: return "\(emoji) \(label)"
         case .todo, .done: return nil
         }
     }

@@ -219,13 +219,14 @@ final class TaskRowEditorTests: XCTestCase {
     // MARK: - §6.3 状态文字只在四种状态出现
 
     /// 行尾状态文字：`work_in_progress` / `test` / `backlog` / `cancel` 挂，`todo` 与 `done` 不挂
-    /// （后两个由复选框自己表达）。字与实际画出来的文案都对。
+    /// （后两个由复选框自己表达）。文案是「emoji + 空格 + 中文名」（issue #94 第 2 条），
+    /// 字与实际画出来的文案都对。
     func testStatusTextOnlyForFourStates() throws {
         let cases: [(title: String, status: TaskStatus, expected: [String])] = [
-            ("待整理的任务", .backlog, ["待整理"]),
-            ("进行中的任务", .workInProgress, ["进行中"]),
-            ("测试中的任务", .test, ["测试中"]),
-            ("已取消的任务", .cancel, ["已取消"]),
+            ("待整理的任务", .backlog, ["⏳ 待整理"]),
+            ("进行中的任务", .workInProgress, ["🔄 进行中"]),
+            ("测试中的任务", .test, ["🧪 测试中"]),
+            ("已取消的任务", .cancel, ["❌ 已取消"]),
             ("未完成的任务", .todo, []),
             ("已完成的任务", .done, []),
         ]
@@ -278,7 +279,7 @@ final class TaskRowEditorTests: XCTestCase {
         let textEnd = try XCTUnwrap(editor.lastSegmentFrame(for: row.lastTextRange(in: editor.string)))
         let label = try XCTUnwrap(editor.subviews.compactMap { $0 as? TaskStatusLabel }.first)
 
-        XCTAssertEqual(label.text, "测试中")
+        XCTAssertEqual(label.text, "🧪 测试中")
         XCTAssertEqual(label.frame.minX, textEnd.maxX + 6, accuracy: 0.5)
     }
 

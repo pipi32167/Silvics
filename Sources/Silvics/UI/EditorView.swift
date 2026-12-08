@@ -116,16 +116,16 @@ final class NewTaskButton: NSButton {
     }
 }
 
-/// 任务行行尾的状态文字（§6.3）。
+/// 任务行行尾的状态文字（§6.3）：`emoji + 空格 + 中文名`，例如 `🔄 进行中`。
 ///
 /// 与 `TodoCheckbox`、`NewTaskButton` 一样是浮层：正文一个字符不改。只有带文案的状态才挂
 /// （见 `TaskStatus.rowLabel`：`todo` 不挂、`done` 由复选框的勾选表达），
 /// 字阶取 `Tokens.TypeScale.meta`、颜色取 `ink3`，由 `EditorTextView` 挂在行内最后一段
-/// 可见文字之后（间隔 6 pt）。
+/// 可见文字之后（间隔 6 pt）。emoji 自带的颜色不受 `ink3` 影响，两者都按同一个字阶排。
 final class TaskStatusLabel: NSView {
 
     /// 文案 → 尺寸。每次重排（滚动、改列宽）都要先知道宽度才决定摆哪；
-    /// 字阶固定，量一次就够。
+    /// 字阶固定，量一次就够。键就是画出来的文案本身（含 emoji），文案变了自然另算一格。
     private static var sizeCache: [String: NSSize] = [:]
 
     /// 当前画出来的文案。空 = 还没挂上。

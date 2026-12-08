@@ -5,7 +5,7 @@ import XCTest
 /// issue #70 第 5b 步：待办详情页、状态控件与两处列表修正。
 ///
 /// 守住五件事：
-/// 1. 状态控件六项：中文名与图形一一对应（计划 §5），当前项带勾选标记。
+/// 1. 状态控件六项：「emoji + 中文名」与状态一一对应（计划 §5），当前项带勾选标记。
 /// 2. 详情入口改状态：进 `done` 写 `task.done`，切回 `todo` 删掉这个键。
 /// 3. 到期写入后列表副信息是「到期 MM-DD」，清空后消失。
 /// 4. 「完成于 12-04 10:20」只在完成与已取消时出现。
@@ -34,15 +34,11 @@ final class TaskDetailTests: XCTestCase {
     func testStatusMenuHasSixItemsInWeightOrder() {
         let items = TaskStatusMenuItem.items(current: nil)
 
-        XCTAssertEqual(items.map(\.title), ["待整理", "待办", "进行中", "测试中", "完成", "已取消"])
-        XCTAssertEqual(items.map(\.symbol), [
-            "circle.dashed",
-            "square",
-            "circle.lefthalf.filled",
-            "circle.dotted",
-            "checkmark.square.fill",
-            "xmark.square",
-        ])
+        XCTAssertEqual(
+            items.map(\.title),
+            ["⏳ 待整理", "⬜ 待办", "🔄 进行中", "🧪 测试中", "✅ 完成", "❌ 已取消"],
+            "菜单项与列表、正文行尾用同一份 emoji 表"
+        )
         XCTAssertFalse(items.contains { $0.isCurrent }, "不认识的状态一项都不选中，六个已知值仍可选")
     }
 
@@ -50,8 +46,8 @@ final class TaskDetailTests: XCTestCase {
         let items = TaskStatusMenuItem.items(current: .workInProgress)
 
         XCTAssertEqual(items.filter { $0.isCurrent }.map(\.status), [.workInProgress])
-        XCTAssertEqual(items.filter { $0.isCurrent }.map(\.menuTitle), ["进行中 ✓"])
-        XCTAssertEqual(items.first { $0.status == .todo }?.menuTitle, "待办", "非当前项不带标记")
+        XCTAssertEqual(items.filter { $0.isCurrent }.map(\.menuTitle), ["🔄 进行中 ✓"])
+        XCTAssertEqual(items.first { $0.status == .todo }?.menuTitle, "⬜ 待办", "非当前项不带标记")
     }
 
     /// 详情里改状态走 `AppState.setTaskStatus`，与编辑器点复选框同一条路径（计划 §11）。

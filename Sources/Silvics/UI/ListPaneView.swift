@@ -556,8 +556,8 @@ struct BrowsingRow: View {
 
     var body: some View {
         ListRowBody(
-            symbol: symbol,
-            symbolTint: emphasizesSymbol ? Tokens.accent : Tokens.ink2,
+            glyph: .symbol(symbol),
+            iconTint: emphasizesSymbol ? Tokens.accent : Tokens.ink2,
             title: title,
             detail: detail,
             titleLines: titleLines,

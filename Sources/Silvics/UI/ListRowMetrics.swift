@@ -85,13 +85,24 @@ private struct ListTitleWidthEnvironmentKey: EnvironmentKey {
 
 // MARK: - 行正文
 
+/// 列表行图标槽里放什么：一个 SF Symbol 名字，或一个 emoji。
+///
+/// emoji 走同一条通道，调用方就不用为了换图标复制整份行排版（待办行换 emoji，
+/// 笔记 / 日记 / 剪藏行仍是 SF Symbol）。两者共用 16 pt 图标槽与
+/// `Tokens.TypeScale.label.size` 字号，行高仍由 `ListRowMetrics` 算，不因图标种类变。
+enum ListRowGlyph: Equatable {
+    case symbol(String)
+    case emoji(String)
+}
+
 /// 列表行正文：图标 + 标题 + 副信息 + 选中勾。
 ///
 /// 模块列表、待办列表共用。行高按 `listTitleWidth` 算足；没有这个宽度（快速打开、
 /// 待办总览这类不在 `List` 里的地方）就按内容自然排，只保一个最小行高。
 struct ListRowBody: View {
-    let symbol: String
-    let symbolTint: Color
+    let glyph: ListRowGlyph
+    /// 图标颜色。emoji 自带颜色，只对 `.symbol` 生效。
+    let iconTint: Color
     let title: String
     let detail: String
     let titleLines: Int
@@ -107,9 +118,7 @@ struct ListRowBody: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
-            Image(systemName: symbol)
-                .font(.system(size: Tokens.TypeScale.label.size))
-                .foregroundStyle(foreground(symbolTint))
+            icon
                 .frame(width: 16)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: Tokens.Space.xxs) {
@@ -147,5 +156,20 @@ struct ListRowBody: View {
     private func foreground(_ color: Color) -> AnyShapeStyle {
         // 选中项用系统主要文字色，原生列表高亮时随背景反转。
         isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(color)
+    }
+
+    @ViewBuilder
+    private var icon: some View {
+        switch glyph {
+        case .symbol(let name):
+            Image(systemName: name)
+                .font(.system(size: Tokens.TypeScale.label.size))
+                .foregroundStyle(foreground(iconTint))
+        case .emoji(let text):
+            // 字号跟图标槽同一号；`fixedSize` 免得 emoji 在 16 pt 槽里被压成省略号。
+            Text(text)
+                .font(.system(size: Tokens.TypeScale.label.size))
+                .fixedSize()
+        }
     }
 }
