@@ -87,7 +87,16 @@ docs/acceptance/ime-render-v0.8.1/artifacts/
 
 ## 本机安装
 
-本机（要跑起来用的那台）不走浏览器，走 `scripts/install.sh`：
+最省事的是 release 资产里的 `install.sh`，一行装好（不需要 clone）：
+
+```bash
+curl -fsSL https://github.com/pipi32167/Silvics/releases/download/v<版本>/install.sh | bash
+# 换最新版：.../releases/latest/download/install.sh
+# 只装不启动：... | bash -s -- --no-launch
+```
+
+这行由 `scripts/release.sh` 写进 release notes，`scripts/install.sh` 同时作为资产上传。
+也可以从仓库里直接跑：
 
 ```bash
 scripts/install.sh                 # 装 GitHub 上的最新版，装完启动
@@ -107,6 +116,14 @@ scripts/install.sh --help          # 用法
    `rm -rf` 旧 App，`ditto` 拷新的。
 6. **拷贝之后**才 `xattr -dr com.apple.quarantine`，然后校验版本、`codesign --verify --strict`、启动。
 7. `trap` 里卸挂载、删临时目录：任何退出路径都不留挂载。
+
+下载通道（`api.github.com` 接口查询与 DMG 下载共用 `fetch`，不要只改一处）：
+
+- 配了代理就只走代理：`SILVICS_DOWNLOAD_PROXY` > `HTTPS_PROXY` > `ALL_PROXY`（curl `-x`）。
+- 没配就先直连（`--noproxy '*'`，本机实测直连更快）；失败则探测 `127.0.0.1:7890`
+  的 TCP 端口，能连上就用它重试一次，并打印实际走的是直连还是代理。
+  上一次已经落在代理上，下一次请求先用代理，不再白等一轮超时。
+- 每个 curl 都带 `--connect-timeout 15` 与 `-m`（接口 30 s、整包 600 s），不会挂死。
 
 脚本只替换 `/Applications/Silvics.app`，不读写 `~/Library/Application Support/Silvics`（库）
 与 `~/Documents/Silvics Vault`（笔记）。

@@ -22,6 +22,7 @@ PROJECT="Silvics.xcodeproj"
 DERIVED=".build"
 DIST="dist"
 APP_NAME="Silvics.app"
+INSTALL_SCRIPT="scripts/install.sh"
 REPO="pipi32167/Silvics"
 TAG_PREFIX="v"
 
@@ -81,6 +82,10 @@ preflight() {
   command -v xcodegen >/dev/null || die "缺 xcodegen（brew install xcodegen）"
   command -v gh >/dev/null || die "缺 gh（brew install gh）"
   gh auth status >/dev/null 2>&1 || die "gh 未登录，先 gh auth login"
+  # 这个文件会作为 release 资产上传，notes 里的一行安装命令就指向它。
+  # 缺了会在 tag 推完之后才报错，落得一半发布。
+  [ -f "$INSTALL_SCRIPT" ] || die "缺 ${INSTALL_SCRIPT}（release 资产里的一行安装脚本）"
+  bash -n "$INSTALL_SCRIPT" || die "$INSTALL_SCRIPT 语法错误"
   ok "工具齐备，gh 已登录"
 }
 
@@ -201,6 +206,11 @@ package_dmg() {
 
 # ---------- 发布 ----------
 
+# notes 里的一行安装命令。资产名固定为 install.sh，改名字要同时改这里和 publish。
+install_one_liner() {
+  echo "curl -fsSL https://github.com/$REPO/releases/download/$TAG/install.sh | bash"
+}
+
 release_notes() {
   local notes="$DIST/release-notes.md" prev
   prev="$(git describe --tags --abbrev=0 2>/dev/null || true)"
@@ -222,6 +232,20 @@ release_notes() {
       git log --no-merges --pretty=format:'- %s' | grep -v '^- chore(release)' || true
     fi
     echo
+    echo
+    echo "### 一行安装"
+    echo
+    echo '```bash'
+    install_one_liner
+    echo '```'
+    echo
+    echo "它会从本 release 下载 DMG、比对下面的 \`sha256\`、替换 /Applications/Silvics.app、去掉隔离标记，装完直接启动。不想启动加 \`--no-launch\`："
+    echo
+    echo '```bash'
+    echo "$(install_one_liner) -s -- --no-launch"
+    echo '```'
+    echo
+    echo "脚本只替换 /Applications/Silvics.app，不碰笔记数据。下载先直连，失败自动回退本机代理；指定代理：\`SILVICS_DOWNLOAD_PROXY=http://host:port\`。"
     echo
     echo "### 安装"
     echo
@@ -261,7 +285,8 @@ publish() {
   ok "$TAG"
 
   say "创建 GitHub Release"
-  gh release create "$TAG" "$DMG_PATH" \
+  # install.sh 必须一起传：notes 里那一行命令就指向 release 资产里的这个文件。
+  gh release create "$TAG" "$DMG_PATH" "$INSTALL_SCRIPT" \
     --repo "$REPO" \
     --title "Silvics $TARGET_VERSION" \
     --notes-file "$NOTES_FILE" \
@@ -351,3 +376,4 @@ echo
 say "完成"
 echo "  下载：https://github.com/$REPO/releases/latest"
 echo "  sha256：$SHA256"
+echo "  一行安装：$(install_one_liner)"

@@ -3,11 +3,11 @@
 # Silvics 本机安装脚本。下载 GitHub Release 的 DMG → 校验 sha256 → 替换 /Applications/Silvics.app
 # → 去隔离标记 → 启动。全程不弹 Gatekeeper 的「仍要打开」对话框。
 #
-# 用法：
-#   scripts/install.sh                         # 装最新版并启动
-#   scripts/install.sh 0.17.0                  # 装指定版本并启动
-#   scripts/install.sh 0.17.0 --no-launch      # 只装不启动
-#   scripts/install.sh --help                  # 看这段用法
+# 一行安装（脚本本身就在 release 资产里，不需要 clone）：
+#   curl -fsSL https://github.com/pipi32167/Silvics/releases/latest/download/install.sh | bash
+#
+# 用法在下面的 usage() 里，不要改成 `sed` 读脚本自身：`curl | bash` 下 BASH_SOURCE 是空的，
+# 一读就报错（issue #96）。
 #
 # 只替换 /Applications/Silvics.app，不碰 ~/Library/Application Support/Silvics
 # 与 ~/Documents/Silvics Vault（笔记数据）。
@@ -23,10 +23,47 @@ APP_DIR="/Applications"
 APP_PATH="$APP_DIR/$APP_NAME"
 BUNDLE_VERSION_FIELD="CFBundleShortVersionString"
 
+# 所有 curl 都带 --connect-timeout 与 -m：卡住就失败，不要挂在那里等。
+# 接口给小值（失败要尽快交给回退通道），整包给大值（慢通道下 10 MB 也要几分钟）。
+CONNECT_TIMEOUT=15
+API_MAX_TIME=30
+DOWNLOAD_MAX_TIME=600
+
 say()  { printf '\033[1m==>\033[0m %s\n' "$*"; }
 ok()   { printf '  \033[32m✓\033[0m %s\n' "$*"; }
 warn() { printf '  \033[33m!\033[0m %s\n' "$*"; }
 die()  { printf '\033[31m失败：\033[0m %s\n' "$*" >&2; exit 1; }
+# 通道信息走 stderr：release_json 的 stdout 会被命令替换整个捕获下来当 JSON 用，
+# 往 stdout 打一行字就解析不了。
+note() { printf '  \033[2m%s\033[0m\n' "$*" >&2; }
+
+usage() {
+  cat <<'EOF'
+Silvics 本机安装脚本。下载 GitHub Release 的 DMG → 校验 sha256 → 替换
+/Applications/Silvics.app → 去隔离标记 → 启动。不弹 Gatekeeper 的「仍要打开」。
+
+用法：
+  install.sh                       装最新版并启动
+  install.sh 0.17.0                装指定版本并启动
+  install.sh 0.17.0 --no-launch    只装不启动
+  install.sh --help                看这段用法
+
+一行安装（脚本在 release 资产里，不需要 clone）：
+  curl -fsSL https://github.com/pipi32167/Silvics/releases/latest/download/install.sh | bash
+
+  # 装指定版本
+  curl -fsSL https://github.com/pipi32167/Silvics/releases/download/v0.17.0/install.sh \
+    | bash -s -- 0.17.0
+
+下载通道：
+  未配置代理时先直连，直连失败自动探测本机代理 127.0.0.1:7890 并重试一次。
+  指定代理：SILVICS_DOWNLOAD_PROXY=http://127.0.0.1:7890
+  也可以让它读 HTTPS_PROXY / ALL_PROXY（优先级：SILVICS_DOWNLOAD_PROXY > HTTPS_PROXY > ALL_PROXY）。
+
+只替换 /Applications/Silvics.app，不碰 ~/Library/Application Support/Silvics
+与 ~/Documents/Silvics Vault（笔记数据）。
+EOF
+}
 
 # ---------- 临时目录与挂载的清理 ----------
 
@@ -68,14 +105,14 @@ LAUNCH=1
 for arg in "$@"; do
   case "$arg" in
     -h|--help)
-      sed -n '3,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+      usage
       exit 0
       ;;
     --no-launch)
       LAUNCH=0
       ;;
     -*)
-      die "不认识的参数：${arg}（用法见 scripts/install.sh --help）"
+      die "不认识的参数：${arg}（用法见 install.sh --help）"
       ;;
     *)
       [ -z "$WANT_VERSION" ] || die "只能指定一个版本号，多余的参数：$arg"
@@ -101,25 +138,144 @@ preflight() {
   ok "工具齐备，$APP_DIR 可写"
 }
 
+# ---------- 网络：通道选择（直连优先，失败回退本机代理）----------
+
+# 显式配置的代理，优先级从高到低。设了就只走它 —— 用户明确指定了通道，
+# 脚本不替他改主意，也不偷偷改回直连。
+PROXY=""
+PROXY_SOURCE=""
+# 本机常用代理。没配置任何代理时，直连失败就探测这个并重试一次；
+# 本机实测 github.com 的 releases 下载时通时不通，而 127.0.0.1:7890 一直可用。
+LOCAL_PROXY="http://127.0.0.1:7890"
+LOCAL_PROXY_STATE=""   # "" 未探测 / up / down
+CHANNEL=""             # 上一次成功的通道：direct / proxy
+
+pick_configured_proxy() {
+  if [ -n "${SILVICS_DOWNLOAD_PROXY:-}" ]; then
+    PROXY="$SILVICS_DOWNLOAD_PROXY"
+    PROXY_SOURCE="SILVICS_DOWNLOAD_PROXY"
+  elif [ -n "${HTTPS_PROXY:-}" ]; then
+    PROXY="$HTTPS_PROXY"
+    PROXY_SOURCE="HTTPS_PROXY"
+  elif [ -n "${ALL_PROXY:-}" ]; then
+    PROXY="$ALL_PROXY"
+    PROXY_SOURCE="ALL_PROXY"
+  fi
+}
+
+# 只做一次 TCP 连接探测，不发 HTTP 请求。用 bash 的 /dev/tcp 省掉 nc，
+# 也不受 nc 版本差异影响；探测结果缓存，两个请求只探一次。
+local_proxy_ready() {
+  case "$LOCAL_PROXY_STATE" in
+    up)   return 0 ;;
+    down) return 1 ;;
+  esac
+  local hostport host port
+  hostport="${LOCAL_PROXY#*://}"
+  hostport="${hostport%%/*}"
+  host="${hostport%:*}"
+  port="${hostport##*:}"
+  if [ -n "$host" ] && [ "$host" != "$hostport" ] && [ -n "$port" ] \
+     && (exec 3<>"/dev/tcp/$host/$port") 2>/dev/null; then
+    LOCAL_PROXY_STATE=up
+    return 0
+  fi
+  LOCAL_PROXY_STATE=down
+  return 1
+}
+
+# 发一次请求。$1 = direct|proxy，$2 = 输出文件，$3 = -m 上限，其余参数原样给 curl。
+# -o 写在最后：调用方传的 --retry 之类不影响它。
+# --location 必须有：资产地址会 302 到 objects.githubusercontent.com。
+curl_request() {
+  local channel="$1" out="$2" max="$3"
+  shift 3
+  if [ "$channel" = "proxy" ]; then
+    local proxy_url="${PROXY:-$LOCAL_PROXY}"
+    curl -fsSL -x "$proxy_url" --connect-timeout "$CONNECT_TIMEOUT" -m "$max" "$@" -o "$out"
+  else
+    # 没配代理时直连最快，而代理下大文件会拖慢甚至中断，所以显式 noproxy。
+    curl -fsSL --noproxy '*' --connect-timeout "$CONNECT_TIMEOUT" -m "$max" "$@" -o "$out"
+  fi
+}
+
+# 走指定通道请求一次。成功记下通道，失败只返回 1（不中止），由 fetch 决定回退。
+try_channel() {
+  local channel="$1" url="$2" out="$3" max="$4"
+  shift 4
+  local desc
+  if [ "$channel" = "proxy" ]; then
+    if [ -n "$PROXY" ]; then
+      # 变量名必须带花括号：macOS 自带的 bash 3.2 会把紧跟的全角括号当成
+      # 变量名的一部分，`$PROXY（` 直接报 "PROXY（: unbound variable"。
+      desc="代理 ${PROXY}（${PROXY_SOURCE}）"
+    else
+      if ! local_proxy_ready; then
+        note "本机代理 $LOCAL_PROXY 连不上，不回退"
+        return 1
+      fi
+      desc="代理 ${LOCAL_PROXY}（自动探测）"
+    fi
+  else
+    desc="直连"
+  fi
+
+  if curl_request "$channel" "$out" "$max" "$@" "$url" 2>"$WORK/curl.err"; then
+    CHANNEL="$channel"
+    rm -f "$WORK/curl.err"
+    note "通道：$desc"
+    return 0
+  fi
+  note "${desc}失败：$(tail -n 1 "$WORK/curl.err" 2>/dev/null)"
+  rm -f "$WORK/curl.err"
+  return 1
+}
+
+# 统一的取数入口：API 查询与 DMG 下载都走这里，通道策略只有这一份。
+#   未配置代理：直连优先；失败再探测 127.0.0.1:7890 回退一次。
+#               上一次已经落在代理上就先用代理，不再白等一轮超时。
+#   配置了代理：只走配置的代理。
+fetch() {
+  local url="$1" out="$2" max="$3"
+  shift 3
+  if [ -n "$PROXY" ]; then
+    try_channel proxy "$url" "$out" "$max" "$@" && return 0
+    return 1
+  fi
+  if [ "$CHANNEL" = "proxy" ]; then
+    try_channel proxy "$url" "$out" "$max" "$@" && return 0
+    try_channel direct "$url" "$out" "$max" "$@" && return 0
+    return 1
+  fi
+  try_channel direct "$url" "$out" "$max" "$@" && return 0
+  try_channel proxy "$url" "$out" "$max" "$@" && return 0
+  return 1
+}
+
 # ---------- 取发布的版本、资产地址、sha256 ----------
 
-# 有 gh 且已登录就走 gh（快、走 SSH/HTTP 各通道都行），否则直连 REST。
-# api.github.com 在本机是直连可用，不要加代理。
+# 有 gh 且已登录就走 gh（快、走 SSH/HTTP 各通道都行），否则走 REST。
+# REST 与 DMG 下载共用 fetch 的通道策略，不要在这里另写一套直连。
 release_json() {
-  local want="$1"
+  local want="$1" url
   if command -v gh >/dev/null 2>&1 && gh auth status >/dev/null 2>&1; then
+    # 无参 return：把 gh 自己的退出码往外传。包成 return 0 会把「版本不存在」
+    # 变成「解析发布信息失败」的 python traceback。
     if [ -n "$want" ]; then
       gh release view "${TAG_PREFIX}${want}" --repo "$REPO" --json tagName,body,assets
     else
       gh release view --repo "$REPO" --json tagName,body,assets
     fi
-  else
-    if [ -n "$want" ]; then
-      curl -fsSL --noproxy '*' --connect-timeout 15 -m 30 "$API/tags/${TAG_PREFIX}${want}"
-    else
-      curl -fsSL --noproxy '*' --connect-timeout 15 -m 30 "$API/latest"
-    fi
+    return
   fi
+
+  if [ -n "$want" ]; then
+    url="$API/tags/${TAG_PREFIX}${want}"
+  else
+    url="$API/latest"
+  fi
+  fetch "$url" "$WORK/release.json" "$API_MAX_TIME" || return 1
+  cat "$WORK/release.json"
 }
 
 # 输出三行：版本号 / DMG 下载地址 / sha256。
@@ -191,15 +347,15 @@ resolve_release() {
 # ---------- 下载与校验 ----------
 
 download() {
-  WORK="$(mktemp -d "${TMPDIR:-/tmp}/silvics-install.XXXXXX")"
   DMG="$WORK/Silvics-$VERSION.dmg"
 
   say "下载 Silvics $VERSION"
-  # --noproxy '*'：本机代理下大文件会拖慢甚至中断，GitHub 直连更稳。
-  # --location 必须有：资产地址会 302 到 objects.githubusercontent.com。
+  # 通道：直连优先，失败回退本机代理（见 fetch）。
   # curl 下载的文件不带 com.apple.quarantine（那是浏览器打的标记），这是不弹窗的前提。
-  curl -fsSL --noproxy '*' --retry 3 --retry-delay 2 --connect-timeout 15 \
-    -o "$DMG" "$ASSET_URL" || die "下载失败：${ASSET_URL}"
+  if ! fetch "$ASSET_URL" "$DMG" "$DOWNLOAD_MAX_TIME" --retry 2 --retry-delay 2; then
+    die "下载失败：${ASSET_URL}
+  直连与本机代理都不通。有线可用时指定：SILVICS_DOWNLOAD_PROXY=http://host:port"
+  fi
   ok "已下载 $(du -h "$DMG" | awk '{print $1}')"
 
   say "校验 sha256"
@@ -361,6 +517,10 @@ launch_app() {
 
 RUNNING="未启动"
 RUNNING_CMD=""
+
+# 临时目录在预检之前建：接口请求、下载、挂载点都在里面，trap 一次清干净。
+WORK="$(mktemp -d "${TMPDIR:-/tmp}/silvics-install.XXXXXX")"
+pick_configured_proxy
 
 preflight
 resolve_release "$WANT_VERSION"
