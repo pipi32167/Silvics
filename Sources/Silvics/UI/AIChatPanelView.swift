@@ -26,7 +26,7 @@ private struct MarkdownMessageText: View {
             vaultURL: nil,
             onChange: { _ in },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { title in app.openWikiLinkFromConversation(title) },
             onCompletionVisibilityChange: { _ in },
             compact: true,

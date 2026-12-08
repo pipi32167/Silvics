@@ -520,8 +520,10 @@ struct ContextPanelView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     ForEach(app.danglingTargets, id: \.self) { target in
                         Button {
-                            _ = app.createIfNeeded(title: target)
-                            app.loadAll()
+                            app.requestNewNote(
+                                title: target,
+                                hint: "这条引用还不存在，确认后新建笔记。"
+                            )
                         } label: {
                             HStack(spacing: 5) {
                                 Image(systemName: "plus.circle.dashed")

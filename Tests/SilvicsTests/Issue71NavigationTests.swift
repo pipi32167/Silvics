@@ -198,7 +198,7 @@ final class Issue71NavigationTests: XCTestCase {
             appearance: AppearanceSettings(),
             onChange: { _ in },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { _ in }
         )
         // 接上回报回调：`attach` 只在有人听的时候才装滚动监听。

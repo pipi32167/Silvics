@@ -56,7 +56,7 @@ final class Issue58ListMarkerColumnTests: XCTestCase {
             rendersWikiLinks: true,
             onChange: { _ in },
             completionProvider: completionProvider,
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { _ in }
         )
         let coordinator = parent.makeCoordinator()

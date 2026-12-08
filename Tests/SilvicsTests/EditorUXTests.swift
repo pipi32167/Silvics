@@ -325,7 +325,7 @@ final class EditorUXTests: XCTestCase {
         let coordinator = NoteEditorView(
             initialText: text, text: text, resolvedKeys: [], mentions: [], appearance: AppearanceSettings(),
             onChange: { _ in XCTFail("大纲导航改写了正文") }, completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil }, onOpenLink: { _ in }
+            onRequestNewNote: nil, onOpenLink: { _ in }
         ).makeCoordinator()
         coordinator.wire(textView: textView)
         coordinator.attach(textView: textView, scrollView: scrollView)

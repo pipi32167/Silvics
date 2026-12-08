@@ -114,7 +114,7 @@ final class InlineImageRenderTests: XCTestCase {
             vaultURL: vault.url,
             onChange: { _ in },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { _ in }
         )
         let coordinator = parent.makeCoordinator()

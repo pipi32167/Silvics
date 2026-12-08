@@ -332,7 +332,16 @@ private struct EditorPane: View {
             onNewTask: { title in app.createTaskForTodoTitle(title) },
             onConvertTodoToTask: { line in app.convertTodoToTask(lineIndex: line) },
             completionProvider: { query, limit in app.completionItems(query: query, limit: limit) },
-            onCreateNote: { title in app.createIfNeeded(title: title) },
+            onRequestNewNote: { title, isTask, actions in
+                app.requestNewNote(
+                    title: title,
+                    isTask: isTask,
+                    opensAfterCreate: false,
+                    hint: isTask ? "建好后这一行会显示成复选框，状态存在待办笔记里。" : nil,
+                    onCreated: { note in actions.insert(note.title) },
+                    onCancelled: { actions.close() }
+                )
+            },
             onOpenLink: { title in app.openTitle(title) },
             onCompletionVisibilityChange: { visible in app.setCompletionVisible(visible) },
             onTextSelection: { text in app.captureAutoQuote(text) },

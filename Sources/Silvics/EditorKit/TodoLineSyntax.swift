@@ -79,6 +79,17 @@ enum TodoLineSyntax {
         )
     }
 
+    /// 插入点是否落在待办行的链接文字里：`- [ ] [[…`，光标在 `[[` 之后。
+    ///
+    /// 补全面板用它决定新建的默认类型（issue #90）：待办行里新建待办，
+    /// 其他位置新建笔记。只判语法，悬空行（目标还没建）也算。
+    ///
+    /// - Parameter caretOffset: 插入点在**行内**的 UTF-16 偏移。
+    static func isTodoRow(_ line: String, caretOffset: Int) -> Bool {
+        guard let parsed = parse(line) else { return false }
+        return parsed.text.hasPrefix("[[") && caretOffset >= parsed.textStart
+    }
+
     /// `1.` / `1)` 的数字判断。与 `Character.isNumber` 同口径（含全角数字），不只看 ASCII。
     private static func isDigit(_ c: UInt16) -> Bool {
         guard let scalar = UnicodeScalar(c) else { return false }

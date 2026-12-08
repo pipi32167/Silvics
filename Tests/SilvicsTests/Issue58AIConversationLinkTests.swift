@@ -43,7 +43,7 @@ final class Issue58AIConversationLinkTests: XCTestCase {
             rendersWikiLinks: true,
             onChange: { _ in },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { _ in },
             compact: true,
             autoHeight: true

@@ -34,6 +34,7 @@ enum DebugCapture {
         "settings", "settings-providers", "settings-providers-demo", "settings-about",
         "sync", "journal-templates", "journal-template", "templates", "templates-result",
         "alias", "rename", "backdate", "backdate-result", "task-template",
+        "new-note-panel", "new-task-panel", "new-task-from-row",
     ]
 
     /// `SILVICS_SHOW` 里会建演示笔记或写 vault 的场景。沙箱判定不放行时这些整块跳过；
@@ -45,6 +46,7 @@ enum DebugCapture {
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
+        "new-task-panel", "new-task-from-row", "new-task-from-row-result",
         "tasks-inline", "issue71-demo", "wide-table-demo", "space-demo",
         "wrapped-table-demo",
     ]
@@ -336,14 +338,34 @@ enum DebugCapture {
                 seedTaskDetailDemo(app)
                 selectTask(app, title: "核对迁移后的行数与校验和", scope: .all)
             // 任务模板与新建待办面板（issue #70 第 6 步、计划 §9）。
+            // issue #90：新建面板。一个从笔记侧打开、一个从待办侧打开（顺序与默认类型不同）。
+            case "new-note-panel":
+                app.selectModule(.notes)
+                app.requestNewNote(title: "稀疏重复优于集中突击")
+            case "new-task-panel":
+                seedTaskTemplateDemo(app)
+                app.selectModule(.tasks)
+                app.requestNewNote(
+                    title: "确认 PG 版本",
+                    isTask: true,
+                    hint: "建好后这一行会显示成复选框，状态存在待办笔记里。"
+                )
+            // issue #90：从日记里的悬空待办行打开面板，以及确认后的行内效果。
+            case "new-task-from-row":
+                seedJournalTaskRowDemo(app)
+                app.createTaskForTodoTitle("给迁移写回归用例")
+            case "new-task-from-row-result":
+                seedJournalTaskRowDemo(app)
+                app.createTaskForTodoTitle("给迁移写回归用例")
+                _ = app.createNote(title: "给迁移写回归用例", isTask: true)
             case "task-template":
                 seedTaskTemplateDemo(app)
                 app.selectModule(.tasks)
-                app.isShowingNewNote = true
+                app.requestNewNote(isTask: true)
             case "task-template-result":
                 seedTaskTemplateDemo(app)
                 app.selectModule(.tasks)
-                if let task = app.createTask(title: "周三周会", template: "周会准备") {
+                if let task = app.createNote(title: "周三周会", isTask: true, template: "周会准备") {
                     print("[Silvics] 任务模板演示：待办《\(task.title)》正文 \(task.body.count) 字")
                 } else {
                     print("[Silvics] 任务模板演示：待办没建出来")
