@@ -126,7 +126,7 @@ final class Issue91EmptyChildListTests: XCTestCase {
             rendersWikiLinks: true,
             onChange: { _ in },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: { _, _, _ in },
             onOpenLink: { _ in }
         )
         let coordinator = parent.makeCoordinator()
