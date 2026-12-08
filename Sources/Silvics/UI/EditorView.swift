@@ -1,6 +1,15 @@
 import AppKit
 import SwiftUI
 
+/// 补全里选「新建」之后，面板确认 / 取消时对正文要做的两件事（issue #90）。
+///
+/// 拆成两个动作是因为面板可能改了标题（`insert` 用最终标题），
+/// 也可能被取消（`close` 把 `[[查询` 补成 `[[查询]]`，留一条悬空引用）。
+struct NewNoteLinkActions {
+    var insert: (String) -> Void
+    var close: () -> Void
+}
+
 // MARK: - 文本视图
 
 /// 待办行左侧的复选框。只负责外观与点击，位置由 `EditorTextView` 排。
@@ -3148,8 +3157,12 @@ struct NoteEditorView: NSViewRepresentable {
     var onConvertTodoToTask: (Int) -> Void = { _ in }
     /// 补全查询。
     var completionProvider: (String, Int) -> [CompletionItem]
-    /// 采纳「新建《X》」时先建笔记，返回标题。
-    var onCreateNote: (String) -> String?
+    /// 采纳补全里的「新建《X》」：打开新建面板（issue #90）。
+    ///
+    /// 三个参数：标题、插入点是否在待办行里（决定面板默认类型）、
+    /// 面板确认与取消时要做什么。**不在这一步建笔记**：面板里还能改标题、选模板、
+    /// 选状态与到期。
+    var onRequestNewNote: ((String, Bool, NewNoteLinkActions) -> Void)?
     /// ⌘ 点击引用。
     var onOpenLink: (String) -> Void
     /// 补全是否展开。交给外部观察，用于状态栏提示。
@@ -5253,16 +5266,53 @@ struct NoteEditorView: NSViewRepresentable {
             guard let textView, let range = completionRange else { return }
             completion.hide()
             parent.onCompletionVisibilityChange?(false)
+            completionRange = nil
 
-            var title = item.title
             if item.isCreate {
-                guard let created = parent.onCreateNote(title) else { return }
-                title = created
+                // 新建走面板（issue #90）：这一行是待办行就默认建待办。
+                // 面板里可能改标题，所以替换等回调拿到最终标题再做。
+                let insertRange = WikiScanner.commitReplacementRange(range, in: textView.string)
+                let wantsTask = Self.isTodoRow(at: range.location, in: textView.string)
+                parent.onRequestNewNote?(item.title, wantsTask, NewNoteLinkActions(
+                    insert: { [weak self] title in self?.insertLink(title, replacing: insertRange) },
+                    close: { [weak self] in self?.closePendingLink(replacing: range) }
+                ))
+                return
             }
 
-            let replacement = "[[\(title)]]"
+            let replacement = "[[\(item.title)]]"
             // 自动补的 `]]` 还在光标后面时一起替换掉，否则写成 `[[标题]]]]`。
             let full = WikiScanner.commitReplacementRange(range, in: textView.string)
+            insertLink(item.title, replacing: full)
+        }
+
+        /// 新建面板取消：把 `[[查询` 补成 `[[查询]]`，留一条悬空引用。
+        ///
+        /// 半截的 `[[` 既不是链接也不是普通文字，比悬空引用更容易让人以为写坏了。
+        /// 光标后面已经有 `]]`（`commitReplacementRange` 认得的那种）就不动。
+        ///
+        /// - Parameter range: 补全区间，**不含**自动闭合的 `]]`。
+        func closePendingLink(replacing range: NSRange) {
+            guard let textView else { return }
+            let ns = textView.string as NSString
+            let end = NSMaxRange(range)
+            guard range.location >= 0, end <= ns.length else { return }
+            if end + 2 <= ns.length, ns.substring(with: NSRange(location: end, length: 2)) == "]]" { return }
+            let insertion = NSRange(location: end, length: 0)
+            if textView.shouldChangeText(in: insertion, replacementString: "]]") {
+                textView.textStorage?.replaceCharacters(in: insertion, with: "]]")
+                textView.didChangeText()
+                textView.setSelectedRange(NSRange(location: end + 2, length: 0))
+                commitPendingEdit(named: "插入引用")
+            }
+        }
+
+        /// 把一段 `[[查询` 换成 `[[标题]]`。补全与新建面板共用。
+        func insertLink(_ title: String, replacing full: NSRange) {
+            guard let textView else { return }
+            let ns = textView.string as NSString
+            guard NSMaxRange(full) <= ns.length else { return }
+            let replacement = "[[\(title)]]"
             if textView.shouldChangeText(in: full, replacementString: replacement) {
                 textView.textStorage?.replaceCharacters(in: full, with: replacement)
                 textView.didChangeText()
@@ -5270,7 +5320,18 @@ struct NoteEditorView: NSViewRepresentable {
                 // 一次补全 = 一步撤销（issue #35）。
                 commitPendingEdit(named: "插入引用")
             }
-            completionRange = nil
+        }
+
+        /// 插入点这一行是不是待办行：`- [ ] [[…`。
+        ///
+        /// 只判语法不查库（`TodoLineSyntax`）：悬空行也算，建完目标就能接上。
+        /// 有序列表不算（§6.2），`TodoLineSyntax` 默认就不认。
+        private static func isTodoRow(at location: Int, in text: String) -> Bool {
+            let ns = text as NSString
+            guard location >= 0, location <= ns.length else { return false }
+            let lineRange = ns.lineRange(for: NSRange(location: location, length: 0))
+            let line = ns.substring(with: lineRange).trimmingCharacters(in: .newlines)
+            return TodoLineSyntax.isTodoRow(line, caretOffset: location - lineRange.location)
         }
 
         // MARK: 按键拦截

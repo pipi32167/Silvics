@@ -71,7 +71,7 @@ final class TaskTemplateTests: XCTestCase {
         let app = AppState(repo: repo)
         app.selectModule(.tasks)
 
-        let created = try XCTUnwrap(app.createTask(title: "周三周会", template: "周会准备"))
+        let created = try XCTUnwrap(app.createNote(title: "周三周会", isTask: true, template: "周会准备"))
 
         XCTAssertEqual(created.type, NoteTypes.taskID)
         XCTAssertEqual(created.taskStatus, .todo, "面板建的是「待办」状态的待办")
@@ -158,7 +158,7 @@ final class TaskTemplateTests: XCTestCase {
         let app = AppState(repo: repo)
         let before = try repo.summaries().map(\.title)
 
-        let created = try XCTUnwrap(app.createTask(title: "周三周会", template: "周会准备"))
+        let created = try XCTUnwrap(app.createNote(title: "周三周会", isTask: true, template: "周会准备"))
 
         let after = try repo.summaries().map(\.title)
         XCTAssertEqual(after.count, before.count + 1, "只建了这一条待办")
@@ -178,7 +178,7 @@ final class TaskTemplateTests: XCTestCase {
         let app = AppState(repo: repo)
 
         XCTAssertEqual(app.taskTemplateChoices().map(\.name), ["周会准备"], "夹具：有任务模板可挑")
-        let created = try XCTUnwrap(app.createTask(title: "没有模板的待办"))
+        let created = try XCTUnwrap(app.createNote(title: "没有模板的待办", isTask: true))
 
         XCTAssertEqual(created.body, "", "不选模板时正文为空")
         XCTAssertEqual(created.taskStatus, .todo)

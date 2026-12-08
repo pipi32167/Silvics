@@ -47,7 +47,7 @@ final class Issue66CaretLeftTests: XCTestCase {
             rendersWikiLinks: true,
             onChange: { _ in },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { _ in }
         )
         let coordinator = parent.makeCoordinator()

@@ -40,7 +40,7 @@ final class EditorIMETests: XCTestCase {
             appearance: AppearanceSettings(),
             onChange: { _ in },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { _ in },
             onCompletionVisibilityChange: { _ in }
         )

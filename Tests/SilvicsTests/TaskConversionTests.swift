@@ -112,7 +112,7 @@ final class TaskConversionTests: XCTestCase {
             onNewTask: { [weak app] title in app?.createTaskForTodoTitle(title) },
             onConvertTodoToTask: { [weak app] line in app?.convertTodoToTask(lineIndex: line) },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { _ in }
         )
     }
@@ -126,8 +126,14 @@ final class TaskConversionTests: XCTestCase {
 
         app.convertTodoToTask(lineIndex: 0)
 
+        // issue #90 起先开面板，确认后才建（标题已预填）。
+        XCTAssertTrue(app.isShowingNewNote)
+        XCTAssertEqual(app.newNoteRequest.title, "补一个回滚脚本")
+        XCTAssertNil(try task("补一个回滚脚本"), "确认前不建")
+        let created = try XCTUnwrap(app.createNote(title: "补一个回滚脚本", isTask: true))
+
         // 待办建出来了：类型 task、状态 todo、文件落在 tasks/。
-        let created = try XCTUnwrap(try task("补一个回滚脚本"), "第一行要建出待办")
+        XCTAssertEqual(created.type, NoteTypes.taskID)
         XCTAssertEqual(created.type, NoteTypes.taskID)
         XCTAssertEqual(created.taskStatus, .todo)
         XCTAssertTrue(FileManager.default.fileExists(atPath: taskFileURL(created.id).path), "待办要写进 tasks/")
@@ -150,6 +156,8 @@ final class TaskConversionTests: XCTestCase {
         let (journal, app) = try makeJournal(body)
 
         app.convertTodoToTask(lineIndex: 0)
+        // 面板里改回同名再确认：重名拒绝，正文不动。
+        XCTAssertNil(app.createNote(title: "买咖啡豆", isTask: true))
 
         // 正文一个字不动（T21），也不多建一条待办。
         XCTAssertEqual(try liveBody(journal.id), body)
@@ -179,8 +187,13 @@ final class TaskConversionTests: XCTestCase {
         XCTAssertEqual(button.targetTitle, "给迁移写回归用例")
         button.performClick(nil)
 
+        // issue #90 起按钮只开面板，标题已预填。
+        XCTAssertTrue(app.isShowingNewNote)
+        XCTAssertEqual(app.newNoteRequest.title, "给迁移写回归用例")
+        let created = try XCTUnwrap(app.createNote(title: "给迁移写回归用例", isTask: true))
+
         // 待办建出来了。
-        let created = try XCTUnwrap(try task("给迁移写回归用例"), "点新建入口要建出待办")
+        XCTAssertEqual(created.taskStatus, .todo)
         XCTAssertEqual(created.taskStatus, .todo)
         XCTAssertTrue(FileManager.default.fileExists(atPath: taskFileURL(created.id).path))
         // 这一行不变：靠 `taskRowTable` 刷新接上边。

@@ -80,7 +80,7 @@ final class TaskRowEditorTests: XCTestCase {
                 app?.setTaskStatus(id: taskId, status: status)
             },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { _ in }
         )
         let coordinator = parent.makeCoordinator()

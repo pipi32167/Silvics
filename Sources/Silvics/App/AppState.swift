@@ -2,6 +2,33 @@ import AppKit
 import Foundation
 import SwiftUI
 
+/// 新建面板的一次请求（issue #90）。
+///
+/// 所有建笔记 / 建待办的入口都先填一份请求，再开同一个面板：
+/// 入口只决定预填值，面板负责标题、类型、模板、状态、到期。
+/// 这样 `⌘N`、`[[` 补全的「新建」、悬空行的「新建待办」、行内待办「转为待办」
+/// 走的是同一条落库路径，不会有的能选模板、有的是直接建。
+struct NewNoteRequest {
+    /// 标题预填。
+    var title: String = ""
+    /// 默认类型。`true` = 待办（`type=task`）。
+    var isTask: Bool = false
+    /// 建完是否跳到新笔记。
+    ///
+    /// 补全插入链接与悬空行新建都不跳：跳走以后原来那一篇就看不见了，
+    /// 用户会以为「点一下什么都没发生」。
+    var opensAfterCreate: Bool = true
+    /// 面板里的上下文提示，例如「这一行会显示成复选框」。
+    var hint: String?
+    /// 建出笔记之后的回调。补全链路在这里把 `[[标题]]` 写回正文。
+    var onCreated: ((Note) -> Void)?
+    /// 面板被取消时的回调。补全链路用它把 `[[查询` 补成 `[[查询]]`：
+    /// 取消之后正文里留一个半截的 `[[` 比留一条悬空引用糟。
+    var onCancelled: (() -> Void)?
+    /// 「转为待办」要改写的行号（`TodoConversion` 口径）。
+    var convertLineIndex: Int?
+}
+
 /// 单一状态源。界面只与它对话。
 @MainActor
 final class AppState: ObservableObject {
@@ -126,6 +153,8 @@ final class AppState: ObservableObject {
     @Published var isShowingQuickOpen: Bool = false
     @Published var statusMessage: String?
     @Published var isShowingNewNote: Bool = false
+    /// 新建面板的预填请求（issue #90）。面板每次出现时读它一次。
+    @Published var newNoteRequest = NewNoteRequest()
     @Published var isShowingMentionsSheet: Bool = false
     @Published var isShowingAliasSheet: Bool = false
     @Published var isShowingRenameSheet: Bool = false
@@ -802,11 +831,45 @@ final class AppState: ObservableObject {
     /// `⌘N`：按当前模块分流。笔记与待办 → 新建面板；日记 → 今天；剪藏 → 新建剪藏。
     func newInActiveModule() {
         switch nav.active {
-        case .notes: isShowingNewNote = true
+        case .notes: requestNewNote()
         case .journal: goToToday()
         case .clips: isShowingNewClip = true
-        case .tasks: isShowingNewNote = true
+        case .tasks: requestNewNote(isTask: true)
         }
+    }
+
+    /// 打开新建面板。四个入口共用（issue #90）。
+    ///
+    /// 面板读的是 `newNoteRequest`，所以每次打开前都要整份覆盖：上一次的模板、
+    /// 回调、转换行号不能漏到这一次。
+    func requestNewNote(
+        title: String = "",
+        isTask: Bool = false,
+        opensAfterCreate: Bool = true,
+        hint: String? = nil,
+        convertLineIndex: Int? = nil,
+        onCreated: ((Note) -> Void)? = nil,
+        onCancelled: (() -> Void)? = nil
+    ) {
+        newNoteRequest = NewNoteRequest(
+            title: title,
+            isTask: isTask,
+            opensAfterCreate: opensAfterCreate,
+            hint: hint,
+            onCreated: onCreated,
+            onCancelled: onCancelled,
+            convertLineIndex: convertLineIndex
+        )
+        isShowingNewNote = true
+    }
+
+    /// 面板取消（按钮、`Esc`、点相似笔记跳走）。不建任何东西。
+    ///
+    /// 回调只跑一次：清掉请求再调，重复取消不会重复补 `]]`。
+    func cancelNewNote() {
+        let request = newNoteRequest
+        newNoteRequest = NewNoteRequest()
+        request.onCancelled?()
     }
 
     /// `⌘N` 菜单标题，跟着模块变。
@@ -1230,54 +1293,76 @@ final class AppState: ObservableObject {
 
     // MARK: - 新建
 
-    func createNote(title: String) -> Note? {
-        let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty else { return nil }
-        do {
-            let note = try repo.create(title: trimmed)
-            loadAll()
-            select(note.id)
-            isShowingNewNote = false
-            return note
-        } catch {
-            statusMessage = "新建失败：\(error.localizedDescription)"
-            return nil
-        }
-    }
-
-    /// 新建待办。`⌘N` 在待办模块走这里：复用新建面板，落到 `type=task`、`task.status=todo`。
+    /// 新建面板的唯一落库入口（issue #90）。
     ///
-    /// - Parameter template: 面板里选的任务模板名（`template.for: task`）。`nil` 或名字读不出来时
-    ///   正文为空，只写 frontmatter。模板正文原样进正文，`- [ ]` 与 `[[ ]]` 都不改写。
-    func createTask(title: String, template: String? = nil) -> Note? {
+    /// 待办的 `task.status` 与 `task.due` 在这里一次写好。不要建完再调
+    /// `setTaskStatus` / `setTaskDue`：那是三次文件写入、三次 `updated` 刷新。
+    ///
+    /// - Parameter template: 待办模板名（`template.for: task`）。`nil` 或名字读不出来时
+    ///   正文为空，只写 frontmatter。
+    /// - Parameter status: 待办初始状态。
+    /// - Parameter due: `task.due`，`YYYY-MM-DD`。`nil` 不写这个键。
+    @discardableResult
+    func createNote(
+        title: String,
+        isTask: Bool = false,
+        template: String? = nil,
+        status: TaskStatus = .todo,
+        due: String? = nil
+    ) -> Note? {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
+        let request = newNoteRequest
         do {
-            let body = JournalTemplates.taskBody(named: template, in: repo.vaultURL)
-            let note = try repo.createTask(title: trimmed, body: body, status: .todo)
+            let note: Note
+            if isTask {
+                let body = JournalTemplates.taskBody(named: template, in: repo.vaultURL)
+                note = try repo.createTask(title: trimmed, body: body, status: status, due: due)
+            } else {
+                note = try repo.create(title: trimmed)
+            }
+            if let lineIndex = request.convertLineIndex {
+                rewriteConvertedLine(lineIndex, title: note.title)
+            }
             loadAll()
-            select(note.id)
             isShowingNewNote = false
+            newNoteRequest = NewNoteRequest()
+            if request.opensAfterCreate { select(note.id) }
+            // 不跳转的入口（补全新建、悬空行、转换）停在原处，
+            // 不给一句话用户看不出建成功了。
+            if !request.opensAfterCreate {
+                statusMessage = isTask ? "已新建待办《\(note.title)》。" : "已新建笔记《\(note.title)》。"
+            }
+            request.onCreated?(note)
             return note
         } catch {
-            statusMessage = "新建待办失败：\(error.localizedDescription)"
+            // 面板里的重名提示说「待办」，错误文案也跟着说，别一句「笔记」一句「待办」。
+            if isTask, case NoteWriter.SaveError.titleTaken(let title) = error {
+                statusMessage = "已有同名待办《\(title)》，没有保存"
+            } else {
+                statusMessage = isTask
+                    ? "新建待办失败：\(error.localizedDescription)"
+                    : "新建失败：\(error.localizedDescription)"
+            }
             return nil
         }
     }
 
-    /// `[[` 补全里选「新建」时调用。已存在同名笔记则直接返回它。
-    func createIfNeeded(title: String) -> String? {
-        let key = TextNormalizer.key(title)
+    /// 「转为待办」确认后把这一行换成 `- [ ] [[标题]]`（§6.5）。
+    ///
+    /// 只改正文，待办已经建好；换完照常落库并让编辑器按 `bodyRevision` 接，
+    /// 那条路走 `applyExternalText`（撤销栈以新正文为新起点）。
+    private func rewriteConvertedLine(_ lineIndex: Int, title: String) {
+        guard var note = current else { return }
+        guard let next = TodoConversion.wrappingLink(in: note.body, at: lineIndex, title: title) else { return }
+        note.body = next
         do {
-            if let existing = try repo.summaries().first(where: { TextNormalizer.key($0.title) == key }) {
-                return existing.title
-            }
-            let note = try repo.create(title: title.trimmingCharacters(in: .whitespacesAndNewlines))
-            loadAll()
-            return note.title
+            let saved = try repo.save(note)
+            lastSavedBody = saved.body
+            current = saved
+            loadNote(id: saved.id)
         } catch {
-            statusMessage = "新建失败：\(error.localizedDescription)"
-            return nil
+            statusMessage = "转为待办失败：\(error.localizedDescription)"
         }
     }
 
@@ -1394,17 +1479,20 @@ final class AppState: ObservableObject {
 
     // MARK: - 引用导航
 
-    /// 点击引用：已有则跳转，没有则按该标题新建再跳转。
+    /// 点击引用：已有则跳转，没有则开面板（issue #90）。
+    ///
+    /// 不在这一步直接建：建笔记也是「新建」，要能选类型、模板。
+    /// 面板里改完标题后跳到新笔记；取消则停在原地。
     func openTitle(_ rawTitle: String) {
         let key = TextNormalizer.key(rawTitle)
         if let existing = summaries.first(where: { TextNormalizer.key($0.title) == key }) {
             select(existing.id)
             return
         }
-        _ = createIfNeeded(title: rawTitle)
-        if let created = summaries.first(where: { TextNormalizer.key($0.title) == key }) {
-            select(created.id)
-        }
+        requestNewNote(
+            title: rawTitle,
+            hint: "这条引用还不存在，确认后新建并跳过去。"
+        )
     }
 
     // MARK: - 外观
@@ -1720,26 +1808,43 @@ final class AppState: ObservableObject {
 
     // MARK: - 待办（issue #70 第 3b 步）
 
-    /// 悬空任务行点「新建待办」：用这一行的标题建待办（§6.3、T28）。
+    /// 悬空任务行点「新建待办」：打开面板，标题预填这一行的链接文字（§6.3、T28）。
     ///
-    /// 这一行本身不改：`[[标题]]` 解析到新建的待办后，勾选态与状态由 `taskRowTable`
-    /// 刷新带出来。重名时不建，状态栏里给出原因（「指向已有」放到第 4 步的面板里）。
+    /// 不在这一步直接建：建完再发现标题错了只能改一次名，改名又会重写所有引用。
+    /// 这一行本身不改，待办建好后 `[[标题]]` 自然解析上，勾选态与状态由 `taskRowTable` 带出来。
     func createTaskForTodoTitle(_ title: String) {
         flushPendingSave()
-        do {
-            let task = try repo.createTodoTask(title: title)
-            loadAll()
-            statusMessage = "已新建待办《\(task.title)》。"
-        } catch {
-            statusMessage = "新建待办失败：\(error.localizedDescription)"
-        }
+        requestNewNote(
+            title: title,
+            isTask: true,
+            opensAfterCreate: false,
+            hint: "这一行会显示成复选框，勾选状态存在待办笔记里。"
+        )
     }
 
-    /// 「转为待办」：把光标所在的行内待办转成待办（§6.5、T20 / T21）。
+    /// 「转为待办」：打开面板，标题预填光标所在行的文字（§6.5、T20 / T21）。
+    ///
+    /// 确认后：建待办 → 把这一行换成 `- [ ] [[标题]]`。
+    /// 批量「全部转为待办」没有单条标题可改，仍走 `convertAllTodosToTasks`。
     ///
     /// - Parameter lineIndex: 正文里的行号，由编辑器给（右键菜单按命中的那一行算）。
     func convertTodoToTask(lineIndex: Int) {
-        convertTodosToTasks(lineIndices: [lineIndex])
+        flushPendingSave()
+        guard let note = current else { return }
+        let taskLines = (try? repo.taskRowLines(in: note.body)) ?? []
+        let item = JournalTodos.items(in: note.body, skippingLines: taskLines)
+            .first { $0.lineIndex == lineIndex }
+        guard let item else {
+            statusMessage = "这一行没有行内待办。"
+            return
+        }
+        requestNewNote(
+            title: item.text,
+            isTask: true,
+            opensAfterCreate: false,
+            hint: "建好后这一行换成 `- [ ] [[标题]]`，复选框保留。",
+            convertLineIndex: lineIndex
+        )
     }
 
     /// 「把本篇的行内待办全部转为待办」：逐条执行，最后报成功与跳过的条数（§6.5）。

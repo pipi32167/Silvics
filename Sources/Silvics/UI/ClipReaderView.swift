@@ -95,7 +95,7 @@ struct ClipReaderView: View {
             // 只读态编辑器不报 `onChange`，不必再判一次编辑态。
             onChange: { app.clipDraftBody = $0 },
             completionProvider: { _, _ in [] },
-            onCreateNote: { _ in nil },
+            onRequestNewNote: nil,
             onOpenLink: { _ in },
             onCompletionVisibilityChange: { _ in },
             onTextSelection: { text in app.captureAutoQuote(text) }

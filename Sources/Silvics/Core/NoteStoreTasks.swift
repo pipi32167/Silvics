@@ -79,7 +79,8 @@ extension GRDBNoteRepository {
 
     // MARK: - 写
 
-    /// 建任务。正文按传入，frontmatter 只写 `task.status`，`done` / `due` 不写。
+    /// 建任务。正文按传入，frontmatter 写 `task.status`，`due` 给了就一起写，
+    /// `done` 不写（新建不可能已经是终态）。
     ///
     /// 重名由保存链路拦下（`titleKey` 唯一，报 `NoteWriter.SaveError.titleTaken`）。
     @discardableResult
@@ -87,6 +88,7 @@ extension GRDBNoteRepository {
         title: String,
         body: String = "",
         status: TaskStatus,
+        due: String? = nil,
         now: Date = Date()
     ) throws -> Note {
         let cleaned = title.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -104,7 +106,7 @@ extension GRDBNoteRepository {
             meta: "{}",
             extra: "{}"
         )
-        note.mergeMetaFields([TaskFields.status: status.rawValue])
+        note.mergeMetaFields([TaskFields.status: status.rawValue, TaskFields.due: due])
         return try save(note)
     }
 

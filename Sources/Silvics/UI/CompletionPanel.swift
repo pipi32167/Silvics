@@ -152,7 +152,7 @@ private struct CompletionList: View {
                 .foregroundStyle(item.isCreate ? Color.accentColor : Color.secondary)
                 .frame(width: 16)
 
-            Text(item.isCreate ? "新建《\(item.title)》" : item.title)
+            Text(item.isCreate ? "新建《\(item.title)》…" : item.title)
                 .font(.system(size: CompletionMetrics.titleSize))
                 .lineLimit(1)
                 .truncationMode(.middle)
