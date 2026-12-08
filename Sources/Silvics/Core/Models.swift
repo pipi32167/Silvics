@@ -391,31 +391,23 @@ struct QuickOpenItem: Identifiable, Equatable, Hashable {
     var tags: [String]
 }
 
+/// 「新建」项要建的笔记类型（issue #92：补全面板里笔记与待办两条并列）。
+enum CreateKind: Hashable {
+    case note
+    case task
+}
+
 /// `[[` 补全的一项。
 struct CompletionItem: Identifiable, Equatable, Hashable {
     var id: String
     var title: String
     var status: NoteStatus
     var backlinkCount: Int
-    /// 为 true 表示「新建这条笔记」。
-    var isCreate: Bool
+    /// 非 nil 表示「新建这一项」。面板按它取文案与图标，编辑器按它决定建什么。
+    var createKind: CreateKind?
     /// 目标类型。剪藏项在补全面板里带徽标。
     var type: String = NoteTypes.noteID
-    /// 「新建」项要建的是待办。插入点在待办行（`- [ ] [[…`）里时为 true，
-    /// 面板文案随之写「新建待办」，见 issue #90。
-    var isTaskCreate: Bool = false
 
+    var isCreate: Bool { createKind != nil }
     var isClip: Bool { type == NoteTypes.clipID }
-
-    /// 把「新建」项按插入点上下文标成待办 / 笔记。
-    ///
-    /// 只改「新建」这一项：已有条目照旧。判定由编辑器给（`TodoLineSyntax.isTodoRow`）。
-    static func markingCreates(_ items: [CompletionItem], asTask: Bool) -> [CompletionItem] {
-        items.map { item in
-            guard item.isCreate else { return item }
-            var copy = item
-            copy.isTaskCreate = asTask
-            return copy
-        }
-    }
 }

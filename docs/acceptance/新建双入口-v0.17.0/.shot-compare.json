@@ -1,0 +1,147 @@
+{
+  "project": "Silvics",
+  "branch": "feat/issue-92-create-note-and-task",
+  "created": "2026-12-08 17:19 CST",
+  "meta": [
+    [
+      "commit",
+      "f8ce2c1"
+    ],
+    [
+      "验收时间",
+      "2026-12-08 17:19 CST"
+    ],
+    [
+      "环境",
+      "macOS 27 / Xcode 27.2 / 苔绿浅色 / 1800x1200"
+    ],
+    [
+      "数据",
+      "沙箱库 + 沙箱 vault（/tmp/silvics-sandbox-92）"
+    ],
+    [
+      "缓存版本",
+      "无"
+    ],
+    [
+      "验收人",
+      "agent"
+    ]
+  ],
+  "rows": [
+    {
+      "n": 1,
+      "case": "01 待办行 `- [ ] [[123` 的补全面板",
+      "criterion": "两条新建并列；第 0 条是「新建待办」（C09）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/01-todo-row-panel.png"
+      ]
+    },
+    {
+      "n": 2,
+      "case": "02 普通段落 `[[123` 的补全面板",
+      "criterion": "两条新建并列；第 0 条是「新建笔记」（C10）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/02-prose-panel.png"
+      ]
+    },
+    {
+      "n": 3,
+      "case": "03 两种插入点的面板顺序",
+      "criterion": "待办行待办在前、其他位置笔记在前；两条都在，各占一格（C09 / C10 / C12）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/03-order-matrix.png"
+      ]
+    },
+    {
+      "n": 4,
+      "case": "04 待办行提交与取消后的正文",
+      "criterion": "两边正文都只有一对 `[[ ]]`，不出现 `]]]]`；确认那条「引用出去 1」，取消那条「引用出去 0」（C13 / C14）",
+      "result": "通过",
+      "evidence": [
+        "artifacts/04-confirm-vs-cancel.png"
+      ]
+    },
+    {
+      "n": 5,
+      "case": "05 补全面板两条（2x）",
+      "criterion": "「新建待办《123》…」「新建笔记《123》…」两种文案都在，图标 checklist / plus.circle，都是 accentColor",
+      "result": "通过",
+      "evidence": [
+        "artifacts/05-panel-2x.png"
+      ]
+    }
+  ],
+  "deviations": [
+    {
+      "area": "补全面板的条目数",
+      "design": "issue #90：补全里只出一条「新建」，按插入点写成新建笔记或新建待办",
+      "impl": "issue #92：笔记与待办两条并列，各占一格，顺序随插入点",
+      "verdict": "已修复",
+      "evidence": "../../../docs/日记编辑器边界用例.md"
+    },
+    {
+      "area": "补全条数上限",
+      "design": "命中项最多 8 条 + 新建 1 条（实际最多 9 行）",
+      "impl": "总数仍限 8：命中项最多 6 条 + 两条新建",
+      "verdict": "已修复",
+      "evidence": "../../../Sources/Silvics/Core/NoteStore.swift"
+    }
+  ],
+  "uncovered": [
+    {
+      "case": "中文输入法组字期间弹补全",
+      "reason": "本次没有跑真 IME 组字取证；单测走的是直接 insertText。组字路径与 issue #49 的 IME 用例共用，本次未改"
+    },
+    {
+      "case": "鼠标点击第二条「新建笔记」",
+      "reason": "取证用真键盘（↓ / ↩）驱动选中与提交，没有单独拍鼠标点击；面板 tap 与键盘走同一个 commit 回调"
+    },
+    {
+      "case": "候选超过 6 行时的浮层滚动",
+      "reason": "两条新建 + 零条命中只有 2 行；浮层 maxVisible=6 的滚动这次没有造 7 条以上的候选"
+    },
+    {
+      "case": "深色 / 其他主题",
+      "reason": "按项目约定验收只出默认主题（苔绿浅色）"
+    }
+  ],
+  "repro": [
+    "xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug -destination 'platform=macOS' -derivedDataPath .build CODE_SIGNING_ALLOWED=NO test",
+    "open -n .build/Build/Products/Debug/Silvics.app --env SILVICS_DB=/tmp/silvics-sandbox-92/silvics.sqlite --env SILVICS_VAULT=/tmp/silvics-sandbox-92/vault --env SILVICS_NO_SYNC=1 --env SILVICS_CAPTURE=/tmp/reports/silvics-issue-92/task.png --env SILVICS_SELFTEST=wiki-create --env SILVICS_WIKI_CREATE_QUERY=123 --env SILVICS_WIKI_CREATE_ROW=task",
+    "open -n .build/Build/Products/Debug/Silvics.app --env SILVICS_DB=/tmp/silvics-sandbox-92/silvics.sqlite --env SILVICS_VAULT=/tmp/silvics-sandbox-92/vault --env SILVICS_NO_SYNC=1 --env SILVICS_CAPTURE=/tmp/reports/silvics-issue-92/note.png --env SILVICS_SELFTEST=wiki-create --env SILVICS_WIKI_CREATE_QUERY=123 --env SILVICS_WIKI_CREATE_ROW=note",
+    "open -n .build/Build/Products/Debug/Silvics.app --env SILVICS_DB=/tmp/silvics-sandbox-92/silvics.sqlite --env SILVICS_VAULT=/tmp/silvics-sandbox-92/vault --env SILVICS_NO_SYNC=1 --env SILVICS_CAPTURE=/tmp/reports/silvics-issue-92/confirm.png --env SILVICS_SELFTEST=wiki-create --env 'SILVICS_WIKI_CREATE_QUERY=确认 PG 版本' --env SILVICS_WIKI_CREATE_ROW=task --env SILVICS_WIKI_CREATE_ACTION=confirm",
+    "open -n .build/Build/Products/Debug/Silvics.app --env SILVICS_DB=/tmp/silvics-sandbox-92/silvics.sqlite --env SILVICS_VAULT=/tmp/silvics-sandbox-92/vault --env SILVICS_NO_SYNC=1 --env SILVICS_CAPTURE=/tmp/reports/silvics-issue-92/cancel.png --env SILVICS_SELFTEST=wiki-create --env 'SILVICS_WIKI_CREATE_QUERY=回滚脚本要先写' --env SILVICS_WIKI_CREATE_ROW=task --env SILVICS_WIKI_CREATE_ACTION=cancel"
+  ],
+  "shots": [
+    {
+      "file": "artifacts/01-todo-row-panel.png",
+      "note": "光标在待办行，自动配对补了 `]]`；面板两条并列，待办那条是默认选中项",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/02-prose-panel.png",
+      "note": "同一段查询在普通段落里笔记在前，顺序随插入点变",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/03-order-matrix.png",
+      "note": "同一段查询 `123`，只是插入点不同",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/04-confirm-vs-cancel.png",
+      "note": "确认后 toast 报「已新建待办《确认 PG 版本》。」；取消不建任何东西",
+      "diff": "—"
+    },
+    {
+      "file": "artifacts/05-panel-2x.png",
+      "note": "细节放大 1 块 x2",
+      "diff": "—"
+    }
+  ],
+  "next": 6
+}

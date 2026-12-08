@@ -176,8 +176,8 @@ final class Issue58WikiTypingTests: XCTestCase {
     /// 项目符号、序号、待办复选框整篇消失，正文按 TextKit 1 重排（issue #58 E3）。
     func testE3WikiCompletionKeepsTextKit2Layout() {
         let items = [
-            CompletionItem(id: "n-1", title: "甲", status: .seedling, backlinkCount: 0, isCreate: false),
-            CompletionItem(id: "n-2", title: "乙", status: .seedling, backlinkCount: 0, isCreate: false),
+            CompletionItem(id: "n-1", title: "甲", status: .seedling, backlinkCount: 0, createKind: nil),
+            CompletionItem(id: "n-2", title: "乙", status: .seedling, backlinkCount: 0, createKind: nil),
         ]
         let text = "## 待办\n- [ ] 一\n- 二\n1. 三\n末尾"
         let (textView, _, _) = makeEditor(text, caretLine: 4) { _, _ in items }
@@ -199,7 +199,7 @@ final class Issue58WikiTypingTests: XCTestCase {
 
     /// 浮层位置仍要贴在光标上：`firstRect` 换成 TextKit 2 之后不能算成 (0,0)。
     func testE3CompletionAnchorStaysNearCaret() {
-        let items = [CompletionItem(id: "n-1", title: "甲", status: .seedling, backlinkCount: 0, isCreate: false)]
+        let items = [CompletionItem(id: "n-1", title: "甲", status: .seedling, backlinkCount: 0, createKind: nil)]
         let text = "- [ ] 甲\n末尾[["
         let (textView, _, coordinator) = makeEditor(text, caretLine: 1) { _, _ in items }
         let caret = (textView.string as NSString).length
