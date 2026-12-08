@@ -145,14 +145,24 @@ private struct CompletionList: View {
         )
     }
 
+    /// 「新建」那一项的文案。待办行里写「新建待办」，别让用户以为点下去建的是笔记。
+    private func createLabel(_ item: CompletionItem) -> String {
+        guard item.isCreate else { return item.title }
+        return item.isTaskCreate
+            ? "新建待办《\(item.title)》…"
+            : "新建笔记《\(item.title)》…"
+    }
+
     private func row(_ item: CompletionItem, isSelected: Bool) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: item.isCreate ? "plus.circle" : (item.isClip ? "bookmark" : item.status.symbolName))
+            Image(systemName: item.isCreate
+                    ? (item.isTaskCreate ? "checklist" : "plus.circle")
+                    : (item.isClip ? "bookmark" : item.status.symbolName))
                 .font(.system(size: CompletionMetrics.iconSize))
                 .foregroundStyle(item.isCreate ? Color.accentColor : Color.secondary)
                 .frame(width: 16)
 
-            Text(item.isCreate ? "新建《\(item.title)》…" : item.title)
+            Text(createLabel(item))
                 .font(.system(size: CompletionMetrics.titleSize))
                 .lineLimit(1)
                 .truncationMode(.middle)

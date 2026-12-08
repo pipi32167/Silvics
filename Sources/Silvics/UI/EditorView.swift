@@ -5226,7 +5226,12 @@ struct NoteEditorView: NSViewRepresentable {
 
             completionRange = context.range
             currentQuery = context.query
-            let items = parent.completionProvider(context.query, 8)
+            // 插入点在待办行里时，「新建」那一项要写成「新建待办」（issue #90）。
+            let wantsTask = Self.isTodoRow(at: context.range.location, in: textView.string)
+            let items = CompletionItem.markingCreates(
+                parent.completionProvider(context.query, 8),
+                asTask: wantsTask
+            )
             DebugLog.write("refresh: query=\(context.query) items=\(items.count) range=\(context.range)")
             guard !items.isEmpty else {
                 completion.hide()

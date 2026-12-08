@@ -2202,6 +2202,7 @@ enum DebugCapture {
         guard demoWritesAllowed(app) else { return }
         switch raw {
         case "convert": runConvertSelfTest(app)
+        case "wiki-create": runWikiCreateSelfTest(app)
         case "tables": runTableSelfTest()
         case "wide-table": runWideTableSelfTest()
         case "wrapped-table": runWrappedTableSelfTest()
@@ -3576,6 +3577,40 @@ enum DebugCapture {
             ) else { return }
             textView.keyDown(with: event)
             print("[selftest] 已在 caret=\(caret) 发送 ⌘⇧K，目标《\(mention.targetTitle)》")
+        }
+    }
+
+    /// `SILVICS_SELFTEST=wiki-create`：在待办行里输入 `[[123`，拍补全浮层（issue #90）。
+    ///
+    /// 走真链路：`insertText` → `textDidChange` → `refreshCompletionIfNeeded`。
+    /// 图存成 `<SILVICS_CAPTURE 前缀>-wiki-create.png`。
+    /// `SILVICS_WIKI_CREATE_QUERY` 换查询文字（默认 `123`）。
+    @MainActor
+    private static func runWikiCreateSelfTest(_ app: AppState) {
+        guard demoWritesAllowed(app) else { return }
+        let query = ProcessInfo.processInfo.environment["SILVICS_WIKI_CREATE_QUERY"] ?? "123"
+        guard let note = app.createNote(title: "补全浮层演示") else {
+            print("[wiki-create] 演示笔记没建出来")
+            return
+        }
+        app.select(note.id)
+        app.bodyDidChange("- [ ] ")
+        app.flushPendingSave()
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: 2_000_000_000)
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                print("[wiki-create] 找不到编辑区")
+                return
+            }
+            window.makeFirstResponder(editor)
+            let end = (editor.string as NSString).length
+            editor.setSelectedRange(NSRange(location: end, length: 0))
+            editor.insertText("[[\(query)", replacementRange: editor.selectedRange())
+            print("[wiki-create] 已输入 [[\(query)，正文=\(tail(editor.string, 20))")
+            try? await Task.sleep(nanoseconds: 1_500_000_000)
+            capture("wiki-create")
         }
     }
 

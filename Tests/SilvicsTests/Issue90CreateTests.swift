@@ -62,6 +62,23 @@ final class Issue90CreateTests: XCTestCase {
         XCTAssertFalse(TodoLineSyntax.isTodoRow("- [ ] 看 [[确认 PG 版本]]", caretOffset: 12))
     }
 
+    /// C02 的补全侧：待办行里的「新建」要标成待办，浮层文案才写「新建待办」。
+    func testC02CompletionMarksCreateItemAsTaskInTodoRow() {
+        let note = CompletionItem(
+            id: "n1", title: "买咖啡豆", status: .seedling, backlinkCount: 0, isCreate: false
+        )
+        let create = CompletionItem(
+            id: "create:123", title: "123", status: .seedling, backlinkCount: 0, isCreate: true
+        )
+
+        let inTaskRow = CompletionItem.markingCreates([note, create], asTask: true)
+        XCTAssertFalse(inTaskRow[0].isTaskCreate, "已有条目不动")
+        XCTAssertTrue(inTaskRow[1].isTaskCreate)
+
+        let inProse = CompletionItem.markingCreates([note, create], asTask: false)
+        XCTAssertFalse(inProse[1].isTaskCreate)
+    }
+
     // MARK: - C05 待办模块 `⌘N` 预选待办
 
     func testC05NewInTasksModulePreselectsTask() {

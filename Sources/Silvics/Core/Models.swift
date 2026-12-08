@@ -401,6 +401,21 @@ struct CompletionItem: Identifiable, Equatable, Hashable {
     var isCreate: Bool
     /// 目标类型。剪藏项在补全面板里带徽标。
     var type: String = NoteTypes.noteID
+    /// 「新建」项要建的是待办。插入点在待办行（`- [ ] [[…`）里时为 true，
+    /// 面板文案随之写「新建待办」，见 issue #90。
+    var isTaskCreate: Bool = false
 
     var isClip: Bool { type == NoteTypes.clipID }
+
+    /// 把「新建」项按插入点上下文标成待办 / 笔记。
+    ///
+    /// 只改「新建」这一项：已有条目照旧。判定由编辑器给（`TodoLineSyntax.isTodoRow`）。
+    static func markingCreates(_ items: [CompletionItem], asTask: Bool) -> [CompletionItem] {
+        items.map { item in
+            guard item.isCreate else { return item }
+            var copy = item
+            copy.isTaskCreate = asTask
+            return copy
+        }
+    }
 }
