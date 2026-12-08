@@ -279,9 +279,10 @@ open .build/Build/Products/Debug/Silvics.app \
 
 ### 版本号
 
-- 修 bug：patch +1（`0.3.6` → `0.3.7`）。
-- 加功能或改结构：minor +1（`0.4.0` → `0.4.1`）。
-- 动数据格式或要迁移：才走 major。
+- **默认只加 patch**：除用户另有说明，发版一律只 +1 最后一位（`0.16.3` → `0.16.4`）。加功能、改结构、修 bug 都按这条走，不自行升 minor。
+- 升 minor / major 只在用户明确说「升 minor」「升 major」时做。
+- 动数据格式或要迁移：先问，不自行升 major。
+- 已经按旧规则发出去的版本不回滚、不改号，下一次按本条执行。
 - 版本号只由 `scripts/release.sh` 写入 `project.yml`。
 - 脚本在哪个分支跑，就把 `HEAD` 推到**那个分支**（分支跑就推分支，不推 main）。在 worktree 里发版后要自己补一次 `git push origin <分支>:main`，或者发版前先把分支合进 main 再跑。
 - 并行干活时版本号会被别人抢：发版前先 `git tag --list "v<版本>"` 与 `gh release list` 各看一眼，撞了就顺延。
