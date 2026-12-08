@@ -289,6 +289,18 @@ open .build/Build/Products/Debug/Silvics.app \
 - 脚本在哪个分支跑，就把 `HEAD` 推到**那个分支**（分支跑就推分支，不推 main）。在 worktree 里发版后要自己补一次 `git push origin <分支>:main`，或者发版前先把分支合进 main 再跑。
 - 并行干活时版本号会被别人抢：发版前先 `git tag --list "v<版本>"` 与 `gh release list` 各看一眼，撞了就顺延。
 
+### 一行安装
+
+- **发完版必须给一行安装命令**，不要只说「去下载 DMG」：
+
+```bash
+curl -fsSL https://github.com/pipi32167/Silvics/releases/download/v<版本>/install.sh | bash
+```
+
+- 这行由 `scripts/release.sh` 自动写进该 release 的 notes，`scripts/install.sh` 同时作为 release 资产上传。两者缺一就是 404：不要手写这行，也不要手工建 release。
+- issue 回帖里也要带上这行，用户拿到的是这条命令，不是「先 clone 再跑 `scripts/install.sh`」。
+- 回填旧版本用 `gh release upload <tag> scripts/install.sh --clobber` 加 `gh release edit <tag> --notes-file`，改前先备份 notes、改后 diff 确认其余内容一字未变。
+
 ### 验收报告
 
 - 正文用 `shot-compare finish` 生成的 `report.md`。
