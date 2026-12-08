@@ -235,3 +235,146 @@ struct NavigationState: Equatable {
     var clipScope: ClipScope { clips.scope }
     var taskScope: TaskScope { tasks.scope }
 }
+
+// MARK: - 落盘用的字符串
+
+/// 范围落盘用的稳定字符串（`NavigationSettings`）。
+///
+/// 不存枚举序号：加一个 case 或调一下声明顺序，用户上次停的那一页就会被读成另一种范围。
+/// 带参范围写成 `tag:<名字>`，名字原样保留（标签名里可以有 `:`）。认不出来返回 nil，
+/// 由调用方退回默认。
+extension NoteScope {
+    private static let tagPrefix = "tag:"
+
+    var storageValue: String {
+        switch self {
+        case .all: return "all"
+        case .orphans: return "orphans"
+        case .tag(let name): return Self.tagPrefix + name
+        }
+    }
+
+    init?(storageValue: String) {
+        switch storageValue {
+        case "all": self = .all
+        case "orphans": self = .orphans
+        default:
+            guard storageValue.hasPrefix(Self.tagPrefix) else { return nil }
+            let name = String(storageValue.dropFirst(Self.tagPrefix.count))
+            guard !name.isEmpty else { return nil }
+            self = .tag(name)
+        }
+    }
+}
+
+/// 日记范围的稳定字符串。取值语义同 `NoteScope.storageValue`。
+extension JournalScope {
+    var storageValue: String {
+        switch self {
+        case .today: return "today"
+        case .all: return "all"
+        case .todos: return "todos"
+        case .templates: return "templates"
+        }
+    }
+
+    init?(storageValue: String) {
+        switch storageValue {
+        case "today": self = .today
+        case "all": self = .all
+        case "todos": self = .todos
+        case "templates": self = .templates
+        default: return nil
+        }
+    }
+}
+
+/// 剪藏范围的稳定字符串。取值语义同 `NoteScope.storageValue`。
+extension ClipScope {
+    private static let tagPrefix = "tag:"
+
+    var storageValue: String {
+        switch self {
+        case .unread: return "unread"
+        case .all: return "all"
+        case .archived: return "archived"
+        case .pending: return "pending"
+        case .tag(let name): return Self.tagPrefix + name
+        }
+    }
+
+    init?(storageValue: String) {
+        switch storageValue {
+        case "unread": self = .unread
+        case "all": self = .all
+        case "archived": self = .archived
+        case "pending": self = .pending
+        default:
+            guard storageValue.hasPrefix(Self.tagPrefix) else { return nil }
+            let name = String(storageValue.dropFirst(Self.tagPrefix.count))
+            guard !name.isEmpty else { return nil }
+            self = .tag(name)
+        }
+    }
+}
+
+/// 待办范围的稳定字符串。取值语义同 `NoteScope.storageValue`。
+extension TaskScope {
+    var storageValue: String {
+        switch self {
+        case .open: return "open"
+        case .all: return "all"
+        case .inline: return "inline"
+        }
+    }
+
+    init?(storageValue: String) {
+        switch storageValue {
+        case "open": self = .open
+        case "all": self = .all
+        case "inline": self = .inline
+        default: return nil
+        }
+    }
+}
+
+/// 跨模块的范围落盘用的稳定字符串，例如 `note:all`、`note:tag:阅读`、`journal:today`。
+///
+/// 前缀写模块、后面接该模块自己的范围值，读回来时能顺带校验「这个范围属不属于这个模块」。
+extension ModuleScope {
+    private static let notePrefix = "note:"
+    private static let journalPrefix = "journal:"
+    private static let clipPrefix = "clip:"
+    private static let taskPrefix = "task:"
+
+    var storageValue: String {
+        switch self {
+        case .note(let scope): return Self.notePrefix + scope.storageValue
+        case .journal(let scope): return Self.journalPrefix + scope.storageValue
+        case .clip(let scope): return Self.clipPrefix + scope.storageValue
+        case .task(let scope): return Self.taskPrefix + scope.storageValue
+        }
+    }
+
+    init?(storageValue: String) {
+        func tail(_ prefix: String) -> String? {
+            guard storageValue.hasPrefix(prefix) else { return nil }
+            return String(storageValue.dropFirst(prefix.count))
+        }
+        if let value = tail(Self.notePrefix) {
+            guard let scope = NoteScope(storageValue: value) else { return nil }
+            self = .note(scope)
+        } else if let value = tail(Self.journalPrefix) {
+            guard let scope = JournalScope(storageValue: value) else { return nil }
+            self = .journal(scope)
+        } else if let value = tail(Self.clipPrefix) {
+            guard let scope = ClipScope(storageValue: value) else { return nil }
+            self = .clip(scope)
+        } else if let value = tail(Self.taskPrefix) {
+            guard let scope = TaskScope(storageValue: value) else { return nil }
+            self = .task(scope)
+        } else {
+            return nil
+        }
+    }
+}

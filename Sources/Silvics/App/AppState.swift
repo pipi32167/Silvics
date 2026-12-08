@@ -39,9 +39,14 @@ final class AppState: ObservableObject {
     /// 导航状态：当前模块、每模块的范围、选中与搜索词。
     @Published private(set) var nav = NavigationState()
     /// 当前模块选中的条目 id。读写都落到 `nav`，只留一个真相。
+    ///
+    /// 写入顺带记一次本机偏好：选中变了就记一次（issue #94 第 3 条）。
     var selection: String? {
         get { nav.selection }
-        set { nav.setSelection(newValue) }
+        set {
+            nav.setSelection(newValue)
+            persistNavigation()
+        }
     }
     @Published var current: Note?
     @Published private(set) var backlinks: [Backlink] = []
@@ -197,6 +202,13 @@ final class AppState: ObservableObject {
     var repo: GRDBNoteRepository
     private let database: AppDatabase
 
+    /// 导航状态要不要读写本机偏好（`NavigationSettings`）。
+    ///
+    /// 生产启动恒为开。仅 DEBUG 的测试初始化默认关掉，测试进程里改用独立 suite 的用例
+    /// 自己把它打开：`UserDefaults.standard` 就是用户的真实 plist，一路 `select`
+    /// 会把「停在哪一页」写进去（与 issue #70 同一条理由）。
+    private var persistsNavigation = true
+
     /// 库文件位置。内存库（测试）没有路径。演示数据播种前按它判沙箱。
     var databasePath: String? { database.fileURL?.path }
 
@@ -259,7 +271,18 @@ final class AppState: ObservableObject {
         healFromVault()
         // 开关开着时，启动先补齐日记的提及：否则上次关着的历史日记一直没扫过。
         if journalScanMentions { try? repo.reindexJournalMentions() }
+        #if DEBUG
+        // 测试进程不读也不写导航偏好：`UserDefaults.standard` 就是用户的真实 plist。
+        if TestEnvironment.isRunningTests() { persistsNavigation = false }
+        #endif
+        // 还原上次停的那一页（issue #94 第 3 条）。放在第一次 `loadAll` 之前：
+        // `loadAll` 里那两段「选中不在库里就落第一条」「标签没笔记用了退回全部」
+        // 正好是还原要过的校验，不另写一份。
+        let restoredNavigation = restoreNavigation()
         loadAll(selectFirst: true)
+        // `loadAll` 校的是全库列表；还原到日记 / 剪藏 / 待办模块时，选中还要按
+        // 那个模块自己的列表再校一次，否则会出现「选中是 A、正文是 B」。
+        if restoredNavigation { restoreSelectionForActiveModule() }
         startSyncTimers()
         fontInstaller.onAvailabilityChange = { [weak self] in
             self?.adoptInstalledFonts()
@@ -285,14 +308,21 @@ final class AppState: ObservableObject {
 
     #if DEBUG
     /// 仅测试：注入内存库与临时 vault，跳过磁盘库、vault 自愈与定时同步。
-    init(repo: GRDBNoteRepository, clipSettings: ClipSettings = ClipSettings()) {
+    ///
+    /// `persistsNavigation` 默认关闭：测试进程的 `UserDefaults.standard` 就是用户的真实偏好，
+    /// 一路 `select` 会把「停在哪一页」写进真实 plist。要验落盘与还原的用例自己打开它，
+    /// 并把 `NavigationSettings.store` 换成独立 suite。
+    init(repo: GRDBNoteRepository, clipSettings: ClipSettings = ClipSettings(), persistsNavigation: Bool = false) {
         self.database = repo.db
         self.repo = repo
         self.clipSettings = clipSettings
+        self.persistsNavigation = persistsNavigation
         self.appearance = AppearanceSettings.load()
         Tokens.apply(theme: appearance.themeColor)
         self.providerSettings = providerService.settings
-        loadAll(selectFirst: false)
+        let restoredNavigation = restoreNavigation()
+        loadAll(selectFirst: restoredNavigation)
+        if restoredNavigation { restoreSelectionForActiveModule() }
         refreshClips()
         fontInstaller.onAvailabilityChange = { [weak self] in
             self?.adoptInstalledFonts()
@@ -495,6 +525,7 @@ final class AppState: ObservableObject {
             break
         }
         restoreSelectionForActiveModule()
+        persistNavigation()
     }
 
     /// 切模块。记住的目标模块范围与选中都还原，不清搜索词。
@@ -503,6 +534,7 @@ final class AppState: ObservableObject {
         flushPendingSave()
         nav.enter(module)
         restoreSelectionForActiveModule()
+        persistNavigation()
     }
 
     /// 切到模块后把选中落到它记住的那条；没有就选当前范围的第一条。
@@ -618,6 +650,7 @@ final class AppState: ObservableObject {
             refreshTaskBoard()
             if case .tag(let name) = nav.noteScope, !tags.contains(where: { $0.name == name }) {
                 nav.setScope(.note(.all))
+                persistNavigation()
             }
 
             if let id = selection, summaries.contains(where: { $0.id == id }) {
@@ -670,6 +703,30 @@ final class AppState: ObservableObject {
     /// 全库提及聚合。批量面板与菜单状态用。
     func refreshMentionGroups() {
         mentionGroups = (try? repo.mentionGroups()) ?? []
+    }
+
+    // MARK: - 导航落盘（issue #94 第 3 条）
+
+    /// 把「停在哪一页」写进本机 UserDefaults。
+    ///
+    /// 只在三处写：切模块、换范围、换选中（每一处都是用户动作的收尾）。
+    /// 搜索词不写：重启带一个陈旧的过滤词，看起来像数据丢了。
+    private func persistNavigation() {
+        guard persistsNavigation else { return }
+        NavigationSettings.lastState = NavigationSettings.Snapshot(nav)
+    }
+
+    /// 启动还原：读回上次停的那一页。返回有没有真的还原。
+    ///
+    /// 只还原模块、范围与选中，搜索词保持空。校验不在这里做，而是交给紧接着的
+    /// `loadAll(selectFirst:)`（选中不在库里落第一条、标签没笔记用了退回全部）
+    /// 与 `restoreSelectionForActiveModule`（按当前模块自己的列表再校一次）。
+    private func restoreNavigation() -> Bool {
+        guard persistsNavigation, let snapshot = NavigationSettings.lastState else { return false }
+        var restored = NavigationState()
+        snapshot.apply(to: &restored)
+        nav = restored
+        return true
     }
 
     // MARK: - 选择
@@ -821,11 +878,13 @@ final class AppState: ObservableObject {
     /// 切模块并指定范围。范围与模块不匹配时只切模块。
     func enterModule(_ module: AppModule, scope: ModuleScope) {
         nav.enter(module, scope: scope)
+        persistNavigation()
     }
 
     /// 只改当前模块的范围。
     func setModuleScope(_ moduleScope: ModuleScope) {
         nav.setScope(moduleScope)
+        persistNavigation()
     }
 
     /// `⌘N`：按当前模块分流。笔记与待办 → 新建面板；日记 → 今天；剪藏 → 新建剪藏。
@@ -1212,6 +1271,7 @@ final class AppState: ObservableObject {
         nav.enter(.tasks, scope: .task(.open))
         searchQuery = ""
         restoreSelectionForActiveModule()
+        persistNavigation()
     }
 
     /// 待办列表按 `↩` 打开选中的那一行。
