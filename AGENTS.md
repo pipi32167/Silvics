@@ -114,6 +114,8 @@ scripts/release.sh --check-upload    # 验证上传通道
 
 包是 ad-hoc 签名（无开发者证书），下载者首次打开需右键「打开」。细节见 `docs/RELEASE.md`。
 
+本机安装走 `scripts/install.sh`：它从 GitHub Release 下载 DMG、校验 sha256、替换 `/Applications/Silvics.app`，并在**拷贝之后** `xattr -dr com.apple.quarantine` + 从 `/Applications` 启动（不走浏览器，不弹「仍要打开」）。只碰 `/Applications/Silvics.app`，不碰库与 vault。
+
 ## 测试
 
 `Tests/SilvicsTests/`，XCTest，共 349 项（P1–P3、备份与同步、设置页、同步时机、冲突合并、类型注册表、日记、代码高亮）。
