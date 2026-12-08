@@ -62,21 +62,207 @@ final class Issue90CreateTests: XCTestCase {
         XCTAssertFalse(TodoLineSyntax.isTodoRow("- [ ] 看 [[确认 PG 版本]]", caretOffset: 12))
     }
 
-    /// C02 的补全侧：待办行里的「新建」要标成待办，浮层文案才写「新建待办」。
-    func testC02CompletionMarksCreateItemAsTaskInTodoRow() {
-        let note = CompletionItem(
-            id: "n1", title: "买咖啡豆", status: .seedling, backlinkCount: 0, isCreate: false
+    /// C02 的补全侧（issue #92 起改成并列两条）：命中的已有条目排在前面，两条新建跟在最后；
+    /// 「新建笔记」还是「新建待办」由条目自己带，不再按插入点改写已有条目。
+    func testC02CompletionListsHitsBeforeBothCreates() throws {
+        _ = try repo.create(title: "买咖啡豆")
+
+        let items = try repo.completionItems(query: "咖啡")
+
+        XCTAssertEqual(items.map(\.isCreate), [false, true, true], "命中项在前，两条新建在后")
+        XCTAssertEqual(items.first?.title, "买咖啡豆")
+        XCTAssertEqual(items.last?.title, "咖啡", "两条新建的标题都是这段查询")
+    }
+
+    // MARK: - C09–C16 补全面板并列「新建笔记」与「新建待办」（issue #92）
+
+    /// 补全链路的编辑器：`completionProvider` 接真库，面板确认 / 取消交给调用方。
+    private func makeCompletionEditor(
+        _ text: String,
+        onRequestNewNote: @escaping (String, Bool, NewNoteLinkActions) -> Void
+    ) -> (textView: EditorTextView, window: NSWindow, coordinator: NoteEditorView.Coordinator) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 460, height: 320),
+            styleMask: [.titled], backing: .buffered, defer: false
         )
-        let create = CompletionItem(
-            id: "create:123", title: "123", status: .seedling, backlinkCount: 0, isCreate: true
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 460, height: 320))
+        let textView = EditorTextView(usingTextLayoutManager: true)
+        textView.isRichText = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.allowsUndo = false
+        textView.frame = NSRect(x: 0, y: 0, width: 460, height: 320)
+        textView.textContainer?.widthTracksTextView = true
+        scrollView.documentView = textView
+        window.contentView = scrollView
+        textView.string = text
+
+        let store = repo!
+        let parent = NoteEditorView(
+            initialText: text,
+            text: text,
+            resolvedKeys: [],
+            mentions: [],
+            appearance: AppearanceSettings(),
+            editable: true,
+            rendersWikiLinks: true,
+            onChange: { _ in },
+            completionProvider: { query, limit in
+                (try? store.completionItems(query: query, limit: limit)) ?? []
+            },
+            onRequestNewNote: onRequestNewNote,
+            onOpenLink: { _ in }
+        )
+        let coordinator = parent.makeCoordinator()
+        coordinator.wire(textView: textView)
+        coordinator.attach(textView: textView, scrollView: scrollView)
+        textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(textView)
+        textView.layoutSubtreeIfNeeded()
+        return (textView, window, coordinator)
+    }
+
+    private func type(_ text: String, into textView: NSTextView) {
+        for character in text {
+            textView.insertText(String(character), replacementRange: textView.selectedRange())
+        }
+    }
+
+    /// 真按键：`keyDown` → `interpretKeyEvents` → `doCommand(by:)`，与用户按的是同一条路。
+    private func pressKey(
+        _ characters: String, keyCode: UInt16, in textView: EditorTextView, window: NSWindow
+    ) throws {
+        let event = try XCTUnwrap(NSEvent.keyEvent(
+            with: .keyDown,
+            location: .zero,
+            modifierFlags: [],
+            timestamp: ProcessInfo.processInfo.systemUptime,
+            windowNumber: window.windowNumber,
+            context: nil,
+            characters: characters,
+            charactersIgnoringModifiers: characters,
+            isARepeat: false,
+            keyCode: keyCode
+        ))
+        textView.keyDown(with: event)
+    }
+
+    private func pressReturn(in textView: EditorTextView, window: NSWindow) throws {
+        try pressKey("\r", keyCode: 36, in: textView, window: window)
+    }
+
+    private func pressDown(in textView: EditorTextView, window: NSWindow) throws {
+        try pressKey("\u{F701}", keyCode: 125, in: textView, window: window)
+    }
+
+    /// C09 待办行 `- [ ] [[12`：两条新建都在，第 0 条是「新建待办」，回车提交的就是待办。
+    func testC09TodoRowOffersBothCreatesWithTaskFirst() throws {
+        let creates = try repo.completionItems(query: "12").filter(\.isCreate)
+        XCTAssertEqual(creates.count, 2, "待办行里两条新建都该出现")
+
+        var received: (title: String, isTask: Bool)?
+        let (textView, window, _) = makeCompletionEditor("- [ ] ") { title, isTask, _ in
+            received = (title, isTask)
+        }
+
+        type("[[12", into: textView)
+        XCTAssertEqual(textView.string, "- [ ] [[12]]", "自动配对：光标后补了 `]]`")
+
+        try pressReturn(in: textView, window: window)
+
+        XCTAssertEqual(received?.title, "12")
+        XCTAssertEqual(received?.isTask, true, "待办行第 0 条是「新建待办」")
+    }
+
+    /// C10 普通段落 `[[12`：第 0 条是「新建笔记」；按一下 ↓ 选第 1 条，提交的是待办。
+    func testC10ProseOffersBothCreatesWithNoteFirst() throws {
+        var received: [(title: String, isTask: Bool)] = []
+
+        let prose = makeCompletionEditor("今天读 ") { title, isTask, _ in received.append((title, isTask)) }
+        type("[[12", into: prose.textView)
+        try pressReturn(in: prose.textView, window: prose.window)
+        XCTAssertEqual(received.last?.title, "12")
+        XCTAssertEqual(received.last?.isTask, false, "普通段落第 0 条是「新建笔记」")
+
+        let second = makeCompletionEditor("今天读 ") { title, isTask, _ in received.append((title, isTask)) }
+        type("[[12", into: second.textView)
+        try pressDown(in: second.textView, window: second.window)
+        try pressReturn(in: second.textView, window: second.window)
+        XCTAssertEqual(received.last?.isTask, true, "↓ 选到第 1 条「新建待办」")
+    }
+
+    /// C11 空查询：自动配对的 `[[]]` 光标居中，一条新建项都不出。
+    func testC11EmptyQueryOffersNoCreateItem() throws {
+        XCTAssertTrue(try repo.completionItems(query: "").isEmpty, "空查询不查库也不出新建")
+
+        var received: String?
+        let (textView, window, _) = makeCompletionEditor("") { title, _, _ in received = title }
+
+        type("[[", into: textView)
+        XCTAssertEqual(textView.string, "[[]]", "自动配对，光标停在中间")
+        XCTAssertEqual(textView.selectedRange(), NSRange(location: 2, length: 0), "光标停在两个 `[[` 之间")
+
+        // 没有新建项可以选，回车只是换行：不建任何东西。
+        try pressReturn(in: textView, window: window)
+        XCTAssertNil(received, "空查询回车不建任何东西")
+        XCTAssertEqual(textView.string, "[[\n]]")
+    }
+
+    /// C12 两条新建 id 唯一：`ForEach` 靠 id 认行，撞了会丢一条。
+    func testC12TwoCreatesHaveDistinctIds() throws {
+        let creates = try repo.completionItems(query: "12").filter(\.isCreate)
+
+        XCTAssertEqual(creates.map(\.id), ["create:note:12", "create:task:12"])
+        XCTAssertEqual(Set(creates.map(\.id)).count, 2)
+    }
+
+    /// C13 光标后带自动补的 `]]`：替换区间要把它一起吃掉，正文不能写成 `[[标题]]]]`。
+    func testC13CommitSwallowsAutoClosedBrackets() throws {
+        let text = "今天读 [[12]]"
+        let range = NSRange(location: 4, length: 4)
+        XCTAssertEqual(
+            WikiScanner.commitReplacementRange(range, in: text), NSRange(location: 4, length: 6),
+            "补全区间不含 `]]`，提交时替换区间必须覆盖它"
         )
 
-        let inTaskRow = CompletionItem.markingCreates([note, create], asTask: true)
-        XCTAssertFalse(inTaskRow[0].isTaskCreate, "已有条目不动")
-        XCTAssertTrue(inTaskRow[1].isTaskCreate)
+        let prose = makeCompletionEditor("今天读 ") { _, _, actions in actions.insert("确认 PG 版本") }
+        type("[[12", into: prose.textView)
+        try pressReturn(in: prose.textView, window: prose.window)
+        XCTAssertEqual(prose.textView.string, "今天读 [[确认 PG 版本]]", "笔记：不能出现 `[[…]]]]`")
 
-        let inProse = CompletionItem.markingCreates([note, create], asTask: false)
-        XCTAssertFalse(inProse[1].isTaskCreate)
+        let task = makeCompletionEditor("- [ ] ") { _, _, actions in actions.insert("确认 PG 版本") }
+        type("[[12", into: task.textView)
+        try pressReturn(in: task.textView, window: task.window)
+        XCTAssertEqual(task.textView.string, "- [ ] [[确认 PG 版本]]", "待办：同样不能多一个 `]]`")
+    }
+
+    /// C15 已有同名笔记：两条新建都不出现。
+    func testC15ExistingNoteHidesBothCreates() throws {
+        _ = try repo.create(title: "12")
+
+        let items = try repo.completionItems(query: "12")
+
+        XCTAssertTrue(items.filter(\.isCreate).isEmpty, "同名已存在就不给新建项")
+        XCTAssertEqual(items.count, 1, "命中的那一条还在")
+    }
+
+    /// C16 一次补全只占一步撤销：⌘Z 一次回到补全前，正文不留半截。
+    func testC16CompletionCommitIsSingleUndoStep() throws {
+        let (textView, window, _) = makeCompletionEditor("今天读 ") { _, _, actions in
+            actions.insert("确认 PG 版本")
+        }
+        type("[[12", into: textView)
+
+        try pressReturn(in: textView, window: window)
+        XCTAssertEqual(textView.string, "今天读 [[确认 PG 版本]]")
+
+        NSApp.sendAction(#selector(EditorTextView.undo(_:)), to: textView, from: nil)
+        XCTAssertEqual(
+            textView.string, "今天读 [[]]",
+            "查询字与插入同属一步：一次 ⌘Z 连插入和查询一起退掉，不留在 `[[12]]` 这种半截态"
+        )
+        XCTAssertFalse(textView.string.contains("确认"), "撤销后不留新建的标题")
     }
 
     // MARK: - C05 待办模块 `⌘N` 预选待办

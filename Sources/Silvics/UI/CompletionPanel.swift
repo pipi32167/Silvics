@@ -145,19 +145,25 @@ private struct CompletionList: View {
         )
     }
 
-    /// 「新建」那一项的文案。待办行里写「新建待办」，别让用户以为点下去建的是笔记。
+    /// 「新建」那一项的文案与图标：笔记 / 待办两条并列，按 `createKind` 取（issue #92）。
     private func createLabel(_ item: CompletionItem) -> String {
-        guard item.isCreate else { return item.title }
-        return item.isTaskCreate
+        guard let kind = item.createKind else { return item.title }
+        return kind == .task
             ? "新建待办《\(item.title)》…"
             : "新建笔记《\(item.title)》…"
     }
 
+    private func symbolName(_ item: CompletionItem) -> String {
+        switch item.createKind {
+        case .task: return "checklist"
+        case .note: return "plus.circle"
+        case nil: return item.isClip ? "bookmark" : item.status.symbolName
+        }
+    }
+
     private func row(_ item: CompletionItem, isSelected: Bool) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: item.isCreate
-                    ? (item.isTaskCreate ? "checklist" : "plus.circle")
-                    : (item.isClip ? "bookmark" : item.status.symbolName))
+            Image(systemName: symbolName(item))
                 .font(.system(size: CompletionMetrics.iconSize))
                 .foregroundStyle(item.isCreate ? Color.accentColor : Color.secondary)
                 .frame(width: 16)

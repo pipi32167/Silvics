@@ -188,6 +188,13 @@ struct GRDBNoteRepository: NoteRepository {
         return try db.reader.read { conn in
             var items: [CompletionItem] = []
 
+            // 已有完全同名的不给「新建」项。
+            let exactExists = try Bool.fetchOne(
+                conn, sql: "SELECT EXISTS(SELECT 1 FROM note WHERE titleKey = ?)", arguments: [key]
+            ) ?? false
+            // 两条新建（笔记 / 待办）各占一格，命中项只能占剩下的位置（issue #92）。
+            let createCount = !key.isEmpty && !exactExists ? 2 : 0
+
             if !key.isEmpty {
                 let notes = try Note.fetchAll(conn, sql: """
                     SELECT * FROM note
@@ -210,30 +217,34 @@ struct GRDBNoteRepository: NoteRepository {
                     if aPrefix != bPrefix { return aPrefix }
                     return (counts[a.id] ?? 0) > (counts[b.id] ?? 0)
                 }
-                items = sorted.prefix(limit).map {
+                items = sorted.prefix(max(0, limit - createCount)).map {
                     CompletionItem(
                         id: $0.id,
                         title: $0.title,
                         status: $0.status,
                         backlinkCount: counts[$0.id] ?? 0,
-                        isCreate: false,
+                        createKind: nil,
                         type: $0.type
                     )
                 }
             }
 
-            // 已有完全同名的不给「新建」项
-            let exactExists = try Bool.fetchOne(
-                conn, sql: "SELECT EXISTS(SELECT 1 FROM note WHERE titleKey = ?)", arguments: [key]
-            ) ?? false
-
-            if !key.isEmpty && !exactExists {
+            if createCount == 2 {
+                // 笔记与待办两条并列，固定这个顺序；待办行里由编辑器把待办那条提到前面。
+                let title = query.trimmingCharacters(in: .whitespacesAndNewlines)
                 items.append(CompletionItem(
-                    id: "\u{0}create:\(query)",
-                    title: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                    id: "create:note:\(query)",
+                    title: title,
                     status: .seedling,
                     backlinkCount: 0,
-                    isCreate: true
+                    createKind: .note
+                ))
+                items.append(CompletionItem(
+                    id: "create:task:\(query)",
+                    title: title,
+                    status: .seedling,
+                    backlinkCount: 0,
+                    createKind: .task
                 ))
             }
             return items

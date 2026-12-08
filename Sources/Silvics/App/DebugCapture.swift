@@ -3580,37 +3580,73 @@ enum DebugCapture {
         }
     }
 
-    /// `SILVICS_SELFTEST=wiki-create`：在待办行里输入 `[[123`，拍补全浮层（issue #90）。
+    /// `SILVICS_SELFTEST=wiki-create`：输入 `[[123`，拍补全浮层（issue #90 / #92）。
     ///
     /// 走真链路：`insertText` → `textDidChange` → `refreshCompletionIfNeeded`。
-    /// 图存成 `<SILVICS_CAPTURE 前缀>-wiki-create.png`。
-    /// `SILVICS_WIKI_CREATE_QUERY` 换查询文字（默认 `123`）。
+    /// 图存成 `<SILVICS_CAPTURE 前缀>-<tag>.png`。
+    /// - `SILVICS_WIKI_CREATE_ROW=task|note`：插入点放待办行（`- [ ] `）还是普通段落。默认 `task`。
+    /// - `SILVICS_WIKI_CREATE_QUERY` 换查询文字（默认 `123`）。
+    /// - `SILVICS_WIKI_CREATE_ACTION=show|confirm|cancel`：只拍浮层（默认）/ 回车选中第 0 条
+    ///   再在面板里回车建出来 / 回车选中第 0 条再按 Esc 取消。
     @MainActor
     private static func runWikiCreateSelfTest(_ app: AppState) {
         guard demoWritesAllowed(app) else { return }
-        let query = ProcessInfo.processInfo.environment["SILVICS_WIKI_CREATE_QUERY"] ?? "123"
+        let env = ProcessInfo.processInfo.environment
+        let query = env["SILVICS_WIKI_CREATE_QUERY"] ?? "123"
+        let row = (env["SILVICS_WIKI_CREATE_ROW"] ?? "task").lowercased() == "note" ? "note" : "task"
+        let action = (env["SILVICS_WIKI_CREATE_ACTION"] ?? "show").lowercased()
+        let tag = action == "show" ? "wiki-create-\(row)" : "wiki-create-\(row)-\(action)"
         guard let note = app.createNote(title: "补全浮层演示") else {
-            print("[wiki-create] 演示笔记没建出来")
+            print("[\(tag)] 演示笔记没建出来")
             return
         }
         app.select(note.id)
-        app.bodyDidChange("- [ ] ")
+        app.bodyDidChange(row == "task" ? "- [ ] " : "今天读 ")
         app.flushPendingSave()
 
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: 2_000_000_000)
             guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
                   let editor = findEditorTextView(in: window.contentView!) else {
-                print("[wiki-create] 找不到编辑区")
+                print("[\(tag)] 找不到编辑区")
                 return
             }
+            /// 真按键：投进窗口事件链，不直接调 `insertNewline`。
+            func press(_ characters: String, keyCode: UInt16, in target: NSWindow) {
+                guard let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: target.windowNumber, context: nil,
+                    characters: characters, charactersIgnoringModifiers: characters,
+                    isARepeat: false, keyCode: keyCode
+                ) else { return }
+                target.sendEvent(event)
+            }
+
             window.makeFirstResponder(editor)
             let end = (editor.string as NSString).length
             editor.setSelectedRange(NSRange(location: end, length: 0))
             editor.insertText("[[\(query)", replacementRange: editor.selectedRange())
-            print("[wiki-create] 已输入 [[\(query)，正文=\(tail(editor.string, 20))")
+            print("[\(tag)] 已输入 [[\(query)，正文=\(tail(editor.string, 20))")
             try? await Task.sleep(nanoseconds: 1_500_000_000)
-            capture("wiki-create")
+
+            if action != "show" {
+                press("\r", keyCode: 36, in: window)   // 补全：选中第 0 条 → 新建面板
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                if let sheet = window.attachedSheet {
+                    if action == "confirm" {
+                        press("\r", keyCode: 36, in: sheet)    // 面板里回车 → 建出来并写回正文
+                    } else {
+                        press("\u{1b}", keyCode: 53, in: sheet) // 面板里 Esc → 只补成悬空引用
+                    }
+                } else {
+                    print("[\(tag)] 没等到新建面板")
+                }
+                try? await Task.sleep(nanoseconds: 1_500_000_000)
+                print("[\(tag)] 正文=\(tail(editor.string, 24))")
+            }
+
+            capture(tag)
         }
     }
 

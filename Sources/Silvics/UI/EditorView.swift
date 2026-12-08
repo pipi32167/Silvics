@@ -3159,7 +3159,7 @@ struct NoteEditorView: NSViewRepresentable {
     var completionProvider: (String, Int) -> [CompletionItem]
     /// 采纳补全里的「新建《X》」：打开新建面板（issue #90）。
     ///
-    /// 三个参数：标题、插入点是否在待办行里（决定面板默认类型）、
+    /// 三个参数：标题、要建待办还是笔记（取所选条目的 `createKind`）、
     /// 面板确认与取消时要做什么。**不在这一步建笔记**：面板里还能改标题、选模板、
     /// 选状态与到期。
     var onRequestNewNote: ((String, Bool, NewNoteLinkActions) -> Void)?
@@ -5226,12 +5226,13 @@ struct NoteEditorView: NSViewRepresentable {
 
             completionRange = context.range
             currentQuery = context.query
-            // 插入点在待办行里时，「新建」那一项要写成「新建待办」（issue #90）。
-            let wantsTask = Self.isTodoRow(at: context.range.location, in: textView.string)
-            let items = CompletionItem.markingCreates(
-                parent.completionProvider(context.query, 8),
-                asTask: wantsTask
-            )
+            // 笔记与待办两条新建并列（issue #92）：待办行里把待办那条提到第 0 条，
+            // 默认选中的就是它；其他位置笔记在前（由 `completionItems` 给）。
+            var items = parent.completionProvider(context.query, 8)
+            if Self.isTodoRow(at: context.range.location, in: textView.string),
+               let taskIndex = items.firstIndex(where: { $0.createKind == .task }), taskIndex > 0 {
+                items.insert(items.remove(at: taskIndex), at: 0)
+            }
             DebugLog.write("refresh: query=\(context.query) items=\(items.count) range=\(context.range)")
             guard !items.isEmpty else {
                 completion.hide()
@@ -5273,11 +5274,11 @@ struct NoteEditorView: NSViewRepresentable {
             parent.onCompletionVisibilityChange?(false)
             completionRange = nil
 
-            if item.isCreate {
-                // 新建走面板（issue #90）：这一行是待办行就默认建待办。
+            if let kind = item.createKind {
+                // 新建走面板（issue #90）：建笔记还是建待办只看所选条目（issue #92）。
                 // 面板里可能改标题，所以替换等回调拿到最终标题再做。
                 let insertRange = WikiScanner.commitReplacementRange(range, in: textView.string)
-                let wantsTask = Self.isTodoRow(at: range.location, in: textView.string)
+                let wantsTask = kind == .task
                 parent.onRequestNewNote?(item.title, wantsTask, NewNoteLinkActions(
                     insert: { [weak self] title in self?.insertLink(title, replacing: insertRange) },
                     close: { [weak self] in self?.closePendingLink(replacing: range) }
