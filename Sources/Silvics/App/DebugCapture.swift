@@ -48,7 +48,7 @@ enum DebugCapture {
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
         "new-task-panel", "new-task-from-row", "new-task-from-row-result",
         "tasks-inline", "issue71-demo", "wide-table-demo", "space-demo",
-        "wrapped-table-demo", "issue91-demo",
+        "wrapped-table-demo", "issue91-demo", "issue94-demo",
     ]
 
     // MARK: - 演示正文
@@ -412,6 +412,7 @@ enum DebugCapture {
             case "issue71-demo": seedIssue71Demo(app)
             case "space-demo": seedSpaceDemo(app)
             case "issue91-demo": seedIssue91Demo(app)
+            case "issue94-demo": seedIssue94Demo(app)
             case "link-demo": seedLinkDemo(app)
             case "clip-images": seedClipImageDemo(app)
             case "image-demo": seedImageNoteDemo(app)
@@ -1028,6 +1029,96 @@ enum DebugCapture {
     /// 父子两行之间**没有空行**。空行会让 `swift-markdown` 把两行拆成两个块，
     /// 复现不出来 —— 复现的关键正是「`- 白天` + `  - `」相邻，被读成 Setext 标题。
     private static let issue91EmptyChildBody = "## 日记\n- 白天\n  - \n  - 继续优化 DreamRealm，主要\n- 晚上回去出租屋重启了网络，又好了，网络时好时坏的。"
+
+    /// issue #94 的演示笔记与目标标题。
+    ///
+    /// 正文照 issue 截图：几行已经存在的引用（绿色实线）+ 最后一行还没建的引用（灰色虚线）。
+    /// 正文一个字都不改，只新建最后一篇 —— 这正是出 bug 的条件：
+    /// 外部正文没变（`bodyRevision` 加了、文本一样），但 `resolvedKeys` 换了。
+    private static let issue94DemoTitle = "工作"
+    private static let issue94ResolvedTitles = [
+        "pathpal: 修复 Activity 页面的 UI",
+        "Silvics: 优化体验",
+        "DreamRealm: 优化判星逻辑",
+    ]
+    private static let issue94Target = "test"
+
+    /// 仅取证：`SILVICS_SHOW=issue94-demo` 复现 issue #94 第 1 条
+    /// 「新建笔记 / 待办后当前编辑区的链接样式不刷新，切一篇再切回来才对」。
+    ///
+    /// 做法：先把演示笔记选进编辑区（此时最后一行 `[[test]]` 是灰色虚线），
+    /// 等编辑器挂好，再按补全面板「新建笔记」那条路建一篇同名笔记（`opensAfterCreate=false`，
+    /// 正文不动、不跳转）。旧代码上「建完这一轮」的重排被漏掉，引用停在悬空样式 —— 本机
+    /// 5/5 次都停在悬空，只有偶发的一次多余渲染会顺手把它救回来；新代码上这一轮就重排。
+    ///
+    /// - `SILVICS_94_STEP=before`：不建，截「建之前」的悬空态。
+    /// - `SILVICS_94_STEP=panel`：走真的新建面板（sheet），确认后截 —— issue 报的就是这条路。
+    /// - `SILVICS_94_STEP=panel-switch`：面板建完再切走切回，复现「切一下就好了」。
+    /// - `SILVICS_94_STEP=create`：不开面板直接建。对照用：这条路后面常跟一次多余的渲染，
+    ///   旧代码上也能被救回来，说明症状是「少排一次」而不是「永远不排」。
+    @MainActor
+    private static func seedIssue94Demo(_ app: AppState) {
+        let target = issue94Target
+        // 前三行要能渲染成已解析：那三篇先建出来（沙箱内，不进真实库）。
+        for linkTitle in issue94ResolvedTitles
+        where !app.summaries.contains(where: { $0.title == linkTitle }) {
+            _ = app.createNote(title: linkTitle)
+        }
+        let body = (issue94ResolvedTitles.map { "[[\($0)]]" } + ["[[\(target)]]"]).joined(separator: "\n")
+        let demo: Note?
+        if let existing = app.summaries.first(where: { $0.title == issue94DemoTitle }) {
+            app.select(existing.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+            demo = app.current
+        } else if let note = app.createNote(title: issue94DemoTitle) {
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+            app.select(note.id)
+            demo = app.current
+        } else {
+            print("[Silvics] issue #94 演示笔记没有建出来")
+            return
+        }
+        guard let demo else { return }
+
+        let step = ProcessInfo.processInfo.environment["SILVICS_94_STEP"] ?? "panel"
+        guard step != "before" else { return }
+
+        /// 切走再切回来：旧代码上这一步才让引用变成已解析。
+        func switchAwayAndBack(created: Note, awayAfter: Double, backAfter: Double) {
+            guard let elsewhere = app.summaries.first(where: { $0.id != demo.id && $0.id != created.id }) else {
+                return
+            }
+            DispatchQueue.main.asyncAfter(deadline: .now() + awayAfter) { app.select(elsewhere.id) }
+            DispatchQueue.main.asyncAfter(deadline: .now() + backAfter) { app.select(demo.id) }
+        }
+
+        // 编辑器已经挂上、也按当时的 `resolvedKeys`（还没有这篇）排过样式后再动手。
+        // 默认截图在 2.2 s，`panel-switch` 要再切两个来回，所以整体提前。
+        let switching = step.hasSuffix("switch")
+        DispatchQueue.main.asyncAfter(deadline: .now() + (switching ? 0.75 : 1.0)) {
+            if step.hasPrefix("panel") {
+                // 补全 / 新建面板那条路：先开真的 sheet，再按面板确认那一下建。
+                app.requestNewNote(title: target, opensAfterCreate: false)
+                DispatchQueue.main.asyncAfter(deadline: .now() + (switching ? 0.35 : 0.6)) {
+                    guard let created = app.createNote(title: target) else {
+                        print("[Silvics] issue #94 目标笔记没有建出来")
+                        return
+                    }
+                    if switching { switchAwayAndBack(created: created, awayAfter: 0.25, backAfter: 0.55) }
+                }
+                return
+            }
+            // 不开面板直接建（`opensAfterCreate=false`，正文不动）。
+            app.newNoteRequest = NewNoteRequest(title: target, opensAfterCreate: false)
+            guard let created = app.createNote(title: target) else {
+                print("[Silvics] issue #94 目标笔记没有建出来")
+                return
+            }
+            if switching { switchAwayAndBack(created: created, awayAfter: 0.4, backAfter: 0.7) }
+        }
+    }
 
     /// 仅取证：`SILVICS_SHOW=issue91-demo` 建 issue #91 的演示笔记。
     ///

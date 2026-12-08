@@ -83,7 +83,7 @@ final class EditorIMETests: XCTestCase {
 
         // SwiftUI 用同一份旧快照又跑了一遍 updateNSView：版本号没变，不该动视图。
         let handled = coordinator.syncExternalText("第一段。", revision: 1)
-        XCTAssertFalse(handled, "版本号没变就不算外部改写")
+        XCTAssertEqual(handled, .none, "版本号没变就不算外部改写")
         XCTAssertEqual(textView.string, "第一段。你好", "旧快照不得覆盖用户刚敲的字")
         XCTAssertEqual(textView.selectedRange().location, 6, "光标停在字后")
     }
@@ -109,7 +109,7 @@ final class EditorIMETests: XCTestCase {
         imeType("你好", into: textView)
 
         // 改名、批量转换这类真实外部改写：版本号变了才落。
-        XCTAssertTrue(coordinator.syncExternalText("改名之后的正文。", revision: 2))
+        XCTAssertEqual(coordinator.syncExternalText("改名之后的正文。", revision: 2), .replaced)
         XCTAssertEqual(textView.string, "改名之后的正文。")
         XCTAssertEqual(coordinator.appliedRevision, 2)
     }
@@ -117,8 +117,8 @@ final class EditorIMETests: XCTestCase {
     /// 同一个版本号只落一次，重复的 updateNSView 不反复重排。
     func testSameRevisionAppliedOnce() {
         let (textView, _, coordinator) = makeEditor("甲")
-        XCTAssertTrue(coordinator.syncExternalText("乙", revision: 2))
-        XCTAssertFalse(coordinator.syncExternalText("丙", revision: 2), "版本号没变不再写")
+        XCTAssertEqual(coordinator.syncExternalText("乙", revision: 2), .replaced)
+        XCTAssertEqual(coordinator.syncExternalText("丙", revision: 2), .none, "版本号没变不再写")
         XCTAssertEqual(textView.string, "乙")
     }
 
@@ -134,7 +134,7 @@ final class EditorIMETests: XCTestCase {
         )
         XCTAssertTrue(textView.hasMarkedText())
 
-        XCTAssertTrue(coordinator.syncExternalText("外部改写的正文。", revision: 2))
+        XCTAssertEqual(coordinator.syncExternalText("外部改写的正文。", revision: 2), .deferred)
         XCTAssertEqual(textView.string, "第一段。nihao", "组合没结束就不能改写正文")
         XCTAssertTrue(textView.hasMarkedText(), "组合态要保住")
 

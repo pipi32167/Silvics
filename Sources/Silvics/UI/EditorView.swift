@@ -3189,6 +3189,17 @@ struct NoteEditorView: NSViewRepresentable {
     /// 当前要写进视图的正文。`liveText` 优先，避免陈旧快照。
     var currentText: String { liveText?() ?? text }
 
+    /// 决定样式的那些外部输入（issue #94）。编辑器拿它与上一轮比，变了就重排。
+    var styleSnapshot: EditorStyleSnapshot {
+        EditorStyleSnapshot(
+            resolvedKeys: resolvedKeys,
+            mentions: mentions,
+            appearance: appearance,
+            fontRevision: fontRevision,
+            taskTable: taskTable
+        )
+    }
+
     /// 列宽上限是否生效：只有主编辑区（非紧凑、非自动高度）才跟随外观开关。
     var clampsLineWidth: Bool { !compact && !autoHeight && appearance.lineWidthEnabled }
 
@@ -3290,20 +3301,9 @@ struct NoteEditorView: NSViewRepresentable {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? EditorTextView else { return }
 
-        // 外部改过正文（批量转换、改名、启用别名、撤销）才同步。
-        //
-        // 不能用「视图 != 传入值」判：SwiftUI 会把上一轮渲染算出的旧快照再跑一次 updateNSView，
-        // 那时视图里已经是用户刚敲的字，按陈旧快照重设就把这段吞了（issue #34）。
-        // 只认 `bodyRevision`：用户敲字不动它，外部改写才加一。
-        if context.coordinator.syncExternalText(context.coordinator.parent.currentText, revision: textRevision) {
-        } else if context.coordinator.lastResolvedKeys != resolvedKeys
-                    || context.coordinator.lastMentions != mentions
-                    || context.coordinator.lastAppearance != appearance
-                    || context.coordinator.lastFontRevision != fontRevision
-                    || context.coordinator.lastTaskTable != taskTable {
-            // 任务表变了（建 / 改名 / 改状态）：任务行的勾选态跟着重算（§6.3）。
-            context.coordinator.restyle(force: true)
-        }
+        // 外部正文与样式：外部改过正文才同步（issue #34），其余情况比快照决定要不要重排。
+        // 两条路都收在 `syncEditorState` 里：正文没变、解析结果变了那一条最容易被漏掉（issue #94）。
+        context.coordinator.syncEditorState()
 
         // 外观开关或字号变了，列宽跟着变（issue #57）：不重算会留着旧行宽。
         textView.managesColumnWidth = !compact && !autoHeight
@@ -3378,8 +3378,6 @@ struct NoteEditorView: NSViewRepresentable {
         ///
         /// 按任务 id 比，不按行号：回车续行、插一行、改一行标题都会挪行号。
         private var lastTaskCheckboxCharacters: [String: Bool] = [:]
-        /// 上一次 restyle 用的任务行判定表。变了就说明有任务被建 / 改名 / 改状态。
-        fileprivate var lastTaskTable: TaskRowTable?
         /// 上一次改动后的正文。新操作的第一步拿它当 before。
         private var lastChangeLength = 0
         /// 自本次操作开始以来改动过的字符数（取绝对值）。
@@ -3447,10 +3445,8 @@ struct NoteEditorView: NSViewRepresentable {
 
         /// 上一次回报给外部的正文，用于避免回环。
         fileprivate var lastPublishedText: String = ""
-        fileprivate var lastResolvedKeys: Set<String> = []
-        fileprivate var lastMentions: [MentionDecoration] = []
-        fileprivate var lastAppearance = AppearanceSettings()
-        fileprivate var lastFontRevision = 0
+        /// 上一次重排时记下的外部输入（issue #94）。与 `parent.styleSnapshot` 比，变了就重排。
+        private var lastStyle = EditorStyleSnapshot()
 
         /// 已经接受过的外部正文版本号。只增不减。
         private(set) var appliedRevision: Int = 0
@@ -3461,10 +3457,7 @@ struct NoteEditorView: NSViewRepresentable {
         init(_ parent: NoteEditorView) {
             self.parent = parent
             self.lastPublishedText = parent.initialText
-            self.lastResolvedKeys = parent.resolvedKeys
-            self.lastMentions = parent.mentions
-            self.lastAppearance = parent.appearance
-            self.lastFontRevision = parent.fontRevision
+            self.lastStyle = parent.styleSnapshot
             self.appliedRevision = parent.textRevision
         }
 
@@ -3568,16 +3561,34 @@ struct NoteEditorView: NSViewRepresentable {
 
         // MARK: 外部正文同步（issue #34）
 
+        /// 一次 `updateNSView` 要做的两件事：把外部正文写进视图，必要时重排样式。
+        ///
+        /// 拆成一个方法是为了能单测（SwiftUI 的 `Context` 造不出来）：
+        /// 用例换来 `parent`（新的 `resolvedKeys` / 任务表）再调它，断言引用从虚线变实线。
+        ///
+        /// 为什么两件事不能合成一件：`syncExternalText` 会因为「正文一样」早退（issue #35，
+        /// 早退就是保住 ⌘Z 的那一条），而正文一样的时候外部输入照样会变 —— 新建笔记 / 待办后
+        /// `resolvedKeys` 换了，跳过重排的后果是引用停在灰色虚线，切一篇再切回来才好（issue #94）。
+        func syncEditorState() {
+            let textSync = syncExternalText(parent.currentText, revision: parent.textRevision)
+            guard EditorStyleRefresh.needsRestyle(
+                textSync: textSync, applied: lastStyle, incoming: parent.styleSnapshot
+            ) else { return }
+            // 任务表变了（建 / 改名 / 改状态）：任务行的勾选态跟着重算（§6.3）。
+            restyle(force: true)
+        }
+
         /// 只在「外部改写版本号」变化时把正文写进视图。
         ///
         /// 不能用「视图 != 传入值」判：SwiftUI 会把上一轮渲染算出的旧快照再跑一次
         /// `updateNSView`，那时视图里已是用户刚上屏的字，按旧快照重设就把它冲掉。
         ///
-        /// 返回 true 表示这次拿到了外部正文（写了，或已在组合态里排队）。
+        /// 返回值只说「正文有没有真写进视图」，不说「这一轮完了」：
+        /// 正文一样时也要让调用方继续比快照（issue #94）。
         @discardableResult
-        func syncExternalText(_ text: String, revision: Int) -> Bool {
-            guard revision != appliedRevision else { return false }
-            guard let textView else { return false }
+        func syncExternalText(_ text: String, revision: Int) -> EditorTextSync {
+            guard revision != appliedRevision else { return .none }
+            guard let textView else { return .none }
 
             // 组合态：先记下，等输入法上屏后再写。组合期重设正文会清掉 marked range，
             // 候选窗被顶掉，正在敲的拼音和后续上屏一起丢。
@@ -3585,7 +3596,7 @@ struct NoteEditorView: NSViewRepresentable {
                 pendingExternal = (text, revision)
                 pendingRetries = 0
                 schedulePendingExternal()
-                return true
+                return .deferred
             }
 
             appliedRevision = revision
@@ -3593,10 +3604,10 @@ struct NoteEditorView: NSViewRepresentable {
             // 内容一样就别动：`applyExternalText` 会清撤销栈，白白丢掉 ⌘Z（issue #35）。
             guard textView.string != text else {
                 didReceiveExternalText(text)
-                return true
+                return .unchanged
             }
             applyExternalText(text, to: textView)
-            return true
+            return .replaced
         }
 
         /// 组合结束后把排队的外部正文落下。
@@ -4055,10 +4066,7 @@ struct NoteEditorView: NSViewRepresentable {
 
             let text = storage.string
             lastPublishedText = text
-            lastResolvedKeys = parent.resolvedKeys
-            lastMentions = parent.mentions
-            lastAppearance = parent.appearance
-            lastFontRevision = parent.fontRevision
+            lastStyle = parent.styleSnapshot
 
             // 解析 + 逐行扫描 + 表格识别收在一次，并按正文缓存（issue #50）：
             // 长文切换、只读 ↔ 编辑来回切时不再重算整篇。
@@ -4186,7 +4194,6 @@ struct NoteEditorView: NSViewRepresentable {
             // 任务行：勾选态取任务状态，点击只发状态命令（§6.3 / §6.4）。
             // 判定表由外部一次读好传进来，这里不查库；同一份判定也供命令链路用。
             textView.setTaskRows(taskRows(in: text), parsedFrom: text)
-            lastTaskTable = parent.taskTable
             // 折叠前缀：插入点吸附与整段删除的区间来源（issue #61）。
             textView.setCollapsedPrefixes(CollapsedPrefix.ranges(in: scan), parsedFrom: text)
             textView.quoteMarks = quoteMarks

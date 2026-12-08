@@ -362,7 +362,7 @@ final class TaskRowEditorTests: XCTestCase {
         let (editor, _, coordinator) = makeEditor(body, app: app)
 
         // 走 `updateNSView` 那条外部正文同步：版本号变了才写。
-        XCTAssertTrue(coordinator.syncExternalText("- [x] [[买咖啡豆]]", revision: 1))
+        XCTAssertEqual(coordinator.syncExternalText("- [x] [[买咖啡豆]]", revision: 1), .replaced)
 
         XCTAssertTrue(commands.isEmpty, "同步进来的正文不解释成命令")
         XCTAssertEqual(try repo.task(id: task.id)?.taskStatus, .todo)
