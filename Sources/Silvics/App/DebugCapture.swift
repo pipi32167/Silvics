@@ -2568,6 +2568,7 @@ enum DebugCapture {
         case "issue71-history": runIssue71HistorySelfTest(app)
         case "issue91": runIssue91SelfTest(app)
         case "space-delete": runSpaceDeleteSelfTest(app)
+        case "issue97-ime": runIssue97IMESelfTest(app)
         default: return
         }
     }
@@ -5912,6 +5913,49 @@ enum DebugCapture {
 
         # 日记
         """
+    }
+
+    /// 仅取证：`SILVICS_SELFTEST=issue97-ime`，拍「组字期间任务引用行的行首图形还在」（issue #97 第 4 项）。
+    ///
+    /// 夹具与 `SILVICS_SHOW=issue97-demo` 是同一份（`seedIssue97Demo`）：昨天 6 条未完成的任务行
+    /// 带进今天的日记。等播种把插入点摆到正文末尾之后，只调 `setMarkedText` 停在组合态 ——
+    /// 不上屏，一上屏组字就结束，要拍的那个状态就没了。快门由 `SILVICS_CAPTURE` 到点自己拍。
+    @MainActor
+    private static func runIssue97IMESelfTest(_ app: AppState) {
+        // 计时从调播种这一刻开始：`Task` 体内的 `Task.sleep` 是「Task 真跑起来之后」才开始计时的，
+        // 启动期主线程一忙，它就会晚到快门之后（实测默认 2.2 s 那张图里没有组合串）。
+        let started = Date()
+        seedIssue97Demo(app)
+        Task { @MainActor in
+            // 播种内部 1.2 s 之后才把插入点移到正文末尾：先让它落定，否则那一次
+            // `setSelectedRange` 会打断刚开始的组合。
+            let settle = 1.3 - Date().timeIntervalSince(started)
+            if settle > 0 {
+                try? await Task.sleep(nanoseconds: UInt64(settle * 1_000_000_000))
+            }
+            var waited = 0
+            while app.current == nil && waited < 40 {
+                try? await Task.sleep(nanoseconds: 100_000_000)
+                waited += 1
+            }
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let textView = findEditorTextView(in: window.contentView!) else {
+                print("[ime97] 找不到编辑区 标题=\(app.current?.title ?? "nil") 笔记数=\(app.summaries.count)")
+                fflush(stdout)
+                return
+            }
+            window.makeFirstResponder(textView)
+            textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+            textView.setMarkedText(
+                "nihao",
+                selectedRange: NSRange(location: 5, length: 0),
+                replacementRange: NSRange(location: NSNotFound, length: 0)
+            )
+            // `setMarkedText` 里同步重算了组字期间的装饰，所以这一行读到的就是组字态下的数量。
+            print("[ime97] 组字中 hasMarkedText=\(textView.hasMarkedText())"
+                + " taskRows=\(textView.todoCheckboxCount)")
+            fflush(stdout)
+        }
     }
 
     /// 浮层对账：正文里的待办 vs 屏幕上画出来的方框。
