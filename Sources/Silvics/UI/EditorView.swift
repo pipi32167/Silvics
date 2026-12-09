@@ -439,11 +439,45 @@ final class EditorTextView: NSTextView {
     /// 换一批任务行，同时记下它是从哪份正文解析出来的。
     func setTaskRows(_ rows: [TaskRowRef], parsedFrom text: String) {
         taskRowsLength = (text as NSString).length
+        // 真解析换了来源：组字期间那份对齐结果作废。
+        composingTaskRows = nil
         taskRows = rows
     }
 
+    /// 组字期间的任务行：`taskRows` 按当前正文对齐之后的那一批。
+    ///
+    /// `taskRowByLocation` 不只被 `relayoutTodoCheckboxes` 用，`draw` 里也拿它的键跳项目符号：
+    /// 组字期间每次都现算，就是每帧全文重扫一遍（`TaskRowScanner` → `WikiScanner.scan`），
+    /// 大文档掉帧。所以一次组字刷新只算一次 —— `refreshDecorationsDuringComposition` 填，
+    /// `setTaskRows` 与组字结束清空。
+    private(set) var composingTaskRows: [TaskRowRef]?
+
+    #if DEBUG
+    /// 组字期间算了几次对齐。只用于测试：缓存生效时反复访问不会让它涨。
+    var debugComposingRealignCount = 0
+    #endif
+
+    /// 按当前正文对齐一次任务行，带计数（仅 DEBUG）。
+    private func realignedTaskRows() -> [TaskRowRef] {
+        #if DEBUG
+        debugComposingRealignCount += 1
+        #endif
+        return TaskRowRealign.realigned(taskRows, in: string)
+    }
+
+    /// 缓存版本：正常链路是 `refreshDecorationsDuringComposition` 先填好；
+    /// 这里兜住「没走刷新就来到 draw」的情形（直接改 `textStorage`、`setMarkedText` 之外的路径），
+    /// 填一次之后同一份正文不再重算。
+    private var currentComposingTaskRows: [TaskRowRef] {
+        if let cached = composingTaskRows { return cached }
+        let rows = realignedTaskRows()
+        composingTaskRows = rows
+        return rows
+    }
+
     /// 这一批任务行还能不能用来判断：长度一致，且每条的行首确实落在段落起始位置。
-    /// 组字期间只刷了列表标记（`refreshDecorationsDuringComposition`），任务行会停在上一份正文上。
+    /// 组字期间只刷了区间类装饰（`refreshDecorationsDuringComposition`），任务行会停在上一份正文上；
+    /// 那一段由 `taskRowByLocation` 的 realign 兜住，不在这里放宽。
     private var taskRowsMatchCurrentText: Bool {
         let ns = string as NSString
         guard taskRowsLength == ns.length else { return false }
@@ -458,10 +492,18 @@ final class EditorTextView: NSTextView {
     }
 
     /// 行首偏移 → 任务行。点击与勾选态都按它查。
+    ///
+    /// 组字期间正文在长（`setMarkedText` 把组合串写进正文），`taskRows` 停在组字前的正文上，
+    /// 长度一对不上就整批作废。复选框写法还有 `listMarkers` 兜着，`- [[X]]` / `[[X]]` 只认
+    /// 这一批 —— 组字一开始它们的行首图形就整片消失（issue #97 第 4 项）。
+    /// 这时按当前正文重新对齐偏移（快取在 `composingTaskRows`，本次组字只算一次），
+    /// 任务归属不变；组字结束后照旧由 `setTaskRows` 换回真解析。
     private var taskRowByLocation: [Int: TaskRowRef] {
-        guard taskRowsMatchCurrentText else { return [:] }
+        let rows = taskRowsMatchCurrentText
+            ? taskRows
+            : (isComposingText ? currentComposingTaskRows : [])
         var out: [Int: TaskRowRef] = [:]
-        for row in taskRows where out[row.markerRange.location] == nil {
+        for row in rows where out[row.markerRange.location] == nil {
             out[row.markerRange.location] = row
         }
         return out
@@ -2748,6 +2790,7 @@ final class EditorTextView: NSTextView {
         super.unmarkText()
         isComposingText = false
         // 取消组字不改正文，`textDidChange` 不会来：这一块得自己折回去。
+        composingTaskRows = nil
         scheduleRestoreAfterComposition()
     }
 
@@ -2758,6 +2801,10 @@ final class EditorTextView: NSTextView {
     /// 这里只补区间，字体、字色、kern、「哪一段露源码」一律不动：组字期间画面不动，位置对。
     func refreshDecorationsDuringComposition() {
         let text = string
+        // 任务行要查库，组字期间不能重跑 `TaskRefs.rows`；按当前正文对齐一次就够整次组字用：
+        // 后面 `setListMarkers` 会触发 `relayoutTodoCheckboxes`，那里的 `taskRowByLocation`
+        // 与 `draw` 都读这份缓存（issue #97 第 4 项）。
+        composingTaskRows = realignedTaskRows()
         let plan = EditorStylePlan.plan(for: text)
         setListMarkers(plan.scan.listMarkers, parsedFrom: text)
         setCollapsedPrefixes(CollapsedPrefix.ranges(in: plan.scan), parsedFrom: text)
@@ -2771,6 +2818,8 @@ final class EditorTextView: NSTextView {
     /// 个别输入法两者都不回调，只好在 `textDidChange` 里看 marked range 收尾。
     func endComposition() {
         isComposingText = false
+        // 组字结束后回到 `TaskRefs` 的真解析，不留 realign 的残留偏移。
+        composingTaskRows = nil
     }
 
     /// 输入 `[` 自动补 `]`；再输入 `]` 时跳已补的那个。
