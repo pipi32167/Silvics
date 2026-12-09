@@ -17,7 +17,10 @@ struct TaskRowRef: Equatable {
     var lineIndex: Int
     /// 写法（`- [ ] [[X]]` / `- [[X]]` / `[[X]]`）。行首图形与悬空规则按它分。
     var form: TaskRowLine.Form
-    /// 列表标记到文字起点的区间（`- [ ] `），整篇 UTF-16 偏移。
+    /// 行首到文字起点的区间（`- [ ] `、`- `，含行首缩进），整篇 UTF-16 偏移。
+    ///
+    /// 起点就是这一行的行首，与 `ListMarker.markerRange.location` 同一口径：勾选态、点击、
+    /// 丢弃项目符号都按它对齐（§6.3）。
     var markerRange: NSRange
     /// `[[ ]]` 本身在整篇正文里的区间。悬空行的「新建待办」按它定位到链接文字之后（§6.3）。
     var linkRange: NSRange

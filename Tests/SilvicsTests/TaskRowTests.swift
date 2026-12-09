@@ -75,7 +75,7 @@ final class TaskRowTests: XCTestCase {
         let created = try task("买咖啡豆")
 
         let line = try XCTUnwrap(TaskRowScanner.rows(in: "- [[买咖啡豆]]").first, "语法层就认")
-        XCTAssertEqual(line.markerRange, NSRange(location: 0, length: 2), "标记区间是行首的 `- `")
+        XCTAssertEqual(line.markerRange, NSRange(location: 0, length: 2), "标记区间从行首算到文字起点")
         XCTAssertFalse(line.checked, "没有复选框，方括号一律未勾选")
         let row = try XCTUnwrap(try refs("- [[买咖啡豆]]").first)
         XCTAssertEqual(row.taskId, created.id)
@@ -153,7 +153,7 @@ final class TaskRowTests: XCTestCase {
 
         let row = try XCTUnwrap(try refs("    - [ ] [[任务]]").first)
         XCTAssertEqual(row.taskId, created.id)
-        XCTAssertEqual(row.markerRange, NSRange(location: 4, length: 6), "标记区间不含行首缩进")
+        XCTAssertEqual(row.markerRange, NSRange(location: 0, length: 10), "定位键是行首：缩进 4 + 标记 6")
     }
 
     // MARK: - T10a 删掉 `[ ]` 只是换成无复选框写法，任务本身不动
@@ -194,6 +194,29 @@ final class TaskRowTests: XCTestCase {
         XCTAssertEqual(row.taskId, created.id)
         XCTAssertEqual(row.status, .workInProgress)
         XCTAssertEqual(row.trailing, "")
+    }
+
+    // MARK: - T10j 缩进的 `- [[X]]` 与列表标记同一个 location（issue #97）
+
+    /// 缩进的 `  - [[X]]`：标记区间从行首算起，与 `ListMarker.markerRange.location` 对齐。
+    /// 绘制层靠这个对齐跳过项目符号；错一位就会同时画出项目符号与状态图形。
+    func testT10jIndentedBulletSharesMarkerLocationWithListMarker() throws {
+        _ = try task("重跑回归用例")
+        let body = "  - [[重跑回归用例]]"
+
+        let row = try XCTUnwrap(try refs(body).first)
+        XCTAssertEqual(row.form, .bullet)
+        XCTAssertEqual(row.markerRange.location, 0, "定位键是行首（含缩进），与 ListMarker 同一口径")
+
+        let marker = try XCTUnwrap(MarkdownStyler.listMarkers(in: body).first)
+        XCTAssertEqual(
+            ListLayout.markersToDraw(
+                MarkdownStyler.listMarkers(in: body),
+                taskRowLocations: [row.markerRange.location]
+            ).count,
+            0,
+            "同一 location，这一行的项目符号不画：\(marker.kind)"
+        )
     }
 
     // MARK: - T10d 裸链接带行尾备注

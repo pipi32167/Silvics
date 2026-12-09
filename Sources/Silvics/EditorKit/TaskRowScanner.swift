@@ -104,8 +104,11 @@ enum TaskRowScanner {
     private static func prefix(
         of line: String
     ) -> (form: TaskRowLine.Form, markerRange: NSRange, textStart: Int, checked: Bool)? {
+        // 三种写法的 `markerRange` 一律**从行首算起**（含行首缩进），与
+        // `ListMarker.markerRange.location` 同一口径：视图层拿这个 location 当行的定位键
+        // （`taskRowsMatchCurrentText` 还要求它是段落起点），绘制层拿它跳过 `- [[X]]` 的项目符号。
         if let parsed = TodoLineSyntax.parse(line) {
-            return (.checkbox, parsed.markerRange, parsed.textStart, parsed.checked)
+            return (.checkbox, NSRange(location: 0, length: parsed.textStart), parsed.textStart, parsed.checked)
         }
 
         let ns = line as NSString
@@ -118,7 +121,6 @@ enum TaskRowScanner {
             cursor += 1
             guard cursor < ns.length, isSpace(ns.character(at: cursor)) else { return nil }
             while cursor < ns.length, isSpace(ns.character(at: cursor)) { cursor += 1 }
-            // 标记区间从行首算起（含缩进）：这一行的段落起点就是它的起点。
             return (.bullet, NSRange(location: 0, length: cursor), cursor, false)
         }
 

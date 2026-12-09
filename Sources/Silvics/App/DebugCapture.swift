@@ -1975,10 +1975,11 @@ enum DebugCapture {
     /// 仅取证：`SILVICS_SHOW=issue97-demo` 拍「任务引用行的行首图形」与「新建日记带入未完成任务引用」。
     ///
     /// 夹具就是用户报的场景：昨天的日记在 `## 工作` 段里用 `[[` 补全建过待办，正文留下的是裸链接。
-    /// 四条裸链接（待办 / 进行中 / 测试中 / 已完成）+ 一条复选框任务行 + 一条行内待办；
+    /// 六种状态各一条（待整理 / 待办 / 进行中 / 测试中 / 完成 / 已取消），三种写法都有
+    /// （裸链接 / 有项目符号没复选框 / 完整复选框），再加一条行内待办；
     /// 另一段一条普通笔记链接做对照（它不是任务引用行，也不该被带过来）。
-    /// 今天的日记走**新建链路**（`openJournal` → `journalNote`），未完成的五行由「带入」写进来，
-    /// `done` 那条不带。末尾再补一条普通笔记链接，证明确认它没有行首图形。
+    /// 今天的日记走**新建链路**（`openJournal` → `journalNote`），未完成的由「带入」写进来，
+    /// `done` / `cancel` 两条不带。末尾再补一条普通笔记链接，证明它没有行首图形。
     @MainActor
     private static func seedIssue97Demo(_ app: AppState) {
         let yesterday = JournalDate.offset(JournalDate.today(), by: -1)
@@ -1988,6 +1989,8 @@ enum DebugCapture {
         _ = try? app.repo.createTask(title: "对齐 PG 版本", status: .done)
         _ = try? app.repo.createTask(title: "给迁移写回归用例", status: .todo)
         _ = try? app.repo.createTask(title: "补一版发布说明", status: .todo)
+        _ = try? app.repo.createTask(title: "整理遗留问题", status: .backlog)
+        _ = try? app.repo.createTask(title: "取消掉的方案", status: .cancel)
         if !app.summaries.contains(where: { $0.title == "迁移笔记" }) {
             _ = app.createNote(title: "迁移笔记")
         }
@@ -2002,6 +2005,8 @@ enum DebugCapture {
         - [[排查导出超时]]
         [[重跑回归用例]]
         - [ ] [[给迁移写回归用例]]
+        [[整理遗留问题]]
+        [[取消掉的方案]]
         - [ ] 补一个回滚脚本
 
         ## 其他
