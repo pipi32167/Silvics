@@ -4,6 +4,8 @@ import SwiftUI
 struct SilvicsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var app = AppState()
+    /// 新版笔记界面的试做开关。与 `RootView` 同一个键，默认关（`RefinedNoteWindowSettings`）。
+    @AppStorage(RefinedNoteWindowSettings.defaultsKey) private var refinedNoteWindowEnabled = false
 
     init() {
         #if DEBUG
@@ -109,6 +111,18 @@ struct SilvicsApp: App {
                     app.toggleListPane()
                 }
                 .keyboardShortcut("l", modifiers: [.command, .option])
+
+                Divider()
+
+                // 新版笔记界面（issue #100 试做）：只改了笔记模块的窗口。默认关，改了记住。
+                // 换根视图会换掉编辑器视图，先 `flushPendingSave()` 把还没落库的正文写进去。
+                Toggle("试用新版笔记界面", isOn: Binding(
+                    get: { refinedNoteWindowEnabled },
+                    set: { enabled in
+                        app.flushPendingSave()
+                        refinedNoteWindowEnabled = enabled
+                    }
+                ))
             }
             CommandGroup(after: .saveItem) {
                 Button("打开笔记…") {
@@ -156,7 +170,7 @@ struct SilvicsApp: App {
                 Divider()
 
                 Button("向 AI 提问") {
-                    app.setAIPanel(.ai)
+                    app.requestReferencePanel(.ai)
                     SettingsNavigation.shared.selectedTab = .ai
                 }
                 .keyboardShortcut("a", modifiers: [.command, .option])

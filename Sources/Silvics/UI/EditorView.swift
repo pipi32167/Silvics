@@ -3197,6 +3197,11 @@ struct NoteEditorView: NSViewRepresentable {
     var onCompletionVisibilityChange: ((Bool) -> Void)?
     /// 紧凑排版：去掉正文四周的大留白、不要滚动条、纸面透明。AI 会话的气泡用它（issue #50）。
     var compact: Bool = false
+    /// 纸面底色。nil 用系统的 `textBackgroundColor`（所有现有调用都是这个）。
+    ///
+    /// 只有精修版笔记主窗口（issue #100 试做）传暖白：那一版把正文当纸面，
+    /// 标题区与正文要同一块颜色。改这里不影响任何现有调用。
+    var paperColor: NSColor? = nil
     /// 高度跟着正文走。给 SwiftUI 的 `sizeThatFits` 用，气泡里不需要内层滚动（issue #50）。
     var autoHeight: Bool = false
     /// 选区停下来后回报选中的文字（防抖见 `QuoteSelection`）。
@@ -3244,8 +3249,9 @@ struct NoteEditorView: NSViewRepresentable {
         scrollView.hasVerticalScroller = !compact && !autoHeight
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
+        let paper = paperColor ?? .textBackgroundColor
         scrollView.drawsBackground = !compact
-        scrollView.backgroundColor = .textBackgroundColor
+        scrollView.backgroundColor = paper
         scrollView.borderType = .noBorder
 
         let textView = EditorTextView(usingTextLayoutManager: true)
@@ -3290,7 +3296,7 @@ struct NoteEditorView: NSViewRepresentable {
         textView.smartInsertDeleteEnabled = false
         textView.usesRuler = false
         textView.drawsBackground = !compact
-        textView.backgroundColor = .textBackgroundColor
+        textView.backgroundColor = paper
         textView.insertionPointColor = .labelColor
         textView.font = Theme.bodyFont
         textView.typingAttributes = Theme.typingAttributes()

@@ -1,11 +1,16 @@
+import AppKit
 import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var app: AppState
+    /// 新版笔记界面的试做开关（`视图 → 试用新版笔记界面`）。与菜单同一个键，默认关。
+    @AppStorage(RefinedNoteWindowSettings.defaultsKey) private var refinedNoteWindowEnabled = false
+    /// 窗口实际外观。试做只做了浅色配色，深色下回落到旧窗口。
+    @Environment(\.colorScheme) private var colorScheme
 
     var body: some View {
         GeometryReader { geo in
-            split
+            content
                 .onAppear {
                     app.setWindowWidth(geo.size.width)
                     #if DEBUG
@@ -14,6 +19,13 @@ struct RootView: View {
                 }
                 .onChange(of: geo.size.width) { _, width in
                     app.setWindowWidth(width)
+                }
+                .onChange(of: refinedNoteWindowEnabled) { _, enabled in
+                    guard enabled, colorScheme == .dark else { return }
+                    app.notify(
+                        "新版笔记界面目前只有浅色配色：深色外观下仍显示旧版，切到浅色后自动生效。",
+                        level: .info
+                    )
                 }
         }
         .sheet(isPresented: $app.isShowingNewNote) {
@@ -50,6 +62,26 @@ struct RootView: View {
         }
         .overlay(alignment: .bottom) {
             StatusBanner()
+        }
+    }
+
+    /// 主界面。停在笔记模块、试用开关开着（或 DEBUG 取证强制开）、外观不深的时候换成
+    /// `RefinedNoteWindow`；其余模块、深色外观与旧版路径仍是下面这套四栏骨架。
+    ///
+    /// 深色回落是明确的限制，不是缺陷：`RefinedStyle` 只有浅色一套色值，而 `Tokens` 按
+    /// `NSApp.effectiveAppearance` 解析，硬用会得到「浅色纸面 + 深色卡片」的混排。
+    private var usesRefinedNoteWindow: Bool {
+        guard app.nav.active == .notes else { return false }
+        guard refinedNoteWindowEnabled || RefinedUI.isForcedByEnvironment else { return false }
+        return colorScheme != .dark
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if usesRefinedNoteWindow {
+            RefinedNoteWindow()
+        } else {
+            split
         }
     }
 
@@ -323,8 +355,11 @@ private struct EditorPane: View {
                     ClipReaderView(note: note, isOutlineVisible: isOutlineVisible)
                         .id(note.id)
                 } else {
-                    OutlinedEditorView(editor: noteEditor(note), isOutlineVisible: isOutlineVisible)
-                        .id(note.id)
+                    OutlinedEditorView(
+                        editor: EditorPaneFactory.noteEditor(app: app, note: note),
+                        isOutlineVisible: isOutlineVisible
+                    )
+                    .id(note.id)
                 }
             } else {
                 emptyState
@@ -332,43 +367,6 @@ private struct EditorPane: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Tokens.paper)
-    }
-
-    private func noteEditor(_ note: Note) -> NoteEditorView {
-        NoteEditorView(
-            initialText: note.body,
-            text: note.body,
-            textRevision: app.bodyRevision,
-            liveText: { app.current?.body ?? note.body },
-            resolvedKeys: app.resolvedKeys,
-            taskTable: app.taskRowTable,
-            mentions: app.mentionDecorations(),
-            appearance: app.appearance,
-            fontRevision: app.fontRevision,
-            vaultURL: app.vaultURL,
-            onChange: { text in app.bodyDidChange(text) },
-            onTaskStatusChange: { id, status in app.setTaskStatus(id: id, status: status) },
-            onNewTask: { title in app.createTaskForTodoTitle(title) },
-            onConvertTodoToTask: { line in app.convertTodoToTask(lineIndex: line) },
-            completionProvider: { query, limit in app.completionItems(query: query, limit: limit) },
-            onRequestNewNote: { title, isTask, actions in
-                app.requestNewNote(
-                    title: title,
-                    isTask: isTask,
-                    opensAfterCreate: false,
-                    hint: isTask ? "建好后这一行会显示成复选框，状态存在待办笔记里。" : nil,
-                    onCreated: { note in actions.insert(note.title) },
-                    onCancelled: { actions.close() }
-                )
-            },
-            onOpenLink: { title in app.openTitle(title) },
-            onCompletionVisibilityChange: { visible in app.setCompletionVisible(visible) },
-            onTextSelection: { text in app.captureAutoQuote(text) },
-            viewportRestore: app.viewportRestore,
-            onViewportChange: { scrollY, caret in
-                app.updateViewport(scrollY: scrollY, caret: caret)
-            }
-        )
     }
 
     private var header: some View {
@@ -579,5 +577,53 @@ private struct EditorPane: View {
         case .tasks:
             return "选一条待办，或按 ⌘N 新建"
         }
+    }
+}
+
+// MARK: - 编辑区构造
+
+/// 主编辑区的 `NoteEditorView` 构造。
+///
+/// 抽成一处是因为精修版笔记主窗口（`RefinedNoteWindow`，issue #100 试做）用的是同一个编辑器：
+/// 两处各写一份参数表，早晚会漏掉一条回调。参数只在 `EditorPane` 与精修版之间共用。
+enum EditorPaneFactory {
+    /// - Parameter paperColor: 纸面底色，nil 用系统的 `textBackgroundColor`。
+    @MainActor
+    static func noteEditor(app: AppState, note: Note, paperColor: NSColor? = nil) -> NoteEditorView {
+        NoteEditorView(
+            initialText: note.body,
+            text: note.body,
+            textRevision: app.bodyRevision,
+            liveText: { app.current?.body ?? note.body },
+            resolvedKeys: app.resolvedKeys,
+            taskTable: app.taskRowTable,
+            mentions: app.mentionDecorations(),
+            appearance: app.appearance,
+            fontRevision: app.fontRevision,
+            vaultURL: app.vaultURL,
+            onChange: { text in app.bodyDidChange(text) },
+            onTaskStatusChange: { id, status in app.setTaskStatus(id: id, status: status) },
+            onNewTask: { title in app.createTaskForTodoTitle(title) },
+            onConvertTodoToTask: { line in app.convertTodoToTask(lineIndex: line) },
+            completionProvider: { query, limit in app.completionItems(query: query, limit: limit) },
+            onRequestNewNote: { title, isTask, actions in
+                app.requestNewNote(
+                    title: title,
+                    isTask: isTask,
+                    opensAfterCreate: false,
+                    hint: isTask ? "建好后这一行会显示成复选框，状态存在待办笔记里。" : nil,
+                    onCreated: { note in actions.insert(note.title) },
+                    onCancelled: { actions.close() }
+                )
+            },
+            onOpenLink: { title in app.openTitle(title) },
+            onCompletionVisibilityChange: { visible in app.setCompletionVisible(visible) },
+            paperColor: paperColor,
+            onTextSelection: { text in app.captureAutoQuote(text) },
+            viewportRestore: app.viewportRestore,
+            onViewportChange: { scrollY, caret in
+                app.updateViewport(scrollY: scrollY, caret: caret)
+            }
+        )
     }
 }
