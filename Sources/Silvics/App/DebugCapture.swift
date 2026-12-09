@@ -5528,13 +5528,17 @@ enum DebugCapture {
     }
 
     /// 延迟后把所有可见窗口写成 PNG。
+    ///
+    /// `SILVICS_CAPTURE_DELAY=<秒>` 改默认的 2.2 s：验「提示条会自己消失」这类要等一会儿的
+    /// 场景，得把快门放到消失之后（issue #97 第 3 项）。
     @MainActor
     static func schedule(after delay: TimeInterval = 2.2) {
         guard let path else { return }
         // 真网络探测的图由 `runWebSearchProbe` 在结果落地后自己拍：
         // 固定 2.2 s 那时通道还没回，拍到的会是「正在检索…」。
         if webSearchProbeRequested { return }
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+        let wait = Double(ProcessInfo.processInfo.environment["SILVICS_CAPTURE_DELAY"] ?? "") ?? delay
+        DispatchQueue.main.asyncAfter(deadline: .now() + wait) {
             captureAll(to: path)
         }
     }
