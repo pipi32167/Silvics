@@ -107,8 +107,12 @@ final class TodoCheckbox: NSButton {
         setAccessibilityValue(value)
     }
 
-    /// 状态 emoji 的字号。17 pt 槽里居中放下一个 emoji：12.5 pt 的行高约 17 pt，再大就顶出槽。
-    private static let emojiFontSize: CGFloat = 12.5
+    /// 状态 emoji 的字号。
+    ///
+    /// 取 10.5 pt，是因为量出来的**视觉高度**要跟方框对齐：12.5 pt 的 emoji 实占 18 pt 高、
+    /// 33 px 宽（@2x），比 14 pt 的 `square` 大一圈，四行混排时那几行明显更重；10.5 pt 落在
+    /// 15 pt 高，比方框略重一点也不再抢眼。槽还是 17 pt，垂直居中，emoji 与方框的中心差 < 1 pt。
+    private static let emojiFontSize: CGFloat = 10.5
 
     override func resetCursorRects() {
         super.resetCursorRects()
