@@ -48,7 +48,7 @@ enum DebugCapture {
         "tasks", "tasks-detail", "tasks-detail-done", "task-template", "task-template-result",
         "new-task-panel", "new-task-from-row", "new-task-from-row-result",
         "tasks-inline", "issue71-demo", "wide-table-demo", "space-demo",
-        "wrapped-table-demo", "issue91-demo", "issue94-demo",
+        "wrapped-table-demo", "issue91-demo", "issue94-demo", "issue97-demo",
         "ai-agent-demo", "ai-agent-settings",
     ]
 
@@ -416,6 +416,7 @@ enum DebugCapture {
             case "space-demo": seedSpaceDemo(app)
             case "issue91-demo": seedIssue91Demo(app)
             case "issue94-demo": seedIssue94Demo(app)
+            case "issue97-demo": seedIssue97Demo(app)
             case "link-demo": seedLinkDemo(app)
             case "clip-images": seedClipImageDemo(app)
             case "image-demo": seedImageNoteDemo(app)
@@ -1971,7 +1972,69 @@ enum DebugCapture {
         app.select(row.id)
     }
 
-    /// 仅取证：`SILVICS_SHOW=journal-task-row` 拍日记里的任务行与状态文字（issue #70 §6.3）。
+    /// 仅取证：`SILVICS_SHOW=issue97-demo` 拍「任务引用行的行首图形」与「新建日记带入未完成任务引用」。
+    ///
+    /// 夹具就是用户报的场景：昨天的日记在 `## 工作` 段里用 `[[` 补全建过待办，正文留下的是裸链接。
+    /// 四条裸链接（待办 / 进行中 / 测试中 / 已完成）+ 一条复选框任务行 + 一条行内待办；
+    /// 另一段一条普通笔记链接做对照（它不是任务引用行，也不该被带过来）。
+    /// 今天的日记走**新建链路**（`openJournal` → `journalNote`），未完成的五行由「带入」写进来，
+    /// `done` 那条不带。末尾再补一条普通笔记链接，证明确认它没有行首图形。
+    @MainActor
+    private static func seedIssue97Demo(_ app: AppState) {
+        let yesterday = JournalDate.offset(JournalDate.today(), by: -1)
+        _ = try? app.repo.createTask(title: "确认导出格式", status: .todo)
+        _ = try? app.repo.createTask(title: "排查导出超时", status: .workInProgress)
+        _ = try? app.repo.createTask(title: "重跑回归用例", status: .test)
+        _ = try? app.repo.createTask(title: "对齐 PG 版本", status: .done)
+        _ = try? app.repo.createTask(title: "给迁移写回归用例", status: .todo)
+        _ = try? app.repo.createTask(title: "补一版发布说明", status: .todo)
+        if !app.summaries.contains(where: { $0.title == "迁移笔记" }) {
+            _ = app.createNote(title: "迁移笔记")
+        }
+
+        // 三种写法各来一遍，`done` 那条只留在昨天做「不带走」的对照：
+        // 裸链接（`[[X]]`）、有项目符号没复选框（`- [[X]]`）、完整复选框（`- [ ] [[X]]`）。
+        let previousBody = """
+        ## 工作
+        [[补一版发布说明]]
+        [[对齐 PG 版本]]
+        - [[确认导出格式]]
+        - [[排查导出超时]]
+        [[重跑回归用例]]
+        - [ ] [[给迁移写回归用例]]
+        - [ ] 补一个回滚脚本
+
+        ## 其他
+        [[迁移笔记]]
+        """
+        if var previous = try? app.repo.journalNote(on: yesterday, using: []) {
+            previous.body = previousBody
+            _ = try? app.repo.save(previous)
+        }
+
+        guard let today = app.openJournal(on: JournalDate.today()) else {
+            print("[Silvics] issue #97 演示：今天的日记没打开")
+            return
+        }
+
+        // 带入的结果已在今天的正文里；再补一条普通笔记链接做对照，光标停在末尾空行。
+        app.bodyDidChange(today.body + "\n[[迁移笔记]]\n\n")
+        app.flushPendingSave()
+
+        // 光标停到末尾（只有这一段露源码），再把第一行滚进可见区。截图在 2.2 s 后拍。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+            guard let textView = findEditorTextView() else {
+                print("[Silvics] issue #97 演示：找不到编辑器")
+                return
+            }
+            textView.window?.makeFirstResponder(textView)
+            textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+            textView.scrollRangeToVisible(NSRange(location: 0, length: 0))
+            print("[Silvics] issue #97 演示：行首图形 \(textView.todoCheckboxCount) 个")
+        }
+    }
+
+    /// 仅取证：`SILVICS_SHOW=journal-task-row` 拍日记里的任务行与行首状态图形（issue #70 §6.3）。
     ///
     /// 一篇日记里放齐七行：行内待办、已完成任务行（`done`）、进行中（`work_in_progress`）、
     /// 测试中（`test`）、未完成任务行（`todo`，带行内备注）、悬空任务行，
@@ -2016,9 +2079,8 @@ enum DebugCapture {
             textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
             let range = (textView.string as NSString).range(of: "[[对齐 PG 版本]]")
             if range.location != NSNotFound { textView.scrollRangeToVisible(range) }
-            print("[Silvics] 日记待办行演示：复选框 \(textView.todoCheckboxCount) 个，"
-                + "新建待办 \(textView.newTaskButtonCount) 个，"
-                + "状态文字 \(textView.taskStatusLabelCount) 个")
+            print("[Silvics] 日记待办行演示：行首图形 \(textView.todoCheckboxCount) 个，"
+                + "新建待办 \(textView.newTaskButtonCount) 个")
         }
     }
 

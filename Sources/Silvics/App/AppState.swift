@@ -1052,28 +1052,31 @@ final class AppState: ObservableObject {
     /// 已有日记时 `carryCount` / `sourceOpenCount` / `carryFrom` 归零：那天的正文不会被重写，也就没有「带入」。
     ///
     /// `carryCount` 必须是**真并入数**，不能拿来源的未完成项条数顶替：模板骨架里已有同名待办时
-    /// `JournalMerge.merge` 会判重跳过，面板说「带入 4 条」就得真是 4 条。
+    /// `JournalMerge` 会判重跳过，面板说「带入 4 条」就得真是 4 条。行内待办与任务引用行都算
+    /// （issue #97），`sourceOpenCount` 是两部分候选条数相加。
     func backdatePreview(day: String) -> BackdatePreview {
         let normalized = (try? JournalDate.normalized(day)) ?? day
         let exists = repo.journalExists(on: normalized)
         let previous = (try? repo.previousJournal(before: normalized)) ?? nil
         let next = (try? repo.nextJournal(after: normalized)) ?? nil
         let templateNames = JournalTemplates.newJournalNames(in: repo.vaultURL)
-        // 与 `journalNote(on:using:)` 完全同一套：骨架取自同名模板，融合走同一个 `merge`。
-        // 任务行不搬，行号先算好传进去（计划 §7）。
+        // 与 `journalNote(on:using:)` 完全同一套：骨架取自同名模板，融合走同一个 `carry`。
+        // 行内待办要跳过任务行（计划 §7），任务引用行只收未完成的。
         let items = previous.map { source in
             JournalMerge.openTodos(in: source.body, skippingLines: taskRowLines(in: source.body))
         } ?? []
-        let carried = JournalMerge.merge(
+        let taskRefs = previous.flatMap { try? repo.carryableTaskRefs(in: $0.body) } ?? []
+        let carried = JournalMerge.carry(
             into: JournalTemplates.skeleton(named: templateNames, in: repo.vaultURL),
-            from: items
+            todos: items,
+            taskRefs: taskRefs
         ).added
         return BackdatePreview(
             day: normalized,
             exists: exists,
             templateNames: templateNames,
             carryCount: exists ? 0 : carried,
-            sourceOpenCount: exists ? 0 : items.count,
+            sourceOpenCount: exists ? 0 : items.count + taskRefs.count,
             carryFrom: exists ? nil : previous.flatMap { GRDBNoteRepository.journalDay(of: $0) },
             nextDay: next.flatMap { GRDBNoteRepository.journalDay(of: $0) },
             isToday: normalized == JournalDate.today()
@@ -1147,19 +1150,21 @@ final class AppState: ObservableObject {
             return false
         }
         let short = JournalTodo.short(previousDay)
-        // 任务行不搬：任务跨天常驻，与行内待办分开算（计划 §7）。
+        // 行内待办整块搬；任务引用行只搬未完成的（issue #97）。两类都不跨段、不改形态。
         let items = JournalMerge.openTodos(
             in: previous.body,
             skippingLines: taskRowLines(in: previous.body)
         )
-        guard !items.isEmpty else {
+        let taskRefs = (try? repo.carryableTaskRefs(in: previous.body)) ?? []
+        guard !items.isEmpty || !taskRefs.isEmpty else {
             statusMessage = "\(short) 没有未完成项。"
             return false
         }
 
-        let result = JournalMerge.merge(
+        let result = JournalMerge.carry(
             into: note.body,
-            from: items,
+            todos: items,
+            taskRefs: taskRefs,
             skippingLines: taskRowLines(in: note.body)
         )
         guard result.added > 0 else {

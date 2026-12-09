@@ -12,7 +12,7 @@ struct NewNoteLinkActions {
 
 // MARK: - 文本视图
 
-/// 待办行左侧的复选框。只负责外观与点击，位置由 `EditorTextView` 排。
+/// 待办行左侧的行首图形。只负责外观与点击，位置由 `EditorTextView` 排。
 ///
 /// 不用 `NSTextAttachment`：附件会改写正文（实测 197 → 177 字），
 /// 而这里只让浮层动，正文一个字符不动（S39 / S40）。
@@ -20,6 +20,11 @@ struct NewNoteLinkActions {
 /// 也不用 `setButtonType(.switch)` + `isBordered = false`：本机实测它只画出
 /// 一块淡灰圆角矩形，没有边框，勾选态也只是一根对钩，难认。
 /// 改用 SF Symbols：未完成 `square`，已完成 `checkmark.square.fill`。
+///
+/// issue #97：正文里的任务引用行（`- [ ] [[X]]` / `- [[X]]` / `[[X]]`）只画**一个**图形，
+/// 占原来复选框那一格（`ListLayout.checkboxSize`）。`todo` 是空框、`done` 是勾选，其余四个
+/// 状态画 `TaskStatus.emoji`。不画两个（框 + emoji）：最窄窗口下正文左缘到列左缘只有 33 pt
+/// （`textContainerInset` 28 + `lineFragmentPadding` 5），一个 17 pt 框再加一个图形就压到正文了。
 final class TodoCheckbox: NSButton {
 
     /// 该行行首的字符偏移。点击时按它定位待办。
@@ -29,6 +34,16 @@ final class TodoCheckbox: NSButton {
     var isChecked: Bool = false {
         didSet {
             guard oldValue != isChecked else { return }
+            applyAppearance()
+        }
+    }
+
+    /// 任务行的状态（issue #97）。`nil` 表示行内待办：只看 `isChecked`。
+    ///
+    /// 有值时仍然只有 `todo` / `done` 用方框与勾选，其余四个状态画 emoji。
+    var status: TaskStatus? {
+        didSet {
+            guard oldValue != status else { return }
             applyAppearance()
         }
     }
@@ -49,12 +64,51 @@ final class TodoCheckbox: NSButton {
     required init?(coder: NSCoder) { fatalError("not supported") }
 
     private func applyAppearance() {
-        let name = isChecked ? "checkmark.square.fill" : "square"
-        image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
-        contentTintColor = isChecked ? Theme.linkText : Theme.secondaryText
-        state = isChecked ? .on : .off
-        setAccessibilityValue(isChecked ? "已完成" : "未完成")
+        // 方框 = `square` / `checkmark.square.fill`；emoji 态把图换成文字，其他都一样。
+        let symbol: String?
+        let emojiText: String?
+        let checked: Bool
+        let value: String
+        switch status {
+        case .none:
+            checked = isChecked
+            symbol = checked ? "checkmark.square.fill" : "square"
+            emojiText = nil
+            value = checked ? "已完成" : "未完成"
+        case .todo?:
+            checked = false
+            symbol = "square"
+            emojiText = nil
+            value = "未完成"
+        case .done?:
+            checked = true
+            symbol = "checkmark.square.fill"
+            emojiText = nil
+            value = "已完成"
+        case let some?:
+            checked = false
+            symbol = nil
+            emojiText = some.emoji
+            value = some.label
+        }
+
+        if let emojiText {
+            image = nil
+            alignment = .center
+            attributedTitle = NSAttributedString(string: emojiText, attributes: [
+                .font: NSFont.systemFont(ofSize: Self.emojiFontSize),
+            ])
+        } else {
+            attributedTitle = NSAttributedString(string: "")
+            image = NSImage(systemSymbolName: symbol ?? "square", accessibilityDescription: nil)
+        }
+        contentTintColor = checked ? Theme.linkText : Theme.secondaryText
+        state = checked ? .on : .off
+        setAccessibilityValue(value)
     }
+
+    /// 状态 emoji 的字号。17 pt 槽里居中放下一个 emoji：12.5 pt 的行高约 17 pt，再大就顶出槽。
+    private static let emojiFontSize: CGFloat = 12.5
 
     override func resetCursorRects() {
         super.resetCursorRects()
@@ -113,59 +167,6 @@ final class NewTaskButton: NSButton {
     override func resetCursorRects() {
         super.resetCursorRects()
         addCursorRect(bounds, cursor: .pointingHand)
-    }
-}
-
-/// 任务行行尾的状态文字（§6.3）：`emoji + 空格 + 中文名`，例如 `🔄 进行中`。
-///
-/// 与 `TodoCheckbox`、`NewTaskButton` 一样是浮层：正文一个字符不改。只有带文案的状态才挂
-/// （见 `TaskStatus.rowLabel`：`todo` 不挂、`done` 由复选框的勾选表达），
-/// 字阶取 `Tokens.TypeScale.meta`、颜色取 `ink3`，由 `EditorTextView` 挂在行内最后一段
-/// 可见文字之后（间隔 6 pt）。emoji 自带的颜色不受 `ink3` 影响，两者都按同一个字阶排。
-final class TaskStatusLabel: NSView {
-
-    /// 文案 → 尺寸。每次重排（滚动、改列宽）都要先知道宽度才决定摆哪；
-    /// 字阶固定，量一次就够。键就是画出来的文案本身（含 emoji），文案变了自然另算一格。
-    private static var sizeCache: [String: NSSize] = [:]
-
-    /// 当前画出来的文案。空 = 还没挂上。
-    private(set) var text = ""
-
-    static func measuredSize(for text: String) -> NSSize {
-        if let cached = sizeCache[text] { return cached }
-        let size = attributedText(text).size()
-        let measured = NSSize(width: ceil(size.width) + 1, height: ceil(size.height) + 1)
-        sizeCache[text] = measured
-        return measured
-    }
-
-    static func attributedText(_ text: String) -> NSAttributedString {
-        NSAttributedString(string: text, attributes: [
-            .font: NSFont.systemFont(ofSize: Tokens.TypeScale.meta.size),
-            .foregroundColor: Tokens.theme.palette.ink3(Tokens.isDark),
-        ])
-    }
-
-    func setText(_ text: String) {
-        guard text != self.text else { return }
-        self.text = text
-        setAccessibilityLabel("任务状态：\(text)")
-        needsDisplay = true
-    }
-
-    init() {
-        super.init(frame: .zero)
-        setAccessibilityRole(.staticText)
-    }
-
-    @available(*, unavailable)
-    required init?(coder: NSCoder) { fatalError("not supported") }
-
-    /// 只是标注，不参与点击：放行给下面的正文，光标才能落到这一行的行尾。
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-
-    override func draw(_ dirtyRect: NSRect) {
-        Self.attributedText(text).draw(at: .zero)
     }
 }
 
@@ -1455,14 +1456,8 @@ final class EditorTextView: NSTextView {
     /// 悬空任务行行尾的「新建待办」。键也是行首偏移。
     private var newTaskButtons: [Int: NewTaskButton] = [:]
 
-    /// 任务行行尾的状态文字。键也是行首偏移。
-    private var taskStatusLabels: [Int: TaskStatusLabel] = [:]
-
     /// 已画出的「新建待办」数量（测试与取证用）。
     var newTaskButtonCount: Int { newTaskButtons.count }
-
-    /// 已画出的状态文字数量（测试与取证用）。
-    var taskStatusLabelCount: Int { taskStatusLabels.count }
 
     private var isLayingOutCheckboxes = false
     private var scrollObserver: NSObjectProtocol?
@@ -1565,15 +1560,36 @@ final class EditorTextView: NSTextView {
             let checkbox = todoCheckboxes[marker.markerRange.location]
                 ?? makeTodoCheckbox(at: marker.markerRange.location)
             checkbox.lineLocation = marker.markerRange.location
-            // 任务行的勾选态取任务状态，不取正文方括号（§6.3）；行内待办仍看方括号。
+            // 任务行的图形取任务状态，不取正文方括号（§6.3）；行内待办仍看方括号。
             if let row = taskRowAt[marker.markerRange.location] {
-                checkbox.isChecked = row.status == .done
-                checkbox.toolTip = row.status == .cancel ? "已取消，先在详情里改状态" : nil
+                applyTaskAppearance(row, to: checkbox)
             } else {
+                checkbox.status = nil
                 checkbox.isChecked = marker.kind == .todo(checked: true)
                 checkbox.toolTip = nil
             }
             if checkbox.frame != box { checkbox.frame = box }
+        }
+
+        // issue #97：没有复选框前缀的任务引用行（`- [[X]]` / `[[X]]`）也要行首图形。
+        // 它们不在 `listMarkers` 里，所以单独排一遍；位置与列表复选框同一套算法。
+        if !showsSource {
+            for (location, row) in taskRowAt where row.form != .checkbox {
+                guard !keep.contains(location),
+                      let frame = firstLineFrame(forCharacterAt: location) else { continue }
+                let box = ListLayout.checkboxFrame(
+                    bodyLeft: textContainerOrigin.x + frame.minX,
+                    lineMinY: textContainerOrigin.y + frame.minY,
+                    lineHeight: frame.height
+                )
+                guard box.intersects(visible) else { continue }
+                keep.insert(location)
+
+                let checkbox = todoCheckboxes[location] ?? makeTodoCheckbox(at: location)
+                checkbox.lineLocation = location
+                applyTaskAppearance(row, to: checkbox)
+                if checkbox.frame != box { checkbox.frame = box }
+            }
         }
 
         for (key, checkbox) in todoCheckboxes where !keep.contains(key) {
@@ -1582,7 +1598,13 @@ final class EditorTextView: NSTextView {
         }
 
         relayoutNewTaskButtons(rows: taskRowAt, wanted: wanted, visible: visible)
-        relayoutTaskStatusLabels(rows: taskRowAt, wanted: wanted, visible: visible)
+    }
+
+    /// 任务行的行首图形：只有 `todo` / `done` 画方框，其余四个状态画 emoji（`TodoCheckbox.status`）。
+    private func applyTaskAppearance(_ row: TaskRowRef, to checkbox: TodoCheckbox) {
+        checkbox.status = row.status
+        checkbox.isChecked = row.status == .done
+        checkbox.toolTip = row.status == .cancel ? "已取消，先在详情里改状态" : nil
     }
 
     /// 悬空任务行行尾的「新建待办」：位置跟链接文字的末段走，可见范围内才建控件。
@@ -1617,54 +1639,6 @@ final class EditorTextView: NSTextView {
             button.removeFromSuperview()
             newTaskButtons.removeValue(forKey: key)
         }
-    }
-
-    /// 任务行行尾的状态文字：紧跟这一行最后一段可见文字之后（`ListLayout.markerGap`，6 pt）。
-    ///
-    /// 与复选框、「新建待办」同一批行（`wanted`）：源码态一个不挂，光标段落照常挂
-    /// （与复选框同一口径，§6.3）。行尾空间不够就整条不画，也不换行：状态文字掉到下一行或
-    /// 叠在正文上都比缺一段状态更难认。
-    private func relayoutTaskStatusLabels(
-        rows: [Int: TaskRowRef],
-        wanted: [ListMarker],
-        visible: NSRect
-    ) {
-        let right = textColumnMaxX
-        var keep: Set<Int> = []
-        for marker in wanted {
-            let location = marker.markerRange.location
-            guard let row = rows[location], let status = row.status, let text = status.rowLabel else { continue }
-            // 挂在文字的末段上：软换行时跟着最后一行走，而不是这一行的第一行。
-            guard let textEnd = lastSegmentFrame(for: row.lastTextRange(in: string)) else { continue }
-            let size = TaskStatusLabel.measuredSize(for: text)
-            guard let box = ListLayout.trailingOverlayFrame(
-                textEnd: textEnd, size: size, columnMaxX: right
-            ) else { continue }
-            guard box.intersects(visible) else { continue }
-            keep.insert(location)
-
-            let label = taskStatusLabels[location] ?? makeTaskStatusLabel(at: location)
-            label.setText(text)
-            if label.frame != box { label.frame = box }
-        }
-
-        for (key, label) in taskStatusLabels where !keep.contains(key) {
-            label.removeFromSuperview()
-            taskStatusLabels.removeValue(forKey: key)
-        }
-    }
-
-    /// 正文列的右缘（视图坐标）：容器右缘去掉 `lineFragmentPadding`。
-    private var textColumnMaxX: CGFloat {
-        guard let container = textContainer else { return bounds.width }
-        return textContainerOrigin.x + container.size.width - container.lineFragmentPadding
-    }
-
-    private func makeTaskStatusLabel(at lineLocation: Int) -> TaskStatusLabel {
-        let label = TaskStatusLabel()
-        addSubview(label)
-        taskStatusLabels[lineLocation] = label
-        return label
     }
 
     private func makeNewTaskButton(at lineLocation: Int) -> NewTaskButton {
@@ -1879,7 +1853,8 @@ final class EditorTextView: NSTextView {
             NSBezierPath(roundedRect: bar, xRadius: 1, yRadius: 1).fill()
         }
 
-        for marker in ListLayout.markersToRender(listMarkers, caretParagraph: caretParagraph) {
+        // 任务引用行的行首图形占的是同一格：`- [[X]]` 的项目符号不再画，否则两个标记叠在一起（issue #97）。
+        for marker in ListLayout.markersToDraw(listMarkers, taskRowLocations: Set(taskRowByLocation.keys)) {
             guard let frame = firstLineFrame(forCharacterAt: marker.markerRange.location) else { continue }
             let box = frame.offsetBy(dx: origin.x, dy: origin.y)
             guard box.intersects(visible) else { continue }

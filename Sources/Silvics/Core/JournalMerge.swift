@@ -28,6 +28,22 @@ enum JournalMerge {
         var lines: [String]
     }
 
+    /// 一条待搬的任务引用行（issue #97）。
+    ///
+    /// 与行内待办分开一个类型，因为判重口径不一样：行内待办按文字判重，任务引用行按**链接目标**
+    /// 判重（同一个任务换个显示名也还是同一个）。形态原样保留（`- [ ] [[X]]` 还是复选框行，
+    /// 裸链接还是裸链接）。
+    struct TaskCarry: Equatable {
+        /// 标题路径。空数组表示它写在第一个标题之前。
+        var path: [String]
+        /// 来源里最近那级标题的层级。缺段补标题链时按它算层级。
+        var level: Int
+        /// 链接目标的标题键（`TextNormalizer.key`），判重只看它。
+        var key: String
+        /// 搬过去的整行，已去行首缩进。
+        var line: String
+    }
+
     /// 每段加了几条，给提示语用。
     struct Placement: Equatable {
         var section: String
@@ -81,6 +97,14 @@ enum JournalMerge {
 
     // MARK: - 融合
 
+    /// 插入时要落地的一块行：归属路径 + 判重键 + 原文。
+    private struct Pending {
+        var path: [String]
+        var level: Int
+        var key: String
+        var lines: [String]
+    }
+
     /// 把 `items` 并进 `body`。已存在的条目跳过，缺的段按层级补到文末。
     ///
     /// - Parameter skippingLines: `body` 里的任务行行号，不参与判重（见 `todoTexts`）。
@@ -89,10 +113,64 @@ enum JournalMerge {
         from items: [Carried],
         skippingLines: Set<Int> = []
     ) -> Merge {
+        insert(
+            items.map { Pending(path: $0.path, level: $0.level, key: $0.text, lines: $0.lines) },
+            into: body,
+            existing: todoTexts(in: body, skippingLines: skippingLines)
+        )
+    }
+
+    /// 把任务引用行并进 `body`（issue #97）。
+    ///
+    /// 判重按**链接目标**：`body` 里任何位置已经出现指向同一任务的 `[[ ]]` 就不再搬（用户手写的
+    /// 那条不算重复，换了显示名也算同一个）。
+    static func mergeTaskRefs(into body: String, from refs: [TaskCarry]) -> Merge {
+        insert(
+            refs.map { Pending(path: $0.path, level: $0.level, key: $0.key, lines: [$0.line]) },
+            into: body,
+            existing: taskRefKeys(in: body)
+        )
+    }
+
+    /// 正文里全部链接目标的标题键（`WikiScanner.scan`）。任务引用行的判重集合。
+    static func taskRefKeys(in body: String) -> Set<String> {
+        Set(WikiScanner.scan(body).map { TextNormalizer.key($0.target) })
+    }
+
+    /// 一次带入两类条目：先并行内待办，再并任务引用行，条数与分段合起来报。
+    ///
+    /// 新建日记、补记预演、手动「融合上次未完成」三处都调它，三处口径才不会分叉。
+    static func carry(
+        into body: String,
+        todos: [Carried],
+        taskRefs: [TaskCarry],
+        skippingLines: Set<Int> = []
+    ) -> Merge {
+        let inline = merge(into: body, from: todos, skippingLines: skippingLines)
+        let refs = mergeTaskRefs(into: inline.body, from: taskRefs)
+        guard refs.added > 0 || refs.skipped > 0 else { return inline }
+        var placements = inline.placements
+        for placement in refs.placements {
+            if let at = placements.firstIndex(where: { $0.section == placement.section }) {
+                placements[at].count += placement.count
+            } else {
+                placements.append(placement)
+            }
+        }
+        return Merge(
+            body: refs.body,
+            added: inline.added + refs.added,
+            skipped: inline.skipped + refs.skipped,
+            placements: placements
+        )
+    }
+
+    /// 插入 + 判重。`existing` 是判重集合（已存在的条目），每插入一条就记进去。
+    private static func insert(_ items: [Pending], into body: String, existing: Set<String>) -> Merge {
         guard !items.isEmpty else { return Merge(body: body, added: 0, skipped: 0, placements: []) }
 
         var lines = body.components(separatedBy: "\n")
-        var existing = todoTexts(in: body, skippingLines: skippingLines)
+        var existing = existing
         var added = 0
         var skipped = 0
         var placements: [Placement] = []
@@ -101,7 +179,7 @@ enum JournalMerge {
         // 每插入一条就重建索引：段边界与行号都会变，重算比分片维护偏移更不容易错。
         // 日记几 KB、条目几十条，代价可以忽略。
         for item in items {
-            if existing.contains(item.text) {
+            if existing.contains(item.key) {
                 skipped += 1
                 continue
             }
@@ -119,7 +197,7 @@ enum JournalMerge {
                     added += 1
                     record(&placements, &placementIndex, section: "")
                 }
-                existing.insert(item.text)
+                existing.insert(item.key)
                 continue
             }
 
@@ -130,7 +208,7 @@ enum JournalMerge {
             guard let target = index.resolve(path: item.path) else { continue }
 
             lines.insert(contentsOf: item.lines, at: target.insertAfter + 1)
-            existing.insert(item.text)
+            existing.insert(item.key)
             added += 1
             record(&placements, &placementIndex, section: target.title)
         }
@@ -277,6 +355,14 @@ enum JournalMerge {
         var walker = StructureWalker()
         walker.visit(Document(parsing: body))
         return walker.headingRecords
+    }
+
+    /// 行号 → 它前面最近的标题路径与层级。没有标题时给空路径、层级 2（与 `openTodos` 的默认值一致）。
+    ///
+    /// 任务引用行的路径由这里算：行扫描在 `TaskRefs`，搭上标题归属才能落到新日记的同名段里。
+    static func sectionPath(forLine index: Int, in headings: [HeadingRecord]) -> (path: [String], level: Int) {
+        guard let heading = headings.last(where: { $0.line <= index }) else { return ([], 2) }
+        return (heading.path, heading.level)
     }
 
     struct TodoNode {

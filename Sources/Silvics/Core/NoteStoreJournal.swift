@@ -39,11 +39,13 @@ extension GRDBNoteRepository {
         var meta = ["date": day]
 
         if let previous = try previousJournal(before: day), let previousDay = previous.metaFields["date"] {
-            // 任务行不搬：任务住在 `tasks/`，跨天常驻，搬会让每天的日记挂着同一批链接
-            // （计划 §7）。行号由这里算好传进去，`JournalMerge` 保持纯函数。
+            // 行内待办整块搬；任务引用行（`- [ ] [[X]]` / `[[X]]` / `- [[X]]`）只搬未完成的，
+            // 形态原样保留（issue #97）。任务行本身不算行内待办，行号由这里算好传进去，
+            // `JournalMerge` 保持纯函数。
             let taskLines = try taskRowLines(in: previous.body)
             let items = JournalMerge.openTodos(in: previous.body, skippingLines: taskLines)
-            let merged = JournalMerge.merge(into: body, from: items)
+            let taskRefs = try carryableTaskRefs(in: previous.body)
+            let merged = JournalMerge.carry(into: body, todos: items, taskRefs: taskRefs)
             if merged.added > 0 {
                 body = merged.body
                 meta["carryFrom"] = previousDay
@@ -130,6 +132,39 @@ extension GRDBNoteRepository {
                 )
             }
         }
+    }
+
+    // MARK: - 带进新日记的任务引用行（issue #97）
+
+    /// 上一篇日记里可以带进新日记的任务引用行。
+    ///
+    /// 条件：目标是任务、任务未完成（`TaskRowRef.countsAsOpen`：`done` / `cancel` 之外，悬空不搬）。
+    /// 形态原样保留（`- [ ] [[X]]` / `- [[X]]` / `[[X]]`），行尾备注一起带，去掉行首缩进；
+    /// 原文写 `[x]` 而任务仍未完成时改写成 `[ ]` —— 方括号是命令（计划 §6.1），搬过去的行
+    /// 不该在下一次编辑时把任务改成 done。路径与层级由 `JournalMerge.sectionPath` 从标题算，
+    /// `JournalMerge` 自己不查库。
+    func carryableTaskRefs(in body: String) throws -> [JournalMerge.TaskCarry] {
+        let rows = try taskRows(in: body)
+        guard !rows.isEmpty else { return [] }
+        let lines = body.components(separatedBy: "\n")
+        let headings = JournalMerge.headings(in: body)
+        return rows.compactMap { row -> JournalMerge.TaskCarry? in
+            guard row.countsAsOpen, lines.indices.contains(row.lineIndex) else { return nil }
+            let section = JournalMerge.sectionPath(forLine: row.lineIndex, in: headings)
+            return JournalMerge.TaskCarry(
+                path: section.path,
+                level: section.level,
+                key: TextNormalizer.key(row.target),
+                line: JournalMerge.dedent([uncheckedTaskRow(lines[row.lineIndex], row: row)])[0]
+            )
+        }
+    }
+
+    /// `[x]` → `[ ]`。只有复选框写法且原文写的是 `[x]` 才动，其余原样返回。
+    private func uncheckedTaskRow(_ line: String, row: TaskRowRef) -> String {
+        guard row.form == .checkbox, row.checked,
+              let parsed = TodoLineSyntax.parse(line) else { return line }
+        return (line as NSString).replacingCharacters(in: parsed.checkRange, with: "[ ]")
     }
 }
 

@@ -27,23 +27,37 @@ final class TaskRowCompatTests: XCTestCase {
         return try repo.save(journal)
     }
 
-    // MARK: - T17 新建日记只搬行内待办
+    // MARK: - T17 新建日记带进行内待办与未完成的任务引用（issue #97 改）
 
-    func testT17NewJournalCarriesInlineTodosOnly() throws {
-        let task = try repo.createTask(title: "跨天常驻的任务", body: "", status: .todo)
+    func testT17NewJournalCarriesInlineTodosAndOpenTaskRefs() throws {
+        let open = try repo.createTask(title: "跨天常驻的任务", body: "", status: .workInProgress)
+        _ = try repo.createTask(title: "已经做完的任务", body: "", status: .done)
+        _ = try repo.createTask(title: "已经取消的任务", body: "", status: .cancel)
         _ = try seedJournal(date: "2026-11-21", body: """
         ## 工作
         - [ ] 行内待办一
         - [ ] [[跨天常驻的任务]]
+        [[已经做完的任务]]
+        [[已经取消的任务]]
+        - [ ] [[还没建出来的待办]]
         """)
 
         let today = try repo.journalNote(on: "2026-11-24", using: [])
 
         XCTAssertTrue(today.body.contains("- [ ] 行内待办一"), today.body)
-        XCTAssertFalse(today.body.contains("[[跨天常驻的任务]]"), "任务行不搬：\(today.body)")
+        XCTAssertTrue(today.body.contains("- [ ] [[跨天常驻的任务]]"), "未完成的任务引用要搬：\(today.body)")
+        XCTAssertEqual(
+            today.body.components(separatedBy: "[[跨天常驻的任务]]").count - 1, 1, "只搬一条：\(today.body)"
+        )
+        XCTAssertFalse(today.body.contains("[[已经做完的任务]]"), "done 的不搬：\(today.body)")
+        XCTAssertFalse(today.body.contains("[[已经取消的任务]]"), "cancel 的不搬：\(today.body)")
+        XCTAssertFalse(today.body.contains("还没建出来的待办"), "悬空的不搬：\(today.body)")
         XCTAssertEqual(today.metaFields["carryFrom"], "2026-11-21")
-        XCTAssertEqual(JournalTodos.openCount(in: today.body), 1, "只有行内待办搬过来")
-        XCTAssertEqual(try repo.task(id: task.id)?.taskStatus, .todo, "任务本身不受影响")
+        XCTAssertEqual(
+            JournalTodos.openCount(in: today.body, skippingLines: try repo.taskRowLines(in: today.body)), 1,
+            "行内待办 1 条"
+        )
+        XCTAssertEqual(try repo.task(id: open.id)?.taskStatus, .workInProgress, "任务本身不受影响")
     }
 
     // MARK: - T18 侧栏未完成数 = 行内待办未完成 + 未完成任务行

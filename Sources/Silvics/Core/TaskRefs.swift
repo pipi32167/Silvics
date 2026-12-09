@@ -9,12 +9,14 @@ struct LinkTargetRecord: Equatable {
     var type: String
 }
 
-/// 一行任务行接到任务笔记上的结果。
+/// 一行任务引用行接到任务笔记上的结果。
 ///
 /// 任务行的状态只有一个来源：任务笔记的 `task.status`。原文方括号只在 `checked` 里记一笔。
 struct TaskRowRef: Equatable {
     /// 行号，从 0 开始。与 `JournalTodos.Item.lineIndex` 同一口径。
     var lineIndex: Int
+    /// 写法（`- [ ] [[X]]` / `- [[X]]` / `[[X]]`）。行首图形与悬空规则按它分。
+    var form: TaskRowLine.Form
     /// 列表标记到文字起点的区间（`- [ ] `），整篇 UTF-16 偏移。
     var markerRange: NSRange
     /// `[[ ]]` 本身在整篇正文里的区间。悬空行的「新建待办」按它定位到链接文字之后（§6.3）。
@@ -32,25 +34,6 @@ struct TaskRowRef: Equatable {
 
     /// 悬空：目标解析不到任务 id。第 3 步的「新建待办」用它。
     var isDangling: Bool { taskId == nil }
-
-    /// 这一行最后一段可见文字的区间（整篇 UTF-16）：有备注取到备注末尾，没有就是 `[[ ]]` 本身。
-    ///
-    /// 行尾的状态文字按它定位（§6.3：紧跟这一行的文字，间隔 6 pt），所以行尾空白与换行
-    /// 都不算「可见文字」——按段落末字符算会把标签推到右边去。备注为空时不能取到段落末尾：
-    /// 那段区间只有空白，`lastSegmentFrame` 量出来的右缘会把标签带远。
-    func lastTextRange(in body: String) -> NSRange {
-        let ns = body as NSString
-        let linkEnd = NSMaxRange(linkRange)
-        guard !trailing.isEmpty, linkEnd < ns.length else { return linkRange }
-        var end = NSMaxRange(ns.paragraphRange(for: NSRange(location: linkEnd, length: 0)))
-        while end > linkEnd {
-            let ch = ns.character(at: end - 1)
-            guard ch == 0x20 || ch == 0x09 || ch == 0x0A || ch == 0x0D else { break }
-            end -= 1
-        }
-        guard end > linkEnd else { return linkRange }
-        return NSRange(location: linkRange.location, length: end - linkRange.location)
-    }
 
     /// 未完成。`done` / `cancel` 之外都算；悬空与未知状态也归入未完成
     /// （与 `Note.isOpenTask` 同一口径）。
@@ -98,11 +81,15 @@ enum TaskRefs {
     static func rows(in body: String, table: TaskRowTable) -> [TaskRowRef] {
         TaskRowScanner.rows(in: body).compactMap { line -> TaskRowRef? in
             let record = table.targets[TextNormalizer.key(line.link.target)]
-            // 目标是笔记或剪藏：这一行不是任务行，仍按行内待办处理。
+            // 目标是笔记或剪藏：这一行不是任务引用行，仍按行内待办处理。
             if let record, record.type != NoteTypes.taskID { return nil }
+            // 悬空：复选框写法留着当任务行（给「新建待办」），裸链接与 `- [[X]]` 不挂任何
+            // 任务入口，退回普通引用（§6.2）。
+            if record == nil, !line.form.allowsDangling { return nil }
             let status = Self.status(of: record, in: table)
             return TaskRowRef(
                 lineIndex: line.lineIndex,
+                form: line.form,
                 markerRange: line.markerRange,
                 linkRange: line.link.nsRange(in: body),
                 checked: line.checked,

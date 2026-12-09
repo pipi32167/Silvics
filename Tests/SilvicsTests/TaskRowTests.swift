@@ -69,13 +69,17 @@ final class TaskRowTests: XCTestCase {
         XCTAssertEqual(row.trailing, "顺路买滤纸")
     }
 
-    // MARK: - T04 没有复选框只是引用行
+    // MARK: - T04 只有项目符号没有复选框也是任务引用行（issue #97 改）
 
-    func testT04PlainLinkIsNotTaskRow() throws {
-        _ = try task("买咖啡豆")
+    func testT04BulletLinkWithoutCheckboxIsTaskRow() throws {
+        let created = try task("买咖啡豆")
 
-        XCTAssertTrue(TaskRowScanner.rows(in: "- [[买咖啡豆]]").isEmpty, "语法层就不认")
-        XCTAssertTrue(try refs("- [[买咖啡豆]]").isEmpty)
+        let line = try XCTUnwrap(TaskRowScanner.rows(in: "- [[买咖啡豆]]").first, "语法层就认")
+        XCTAssertEqual(line.markerRange, NSRange(location: 0, length: 2), "标记区间是行首的 `- `")
+        XCTAssertFalse(line.checked, "没有复选框，方括号一律未勾选")
+        let row = try XCTUnwrap(try refs("- [[买咖啡豆]]").first)
+        XCTAssertEqual(row.taskId, created.id)
+        XCTAssertEqual(row.target, "买咖啡豆")
     }
 
     // MARK: - T05 目标不是任务时仍按行内待办处理
@@ -152,40 +156,19 @@ final class TaskRowTests: XCTestCase {
         XCTAssertEqual(row.markerRange, NSRange(location: 4, length: 6), "标记区间不含行首缩进")
     }
 
-    // MARK: - T10a 删掉 `[ ]` 退回引用行，任务本身不动
+    // MARK: - T10a 删掉 `[ ]` 只是换成无复选框写法，任务本身不动
 
-    func testT10aRemovingCheckboxFallsBackToReferenceRow() throws {
+    func testT10aRemovingCheckboxFallsBackToPlainForm() throws {
         let created = try task("任务", status: .workInProgress)
 
-        XCTAssertEqual(try refs("- [ ] [[任务]]").count, 1)
-        XCTAssertTrue(try refs("- [[任务]]").isEmpty, "没有复选框就不是任务行")
+        XCTAssertEqual(try refs("- [ ] [[任务]]").first?.markerRange, NSRange(location: 0, length: 6))
+        let plain = try XCTUnwrap(try refs("- [[任务]]").first, "没有复选框也还是任务引用行（#97）")
+        XCTAssertEqual(plain.markerRange, NSRange(location: 0, length: 2), "只剩项目符号")
+        XCTAssertEqual(plain.taskId, created.id, "状态仍取任务笔记")
 
         let unchanged = try XCTUnwrap(try repo.task(id: created.id))
         XCTAssertEqual(unchanged.taskStatus, .workInProgress, "改正文不影响任务状态")
         XCTAssertEqual(unchanged.updatedAt, created.updatedAt)
-    }
-
-    // MARK: - §6.3 状态文字挂在末段可见文字之后
-
-    /// 有备注就跟到备注末尾：状态文字挂在备注后面，不横跨半屏去找自己属于哪一行。
-    func testLastTextRangeCoversTrailingRemark() throws {
-        _ = try task("确认导出格式", status: .workInProgress)
-        let body = "- [ ] [[确认导出格式]] 等运维确认\n"
-        let row = try XCTUnwrap(try refs(body).first)
-
-        XCTAssertEqual(row.trailing, "等运维确认", "夹具：备注解析出来了")
-        let text = (body as NSString).substring(with: row.lastTextRange(in: body))
-        XCTAssertEqual(text, "[[确认导出格式]] 等运维确认", "行尾空白与换行不算可见文字")
-    }
-
-    /// 没有备注就紧跟链接标题：区间只能是 `[[ ]]` 本身。
-    func testLastTextRangeStopsAtLinkWhenNoTrailing() throws {
-        _ = try task("确认导出格式", status: .workInProgress)
-        let body = "- [ ] [[确认导出格式]]\n\n下一段"
-        let row = try XCTUnwrap(try refs(body).first)
-
-        let text = (body as NSString).substring(with: row.lastTextRange(in: body))
-        XCTAssertEqual(text, "[[确认导出格式]]")
     }
 
     // MARK: - T10b 状态 done 而原文仍是 `[ ]`
@@ -199,4 +182,82 @@ final class TaskRowTests: XCTestCase {
         XCTAssertEqual(row.status, .done, "状态由任务给出")
         XCTAssertFalse(row.isOpen)
     }
+    // MARK: - T10c 裸链接（issue #97）
+
+    func testT10cBareLinkToTaskIsTaskRow() throws {
+        let created = try task("确认导出格式", status: .workInProgress)
+
+        let line = try XCTUnwrap(TaskRowScanner.rows(in: "[[确认导出格式]]").first)
+        XCTAssertEqual(line.markerRange, NSRange(location: 0, length: 0), "没有标记可藏，定位键是行首")
+
+        let row = try XCTUnwrap(try refs("[[确认导出格式]]").first)
+        XCTAssertEqual(row.taskId, created.id)
+        XCTAssertEqual(row.status, .workInProgress)
+        XCTAssertEqual(row.trailing, "")
+    }
+
+    // MARK: - T10d 裸链接带行尾备注
+
+    func testT10dBareLinkKeepsTrailingRemark() throws {
+        _ = try task("确认导出格式")
+
+        let row = try XCTUnwrap(try refs("[[确认导出格式]] 等运维确认").first)
+        XCTAssertEqual(row.target, "确认导出格式")
+        XCTAssertEqual(row.trailing, "等运维确认", "备注只显示，不落盘")
+    }
+
+    // MARK: - T10e 目标不是任务的裸链接不算
+
+    func testT10eBareLinkToNoteIsNotTaskRow() throws {
+        _ = try repo.create(title: "迁移笔记")
+
+        XCTAssertEqual(TaskRowScanner.rows(in: "[[迁移笔记]]").count, 1, "语法层分不出类型")
+        XCTAssertTrue(try refs("[[迁移笔记]]").isEmpty, "目标是笔记，不是任务引用行")
+        XCTAssertTrue(try refs("- [[迁移笔记]]").isEmpty)
+    }
+
+    // MARK: - T10f 悬空裸链接不挂任务入口
+
+    func testT10fDanglingBareLinkIsNotTaskRow() throws {
+        XCTAssertTrue(try refs("[[还没建出来的待办]]").isEmpty, "裸链接不声明是待办，不能给它挂新建入口")
+        XCTAssertTrue(try refs("- [[还没建出来的待办]]").isEmpty)
+        XCTAssertFalse(try refs("- [ ] [[还没建出来的待办]]").isEmpty, "复选框写法仍是悬空任务行（T06）")
+    }
+
+    // MARK: - T10g 围栏代码块里的裸链接不算
+
+    func testT10gFencedBareLinkIsNotTaskRow() throws {
+        _ = try task("任务")
+        let body = """
+        ```
+        [[任务]]
+        - [[任务]]
+        ```
+        """
+        XCTAssertTrue(TaskRowScanner.rows(in: body).isEmpty)
+        XCTAssertTrue(try refs(body).isEmpty)
+    }
+
+    // MARK: - T10h 句子中间的链接、有序列表都不算
+
+    func testT10hSentenceAndOrderedListAreNotTaskRows() throws {
+        _ = try task("任务")
+
+        XCTAssertTrue(try refs("今天要处理 [[任务]] 这件事").isEmpty, "链接不在行首就不是任务引用行")
+        XCTAssertTrue(try refs("1. [[任务]]").isEmpty, "有序列表表达顺序，不表达待办")
+        XCTAssertTrue(try refs("1. [ ] [[任务]]").isEmpty)
+    }
+
+    // MARK: - T10i 一行多个链接只认第一个（裸链接写法）
+
+    func testT10iBareLinkTakesFirstLinkOnly() throws {
+        let a = try task("A")
+        _ = try task("B")
+
+        let rows = try refs("[[A]] [[B]]")
+        XCTAssertEqual(rows.count, 1, "一行只表达一件事")
+        XCTAssertEqual(rows.first?.taskId, a.id)
+        XCTAssertEqual(rows.first?.trailing, "[[B]]", "第二个链接只当备注")
+    }
+
 }

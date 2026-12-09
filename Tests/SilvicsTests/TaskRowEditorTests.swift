@@ -216,19 +216,18 @@ final class TaskRowEditorTests: XCTestCase {
         XCTAssertEqual(editor.string, body, "点击不改正文")
     }
 
-    // MARK: - §6.3 状态文字只在四种状态出现
+    // MARK: - issue #97 行首图形：一个图形表达状态，行尾不再挂字
 
-    /// 行尾状态文字：`work_in_progress` / `test` / `backlog` / `cancel` 挂，`todo` 与 `done` 不挂
-    /// （后两个由复选框自己表达）。文案是「emoji + 空格 + 中文名」（issue #94 第 2 条），
-    /// 字与实际画出来的文案都对。
-    func testStatusTextOnlyForFourStates() throws {
-        let cases: [(title: String, status: TaskStatus, expected: [String])] = [
-            ("待整理的任务", .backlog, ["⏳ 待整理"]),
-            ("进行中的任务", .workInProgress, ["🔄 进行中"]),
-            ("测试中的任务", .test, ["🧪 测试中"]),
-            ("已取消的任务", .cancel, ["❌ 已取消"]),
-            ("未完成的任务", .todo, []),
-            ("已完成的任务", .done, []),
+    /// 四种状态各画一份对应的图形，`todo` 空框、`done` 勾选，其余三个画 emoji。
+    /// 辅助功能值写 `TaskStatus.label`，`todo` / `done` 仍写「未完成」「已完成」。
+    func testStatusGraphicPerStatus() throws {
+        let cases: [(title: String, status: TaskStatus, value: String, emoji: String)] = [
+            ("待整理的任务", .backlog, "待整理", "⏳"),
+            ("进行中的任务", .workInProgress, "进行中", "🔄"),
+            ("测试中的任务", .test, "测试中", "🧪"),
+            ("已取消的任务", .cancel, "已取消", "❌"),
+            ("未完成的任务", .todo, "未完成", ""),
+            ("已完成的任务", .done, "已完成", ""),
         ]
         for item in cases {
             _ = try repo.createTask(title: item.title, status: item.status)
@@ -238,15 +237,15 @@ final class TaskRowEditorTests: XCTestCase {
             app.select(journal.id)
             let (editor, _, _) = makeEditor(body, app: app)
 
-            let labels = editor.subviews.compactMap { $0 as? TaskStatusLabel }
-            XCTAssertEqual(labels.map(\.text), item.expected, "\(item.status.rawValue) 的状态文字")
+            let box = try XCTUnwrap(checkbox(at: 0, in: editor), "\(item.status.rawValue) 要有行首图形")
+            XCTAssertEqual(box.accessibilityValue() as? String, item.value, "\(item.status.rawValue) 的辅助功能值")
+            XCTAssertEqual(box.attributedTitle.string, item.emoji, "\(item.status.rawValue) 画的 emoji")
+            XCTAssertEqual(box.isChecked, item.status == .done)
         }
     }
 
-    // MARK: - §6.3 状态文字紧跟行内文字，间隔 6 pt
-
-    /// 状态文字挂在行内末段可见文字之后 6 pt，有备注就跟在备注后面，不再右对齐到列右缘。
-    func testStatusLabelFollowsRowTextGap() throws {
+    /// 渲染态只有一种浮层：行首图形。「新建待办」也是按钮，行尾状态文字那种纯视图已经删了。
+    func testNoTrailingStatusTextAnyMore() throws {
         _ = try repo.createTask(title: "排查导出超时", status: .workInProgress)
         let body = "- [ ] [[排查导出超时]] 等运维确认"
         let journal = try seedDiary(body)
@@ -254,33 +253,117 @@ final class TaskRowEditorTests: XCTestCase {
         app.select(journal.id)
         let (editor, _, _) = makeEditor(body, app: app)
 
-        let row = try XCTUnwrap(editor.taskRows.first)
-        let textEnd = try XCTUnwrap(
-            editor.lastSegmentFrame(for: row.lastTextRange(in: editor.string)),
-            "夹具：这一行要排出版来"
-        )
-        let label = try XCTUnwrap(editor.subviews.compactMap { $0 as? TaskStatusLabel }.first)
-
-        XCTAssertEqual(label.frame.minX, textEnd.maxX + 6, accuracy: 0.5, "间隔固定 6 pt")
-        XCTAssertEqual(label.frame.midY, textEnd.midY, accuracy: 0.5, "与这一行同一水平")
-        XCTAssertLessThan(label.frame.minX, textEnd.maxX + 40, "不再被推到列右缘")
+        // `NSTextView` 自己挂了三个私有子视图（选区、渲染层、内容视图），它们不算浮层。
+        let decorations = editor.subviews.filter { !$0.className.hasPrefix("_NS") }
+        XCTAssertEqual(decorations.count, 1, "只有行首那一个图形")
+        XCTAssertTrue(decorations.allSatisfy { $0 is NSButton }, "行尾不再挂状态文字（旧实现挂的是纯 NSView）")
     }
 
-    /// 没有备注就跟紧 `[[ ]]` 本身。
-    func testStatusLabelFollowsLinkWhenNoTrailing() throws {
-        _ = try repo.createTask(title: "重跑回归用例", status: .test)
-        let body = "- [ ] [[重跑回归用例]]"
+    // MARK: - issue #97 裸链接行的行首图形
+
+    /// `[[任务]]` 这种行由 `[[` 补全新建待办后留下：行首图形要有，位置仍在正文左侧。
+    func testBareLinkRowDrawsStatusGraphicLeftOfText() throws {
+        _ = try repo.createTask(title: "排查导出超时", status: .workInProgress)
+        let body = "## 工作\n[[排查导出超时]]"
         let journal = try seedDiary(body)
         let app = AppState(repo: repo)
         app.select(journal.id)
         let (editor, _, _) = makeEditor(body, app: app)
 
         let row = try XCTUnwrap(editor.taskRows.first)
-        let textEnd = try XCTUnwrap(editor.lastSegmentFrame(for: row.lastTextRange(in: editor.string)))
-        let label = try XCTUnwrap(editor.subviews.compactMap { $0 as? TaskStatusLabel }.first)
+        let box = try XCTUnwrap(checkbox(at: row.markerRange.location, in: editor))
+        XCTAssertEqual(box.accessibilityValue() as? String, "进行中")
+        XCTAssertTrue(editor.todoCheckboxFrames.contains(box.frame))
 
-        XCTAssertEqual(label.text, "🧪 测试中")
-        XCTAssertEqual(label.frame.minX, textEnd.maxX + 6, accuracy: 0.5)
+        let line = try XCTUnwrap(firstLineFrame(editor, at: row.linkRange.location))
+        XCTAssertLessThanOrEqual(box.frame.maxX, line.minX + 0.5, "图形要在正文左侧，不能压住文字")
+        XCTAssertEqual(box.frame.width, ListLayout.checkboxSize, accuracy: 0.1)
+    }
+
+    /// `- [[任务]]`：有项目符号没有复选框，同样只有**一个**图形 —— 项目符号要让位给状态图形。
+    func testBulletRowDrawsStatusGraphic() throws {
+        _ = try repo.createTask(title: "重跑回归用例", status: .test)
+        let body = "- [[重跑回归用例]]"
+        let journal = try seedDiary(body)
+        let app = AppState(repo: repo)
+        app.select(journal.id)
+        let (editor, _, _) = makeEditor(body, app: app)
+
+        let row = try XCTUnwrap(editor.taskRows.first)
+        let box = try XCTUnwrap(checkbox(at: row.markerRange.location, in: editor))
+        XCTAssertEqual(box.accessibilityValue() as? String, "测试中")
+
+        // 这一行仍是列表行（语法没变），但绘制层跳过了它的项目符号：只留一个状态图形。
+        let markers = MarkdownStyler.listMarkers(in: body)
+        XCTAssertEqual(markers.map(\.kind), [.unordered])
+        XCTAssertEqual(
+            ListLayout.markersToDraw(markers, taskRowLocations: Set(editor.taskRows.map(\.markerRange.location))).count,
+            0,
+            "项目符号与状态图形同一列，画两个就叠在一起"
+        )
+        let decorations = editor.subviews.filter { !$0.className.hasPrefix("_NS") }
+        XCTAssertEqual(decorations.count, 1)
+    }
+
+    /// 目标是普通笔记的裸链接不是任务引用行：一个图形都没有（与笔记引用长得一样）。
+    func testBareLinkToNoteHasNoGraphic() throws {
+        _ = try repo.create(title: "迁移笔记")
+        let body = "## 其他\n[[迁移笔记]]"
+        let journal = try seedDiary(body)
+        let app = AppState(repo: repo)
+        app.select(journal.id)
+        let (editor, _, _) = makeEditor(body, app: app)
+
+        XCTAssertTrue(editor.taskRows.isEmpty)
+        XCTAssertEqual(editor.todoCheckboxCount, 0)
+    }
+
+    /// 裸链接行同样可点：写任务状态，日记正文一个字节不动（§6.4）。
+    func testClickingBareLinkGraphicWritesTaskStatus() throws {
+        let task = try repo.createTask(title: "确认导出格式", status: .todo)
+        let body = "## 工作\n[[确认导出格式]]"
+        let journal = try seedDiary(body)
+        let app = AppState(repo: repo)
+        app.select(journal.id)
+        let (editor, _, _) = makeEditor(body, app: app)
+
+        let row = try XCTUnwrap(editor.taskRows.first)
+        let box = try XCTUnwrap(checkbox(at: row.markerRange.location, in: editor))
+        box.performClick(nil)
+
+        XCTAssertEqual(try repo.task(id: task.id)?.taskStatus, .done)
+        XCTAssertEqual(commands.map(\.status), [.done])
+        XCTAssertEqual(editor.string, body, "日记正文一个字节不动")
+    }
+
+    /// 悬空裸链接不挂图形，也没有「新建待办」：普通引用不该凭空长出任务入口。
+    func testDanglingBareLinkHasNoGraphic() throws {
+        let body = "## 工作\n[[还没建出来的待办]]"
+        let journal = try seedDiary(body)
+        let app = AppState(repo: repo)
+        app.select(journal.id)
+        let (editor, _, _) = makeEditor(body, app: app)
+
+        XCTAssertEqual(editor.todoCheckboxCount, 0)
+        XCTAssertEqual(editor.newTaskButtonCount, 0)
+    }
+
+    /// 某一行第一视觉行的矩形（视图坐标，已含容器原点）。
+    private func firstLineFrame(_ editor: EditorTextView, at index: Int) -> NSRect? {
+        guard let manager = editor.textLayoutManager else { return nil }
+        let ns = editor.string as NSString
+        let paragraph = ns.paragraphRange(for: NSRange(location: index, length: 0))
+        guard let start = manager.location(manager.documentRange.location, offsetBy: paragraph.location),
+              let end = manager.location(start, offsetBy: paragraph.length),
+              let range = NSTextRange(location: start, end: end) else { return nil }
+        manager.ensureLayout(for: range)
+        var top: NSRect?
+        manager.enumerateTextSegments(in: range, type: .standard, options: []) { _, frame, _, _ in
+            if top == nil || frame.minY < top!.minY { top = frame }
+            return true
+        }
+        guard let frame = top else { return nil }
+        return frame.offsetBy(dx: editor.textContainerOrigin.x, dy: editor.textContainerOrigin.y)
     }
 
     // MARK: - 命令链路：手改方括号 → 状态命令（§6.4 第 5 条）

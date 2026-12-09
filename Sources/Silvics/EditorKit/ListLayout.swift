@@ -75,18 +75,8 @@ enum ListLayout {
 
     // MARK: - 标记列
 
-    /// 标记右缘到正文左缘的间距。行尾浮层与前面文字的间距也用它：同一份距离只写一处。
+    /// 标记右缘到正文左缘的间距。「新建待办」与行内文字的间距也用它：同一份距离只写一处。
     static let markerGap: CGFloat = 6
-
-    /// 行尾浮层（任务状态文字）的位置：紧跟这一行末段可见文字之后 `markerGap`，与它同一水平。
-    ///
-    /// 行尾放不下就返回 nil，调用方整条不画：浮层换行或叠在正文上比缺一段状态更难认。
-    /// `textEnd` 是那一段文字最后一个视觉片段的矩形（已含容器原点）。
-    static func trailingOverlayFrame(textEnd: NSRect, size: NSSize, columnMaxX: CGFloat) -> NSRect? {
-        let x = textEnd.maxX + markerGap
-        guard x + size.width <= columnMaxX else { return nil }
-        return NSRect(x: x, y: textEnd.midY - size.height / 2, width: size.width, height: size.height)
-    }
 
     /// 标记列的右缘（相对该行正文左缘的偏移，负数表示在左）。
     ///
@@ -207,6 +197,20 @@ enum ListLayout {
     static func markersToRender(_ markers: [ListMarker], caretParagraph: NSRange?) -> [ListMarker] {
         _ = caretParagraph
         return markers.filter { !$0.isTodo }
+    }
+
+    /// 真正要画项目符号 / 序号的行。
+    ///
+    /// 任务引用行（`- [ ] [[X]]` / `- [[X]]` / `[[X]]`）的行首由状态图形表达（issue #97）：
+    /// 那个图形占的就是复选框那一格，与项目符号同一列。所以 `- [[X]]` 不只是列表行，
+    /// 它还有任务图形，再画一个项目符号就是两个标记叠在一起。
+    ///
+    /// - Parameter taskRowLocations: 任务引用行的行首偏移（与 `ListMarker.markerRange.location`
+    ///   同一口径：行的起点，含行首缩进）。
+    static func markersToDraw(_ markers: [ListMarker], taskRowLocations: Set<Int>) -> [ListMarker] {
+        markersToRender(markers, caretParagraph: nil).filter { marker in
+            !(marker.kind == .unordered && taskRowLocations.contains(marker.markerRange.location))
+        }
     }
 
     /// 要画待办复选框的列表行。

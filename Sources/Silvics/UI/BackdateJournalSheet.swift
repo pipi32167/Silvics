@@ -101,12 +101,14 @@ struct BackdateJournalSheet: View {
     }
 
     /// 带入句。三种情况互斥，且不依赖模板句。
+    ///
+    /// 条数是两类相加：行内待办 + 未完成的任务引用行（issue #97），所以写「未完成项」不写「待办」。
     private func carrySentence(_ preview: AppState.BackdatePreview) -> String {
         if preview.carryCount > 0, let from = preview.carryFrom {
-            return "会从 \(JournalTodo.short(from)) 带入 \(preview.carryCount) 条未完成待办。"
+            return "会从 \(JournalTodo.short(from)) 带入 \(preview.carryCount) 条未完成项。"
         }
         if preview.sourceOpenCount > 0 {
-            return "上一篇的未完成待办已经在骨架里了。"
+            return "上一篇的未完成项已经在骨架里了。"
         }
         return "没有更早的日记可带入。"
     }
