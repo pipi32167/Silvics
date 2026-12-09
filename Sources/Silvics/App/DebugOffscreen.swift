@@ -183,7 +183,8 @@ enum OffscreenCapture {
         // 再跑一轮 RunLoop：SwiftUI 在首次布局后还会按实际尺寸补一次布局，
         // 编辑器（NSTextView）也要等这一轮才把排版算完。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
-            app.clearStatus()
+            // 提示条取证（`status-notice`）的证据就是提示条本身，不能在这里清掉。
+            if DebugCapture.showPanel != "status-notice" { app.clearStatus() }
             // `SILVICS_TYPE`：渲染前把正文键完，截的是「输入之后」的态（issue #58 E1 / E3）。
             if let editor = largestTextView(in: hosting) as? EditorTextView {
                 DebugCapture.typeIntoEditor(editor, app: app)

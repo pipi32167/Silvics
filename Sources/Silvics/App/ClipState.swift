@@ -57,7 +57,7 @@ extension AppState {
             if current?.id == updated.id { current = updated }
             refreshClips()
         } catch {
-            statusMessage = "改剪藏状态失败：\(error.localizedDescription)"
+            notify("改剪藏状态失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -67,7 +67,7 @@ extension AppState {
             if current?.id == updated.id { current = updated }
             refreshClips()
         } catch {
-            statusMessage = "保存摘要失败：\(error.localizedDescription)"
+            notify("保存摘要失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -77,7 +77,7 @@ extension AppState {
             if current?.id == updated.id { current = updated }
             refreshClips()
         } catch {
-            statusMessage = "保存标签失败：\(error.localizedDescription)"
+            notify("保存标签失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -122,7 +122,7 @@ extension AppState {
             if clipEditingNoteID == id { clipDraftBody = updated.body }
             refreshClips()
         } catch {
-            statusMessage = "保存正文失败：\(error.localizedDescription)"
+            notify("保存正文失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -144,9 +144,13 @@ extension AppState {
                 selection = next.id
                 loadNote(id: next.id)
             }
-            statusMessage = refs > 0 ? "已删除剪藏，\(refs) 篇笔记的引用变成悬空。" : nil
+            if refs > 0 {
+                notify("已删除剪藏，\(refs) 篇笔记的引用变成悬空。", level: .success)
+            } else {
+                clearStatus()
+            }
         } catch {
-            statusMessage = "删除剪藏失败：\(error.localizedDescription)"
+            notify("删除剪藏失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -265,7 +269,8 @@ extension AppState {
         enterModule(.clips, scope: .clip(.unread))
         loadNote(id: note.id)
         if !localized.skipped.isEmpty {
-            statusMessage = "已保存剪藏，\(localized.skipped.count) 张图片没能存到本地，正文里仍是原地址。"
+            // 剪藏存下了（成功），但图片没落本地：带一条警告，别报成纯成功。
+            notify("已保存剪藏，\(localized.skipped.count) 张图片没能存到本地，正文里仍是原地址。", level: .warning)
         }
         return note
     }

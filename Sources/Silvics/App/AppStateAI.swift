@@ -68,7 +68,7 @@ extension AppState {
     /// 恢复默认提示词：内置项还原，自定义项清空。
     func resetAIPrompts() {
         updateAISettings(AISettings.resetPrompts(aiSettings))
-        statusMessage = "提示词已恢复默认。"
+        notify("提示词已恢复默认。", level: .success)
     }
 
     /// 选中一条常用提示词：追加到输入框末尾，不清掉已经写的内容。
@@ -134,30 +134,30 @@ extension AppState {
     @discardableResult
     func captureQuoteFromEditor() -> Bool {
         guard let note = current else {
-            statusMessage = "先选一条笔记，再在正文里选中一段。"
+            notify("先选一条笔记，再在正文里选中一段。", level: .warning)
             return false
         }
         guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
               let textView = Self.editorTextView(in: window.contentView!, matching: note.body)
         else {
-            statusMessage = "没找到编辑区。"
+            notify("没找到编辑区。", level: .warning)
             return false
         }
         let range = textView.selectedRange()
         guard range.length > 0 else {
-            statusMessage = "先在正文里选中一段文字。"
+            notify("先在正文里选中一段文字。", level: .warning)
             return false
         }
         let full = textView.string as NSString
         guard NSMaxRange(range) <= full.length else { return false }
         let text = full.substring(with: range)
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            statusMessage = "选中的是空白。"
+            notify("选中的是空白。", level: .warning)
             return false
         }
         aiQuote = AIQuote(noteID: note.id, noteTitle: note.title, text: text, source: .explicit)
         setAIPanel(.ai)
-        statusMessage = "已把选中的 \(text.count) 字带到提问里。"
+        notify("已把选中的 \(text.count) 字带到提问里。", level: .success)
         return true
     }
 
@@ -213,7 +213,7 @@ extension AppState {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard resolvedKeys.contains(TextNormalizer.key(trimmed)) else {
-            statusMessage = "还没有《\(trimmed)》这篇笔记。"
+            notify("还没有《\(trimmed)》这篇笔记。", level: .warning)
             return
         }
         openTitle(trimmed)
@@ -288,7 +288,7 @@ extension AppState {
         aiTask?.cancel()
         aiTask = nil
         aiIsSending = false
-        statusMessage = "已停止生成。"
+        notify("已停止生成。", level: .success)
     }
 
     /// 起一个请求任务。取消就走 `aiTask.cancel()`。
@@ -475,9 +475,9 @@ extension AppState {
         do {
             try agentKnowledgeStore.updateMemory(text, reason: "手动编辑记忆")
             reloadAgentKnowledge()
-            statusMessage = "记忆已保存。"
+            notify("记忆已保存。", level: .success)
         } catch {
-            statusMessage = "记忆没保存：\(error.localizedDescription)"
+            notify("记忆没保存：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -485,7 +485,7 @@ extension AppState {
     func toggleAgentSkill(slug: String) {
         let store = agentKnowledgeStore
         guard let skill = store.skill(slug: slug) else {
-            statusMessage = "没有技能 \(slug)"
+            notify("没有技能 \(slug)", level: .warning)
             return
         }
         do {
@@ -498,9 +498,9 @@ extension AppState {
                 reason: skill.enabled ? "手动禁用技能" : "手动启用技能"
             )
             reloadAgentKnowledge()
-            statusMessage = skill.enabled ? "已禁用技能 \(slug)。" : "已启用技能 \(slug)。"
+            notify(skill.enabled ? "已禁用技能 \(slug)。" : "已启用技能 \(slug)。", level: .success)
         } catch {
-            statusMessage = "技能没改：\(error.localizedDescription)"
+            notify("技能没改：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -509,9 +509,9 @@ extension AppState {
         do {
             try agentKnowledgeStore.deleteSkill(slug: slug, reason: "手动删除技能")
             reloadAgentKnowledge()
-            statusMessage = "已删除技能 \(slug)。"
+            notify("已删除技能 \(slug)。", level: .success)
         } catch {
-            statusMessage = "技能没删：\(error.localizedDescription)"
+            notify("技能没删：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -521,9 +521,9 @@ extension AppState {
             try agentKnowledgeStore.undoChange(id: id)
             reloadAgentKnowledge()
             if agentLastAutoChange?.id == id { agentLastAutoChange = nil }
-            statusMessage = "已撤销那次变更。"
+            notify("已撤销那次变更。", level: .success)
         } catch {
-            statusMessage = "撤销失败：\(error.localizedDescription)"
+            notify("撤销失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -580,7 +580,7 @@ extension AppState {
     /// 清空当前会话：写一条清空标记，不删文件。
     func clearAIConversation() {
         guard !aiIsSending else {
-            statusMessage = "先生成结束或点停止，再清空。"
+            notify("先生成结束或点停止，再清空。", level: .warning)
             return
         }
         do {
@@ -588,9 +588,9 @@ extension AppState {
             aiQuote = nil
             aiEvidences = []
             aiError = nil
-            statusMessage = "已清空当前会话的上下文。"
+            notify("已清空当前会话的上下文。", level: .success)
         } catch {
-            statusMessage = "清空失败：\(error.localizedDescription)"
+            notify("清空失败：\(error.localizedDescription)", level: .error)
         }
     }
 }

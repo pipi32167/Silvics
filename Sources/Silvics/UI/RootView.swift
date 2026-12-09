@@ -187,9 +187,9 @@ private struct StatusBanner: View {
         Group {
             if let message = app.statusMessage {
                 HStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle.fill")
+                    Image(systemName: app.statusLevel.iconName)
                         .font(.system(size: 11))
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(app.statusLevel.tint)
                     Text(message)
                         .font(.system(size: 12))
                         .lineLimit(3)
@@ -215,6 +215,25 @@ private struct StatusBanner: View {
             }
         }
         .animation(.easeOut(duration: 0.18), value: app.statusMessage)
+    }
+}
+
+/// 提示级别 → 图标与颜色。颜色只用既有 token 与系统橙，不新增 token。
+private extension StatusLevel {
+    var iconName: String {
+        switch self {
+        case .success: return "checkmark.circle"
+        case .info: return "info.circle"
+        case .warning: return "exclamationmark.triangle"
+        case .error: return "exclamationmark.triangle.fill"
+        }
+    }
+
+    var tint: Color {
+        switch self {
+        case .success, .info: return Tokens.ink2
+        case .warning, .error: return .orange
+        }
     }
 }
 

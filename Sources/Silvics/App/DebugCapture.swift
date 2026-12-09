@@ -10,8 +10,9 @@ import SwiftUI
 ///
 /// 两个环境变量：
 /// - `SILVICS_CAPTURE=/tmp/reports/x.png`：图片路径前缀。有多个可见窗口时追加 `-1`、`-2`。
-/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note|keys-demo|websearch-demo`：启动后直接打开对应面板，便于截取。
+/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note|keys-demo|websearch-demo|status-notice`：启动后直接打开对应面板，便于截取。
 /// - `SILVICS_WEBSEARCH_PROBE=1`：启动后真跑一次设置页的「试一次检索」，结果落地再截图。
+/// - `SILVICS_NOTICE_LEVEL=success|info|warning|error`：`SILVICS_SHOW=status-notice` 时摆哪一级的提示（这一场景不自动消失）。
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
 /// - `SILVICS_TASK_TEMPLATE=<名字>`：新建待办面板默认选中的任务模板（`NewNoteSheet` 里读，截图用）。
@@ -309,7 +310,8 @@ enum DebugCapture {
 
         // 取证时先把状态条清掉，截图里不出现「已从 vault 重建…」这类启动提示。
         // 补记结果那张例外：它的证据就是状态栏里「已建…带入 N 条」那句。
-        if path != nil, showPanel != "backdate-result" {
+        // 提示条取证同理：那张图的证据就是提示条本身。
+        if path != nil, showPanel != "backdate-result", showPanel != "status-notice" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { app.clearStatus() }
         }
 
@@ -524,8 +526,29 @@ enum DebugCapture {
             case "ai-agent-settings":
                 seedAIAgentDemo(app)
                 SettingsWindowController.show(app: app, tab: .ai)
+            // issue #97 第 3 项：底部提示条按级别取图标与颜色。这一场只摆提示，不建笔记、不写库。
+            case "status-notice": seedStatusNotice(app)
             default: break
             }
+    }
+
+    /// 仅取证：`SILVICS_SHOW=status-notice` 摆一条提示，`SILVICS_NOTICE_LEVEL` 选哪一级。
+    ///
+    /// 四条文案都是真实入口里的话（新建待办 / 打开日记 / AI 缺选区 / 保存失败）。
+    /// 这一场把自动消失关掉（`statusNoticeLifetime` 恒 `nil`）：否则截到的是空屏。
+    @MainActor
+    private static func seedStatusNotice(_ app: AppState) {
+        let samples: [StatusLevel: String] = [
+            .success: "已新建待办《买咖啡豆》。",
+            .info: "打开 2025-12-06 的日记。",
+            .warning: "先选一条笔记，再在正文里选中一段。",
+            .error: "保存失败：磁盘已满。",
+        ]
+        let raw = ProcessInfo.processInfo.environment["SILVICS_NOTICE_LEVEL"] ?? ""
+        let level = StatusLevel(rawValue: raw) ?? .success
+        app.statusNoticeLifetime = { _ in nil }
+        guard let text = samples[level] else { return }
+        app.notify(text, level: level)
     }
 
     /// 仅取证：`SILVICS_SELFTEST=enter-continue`。
@@ -3091,7 +3114,7 @@ enum DebugCapture {
         /// 截图前清掉状态提示条：它浮在正文上，会挡住要看的字。
         @MainActor func shot(_ tag: String, window: NSWindow?) {
             guard let shots = ProcessInfo.processInfo.environment["SILVICS_UNDO_SHOTS"] else { return }
-            app.statusMessage = nil
+            app.clearStatus()
             // 窗口不激活时侧栏会变暗，截图之间会多出整块差异。截前先激活。
             NSApp.activate(ignoringOtherApps: true)
             window?.makeKeyAndOrderFront(nil)

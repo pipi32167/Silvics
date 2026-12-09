@@ -177,7 +177,7 @@ struct ContextPanelView: View {
                     Task {
                         let message = await app.retryClipSummary(id: clip.id)
                         isSummarizing = false
-                        if let message { app.statusMessage = "重新整理失败：\(message)" }
+                        if let message { app.notify("重新整理失败：\(message)", level: .error) }
                         summaryDraft = clipNote?.metaFields[ClipFields.summary] ?? ""
                     }
                 } label: {
@@ -298,9 +298,9 @@ struct ContextPanelView: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
             try app.exportClip(id: clip.id, to: url)
-            app.statusMessage = "已导出到 \(url.lastPathComponent)"
+            app.notify("已导出到 \(url.lastPathComponent)", level: .success)
         } catch {
-            app.statusMessage = "导出失败：\(error.localizedDescription)"
+            app.notify("导出失败：\(error.localizedDescription)", level: .error)
         }
     }
 

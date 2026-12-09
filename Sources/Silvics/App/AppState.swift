@@ -177,7 +177,10 @@ final class AppState: ObservableObject {
     /// 全部标签与使用次数。
     @Published private(set) var tags: [TagCount] = []
     @Published var isShowingQuickOpen: Bool = false
-    @Published var statusMessage: String?
+    /// 底部提示条的一行字。写入口只有 `notify(_:level:)`，清入口只有 `clearStatus()`。
+    @Published private(set) var statusMessage: String?
+    /// 最新一条提示的级别，决定图标、颜色与自动消失时长。
+    @Published private(set) var statusLevel: StatusLevel = .info
     @Published var isShowingNewNote: Bool = false
     /// 新建面板的预填请求（issue #90）。面板每次出现时读它一次。
     @Published var newNoteRequest = NewNoteRequest()
@@ -266,7 +269,7 @@ final class AppState: ObservableObject {
             let db = try! AppDatabase.makeInMemory()
             self.database = db
             self.repo = GRDBNoteRepository(db: db)
-            self.statusMessage = "磁盘数据库打开失败，已改用临时内存库：\(error.localizedDescription)"
+            notify("磁盘数据库打开失败，已改用临时内存库：\(error.localizedDescription)", level: .error)
         }
         // 设置里的日记提及开关要进仓库：保存链路靠它决定扫不扫日记。
         repo.journalScanMentions = JournalMentionSettings.scanMentions
@@ -320,10 +323,15 @@ final class AppState: ObservableObject {
             if let repaired = try repo.repairFromVaultIfNeeded() { messages.append(repaired) }
             guard !messages.isEmpty else { return }
             let line = messages.joined(separator: "；")
-            statusMessage = [statusMessage, line].compactMap { $0 }.joined(separator: "；")
+            // 自愈是完成反馈。启动时已有更严重的提示（例如磁盘库失败）就保留那条的级别。
+            let existing = statusMessage
+            notify(
+                [existing, line].compactMap { $0 }.joined(separator: "；"),
+                level: existing == nil ? .success : statusLevel
+            )
             DebugLog.write("heal: \(line)")
         } catch {
-            statusMessage = "vault 自愈失败：\(error.localizedDescription)"
+            notify("vault 自愈失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -693,7 +701,7 @@ final class AppState: ObservableObject {
             recordCurrentInHistory()
             refreshMentionGroups()
         } catch {
-            statusMessage = "载入失败：\(error.localizedDescription)"
+            notify("载入失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -717,7 +725,7 @@ final class AppState: ObservableObject {
             aliases = try repo.aliases(noteId: id)
             loadAIConversation()
         } catch {
-            statusMessage = "打开笔记失败：\(error.localizedDescription)"
+            notify("打开笔记失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1003,7 +1011,7 @@ final class AppState: ObservableObject {
             return note
         } catch {
             DebugLog.write("openJournal(\(date)) failed: \(error.localizedDescription)")
-            statusMessage = "打开日记失败：\(error.localizedDescription)"
+            notify("打开日记失败：\(error.localizedDescription)", level: .error)
             return nil
         }
     }
@@ -1109,33 +1117,33 @@ final class AppState: ObservableObject {
         do {
             normalized = try JournalDate.normalized(day)
         } catch {
-            return failBackdate("补记失败：\(error.localizedDescription)")
+            return failBackdate("补记失败：\(error.localizedDescription)", level: .error)
         }
         // 选择器只给到今天；这里是第二道，防止别的入口绕过去（设计 B01）。
         guard !JournalBackfill.isFuture(normalized, today: JournalDate.today()) else {
-            return failBackdate("\(normalized) 还没到，不能补记未来的日记。")
+            return failBackdate("\(normalized) 还没到，不能补记未来的日记。", level: .warning)
         }
         // 必须在建之前取：建完再问就永远返回「已存在」。
         let preview = backdatePreview(day: normalized)
         guard let note = openJournal(on: normalized) else {
             // `openJournal` 已经把原因写进状态栏，这里同步一份给面板。
-            return failBackdate(statusMessage ?? "补记失败：\(normalized) 的日记没建成。")
+            return failBackdate(statusMessage ?? "补记失败：\(normalized) 的日记没建成。", level: .error)
         }
         if preview.exists {
-            statusMessage = "打开 \(normalized) 的日记。"
+            notify("打开 \(normalized) 的日记。", level: .info)
         } else if preview.carryCount > 0, let from = preview.carryFrom {
-            statusMessage = "已建 \(normalized) 的日记，从 \(JournalTodo.short(from)) 带入 \(preview.carryCount) 条。"
+            notify("已建 \(normalized) 的日记，从 \(JournalTodo.short(from)) 带入 \(preview.carryCount) 条。", level: .success)
         } else {
-            statusMessage = "已建 \(normalized) 的日记。"
+            notify("已建 \(normalized) 的日记。", level: .success)
         }
         backdateError = nil
         isShowingBackdateSheet = false
         return note
     }
 
-    private func failBackdate(_ message: String) -> Note? {
+    private func failBackdate(_ message: String, level: StatusLevel) -> Note? {
         backdateError = message
-        statusMessage = message
+        notify(message, level: level)
         return nil
     }
 
@@ -1149,13 +1157,13 @@ final class AppState: ObservableObject {
     func mergePreviousTodos() -> Bool {
         flushPendingSave()
         guard let note = current, note.type == NoteTypes.journalID else {
-            statusMessage = "只有日记能融合未完成待办。"
+            notify("只有日记能融合未完成待办。", level: .warning)
             return false
         }
         guard let day = note.metaFields["date"], !day.isEmpty else { return false }
         guard let previous = try? repo.previousJournal(before: day),
               let previousDay = previous.metaFields["date"] else {
-            statusMessage = "没有更早的日记可融合。"
+            notify("没有更早的日记可融合。", level: .warning)
             return false
         }
         let short = JournalTodo.short(previousDay)
@@ -1166,7 +1174,7 @@ final class AppState: ObservableObject {
         )
         let taskRefs = (try? repo.carryableTaskRefs(in: previous.body)) ?? []
         guard !items.isEmpty || !taskRefs.isEmpty else {
-            statusMessage = "\(short) 没有未完成项。"
+            notify("\(short) 没有未完成项。", level: .warning)
             return false
         }
 
@@ -1177,7 +1185,7 @@ final class AppState: ObservableObject {
             skippingLines: taskRowLines(in: note.body)
         )
         guard result.added > 0 else {
-            statusMessage = "\(short) 的未完成项已经在正文里了。"
+            notify("\(short) 的未完成项已经在正文里了。", level: .warning)
             return false
         }
 
@@ -1193,10 +1201,10 @@ final class AppState: ObservableObject {
             searchQuery = ""
             selection = saved.id
             loadNote(id: saved.id)
-            statusMessage = result.statusText
+            notify(result.statusText, level: .success)
             return true
         } catch {
-            statusMessage = "融合未完成待办失败：\(error.localizedDescription)"
+            notify("融合未完成待办失败：\(error.localizedDescription)", level: .error)
             return false
         }
     }
@@ -1248,7 +1256,7 @@ final class AppState: ObservableObject {
         } else {
             saved = try JournalTemplates.create(name: name, order: order, body: body, in: repo.vaultURL)
         }
-        statusMessage = existing == nil ? "模板已新建：\(saved.name)" : "模板已保存：\(saved.name)"
+        notify(existing == nil ? "模板已新建：\(saved.name)" : "模板已保存：\(saved.name)", level: .success)
         return saved
     }
 
@@ -1266,7 +1274,7 @@ final class AppState: ObservableObject {
             let reordered = JournalTemplates.reorderedMemory(remembered, by: written)
             if reordered != remembered { JournalTemplateMemory.names = reordered }
         }
-        statusMessage = "模板顺序已保存：" + written.map(\.name).joined(separator: " → ")
+        notify("模板顺序已保存：" + written.map(\.name).joined(separator: " → "), level: .success)
         return written
     }
 
@@ -1277,16 +1285,20 @@ final class AppState: ObservableObject {
         if remembered.contains(template.name) {
             JournalTemplateMemory.names = remembered.filter { $0 != template.name }
         }
-        statusMessage = "模板已删除：\(template.name)"
+        notify("模板已删除：\(template.name)", level: .success)
     }
 
     /// 「模板…」确认：覆盖记忆。只影响之后新建的日记，不改已有日记正文。
     func setJournalTemplateNames(_ names: [String]) {
         JournalTemplateMemory.names = names
         let applied = journalTemplateNames()
-        statusMessage = applied.isEmpty
-            ? "下次新建日记不加模块骨架。"
-            : "下次新建日记将用：\(applied.joined(separator: "、"))。"
+        // 设置存下了、面板也告诉了用户下次会怎样，算一次完成反馈。
+        notify(
+            applied.isEmpty
+                ? "下次新建日记不加模块骨架。"
+                : "下次新建日记将用：\(applied.joined(separator: "、"))。",
+            level: .success
+        )
     }
 
     /// `⌘⇧T`：打开待办模块并选中「未完成」范围（计划 §10.2）。
@@ -1316,7 +1328,7 @@ final class AppState: ObservableObject {
     /// 从待办总览跳到「最近出现」那天，并把那一行滚到可见。
     func jumpToTodo(_ todo: JournalTodo) {
         guard let note = try? repo.journal(on: todo.lastDate) else {
-            statusMessage = "找不到 \(todo.lastDate) 的日记"
+            notify("找不到 \(todo.lastDate) 的日记", level: .warning)
             return
         }
         flushPendingSave()
@@ -1335,9 +1347,9 @@ final class AppState: ObservableObject {
         do {
             try repo.reindexJournalMentions()
             reloadCurrent()
-            statusMessage = enabled ? "日记已参与提及扫描。" : "日记不再参与提及扫描。"
+            notify(enabled ? "日记已参与提及扫描。" : "日记不再参与提及扫描。", level: .success)
         } catch {
-            statusMessage = "重扫日记提及失败：\(error.localizedDescription)"
+            notify("重扫日记提及失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1417,18 +1429,24 @@ final class AppState: ObservableObject {
             // 不跳转的入口（补全新建、悬空行、转换）停在原处，
             // 不给一句话用户看不出建成功了。
             if !request.opensAfterCreate {
-                statusMessage = isTask ? "已新建待办《\(note.title)》。" : "已新建笔记《\(note.title)》。"
+                notify(
+                    isTask ? "已新建待办《\(note.title)》。" : "已新建笔记《\(note.title)》。",
+                    level: .success
+                )
             }
             request.onCreated?(note)
             return note
         } catch {
             // 面板里的重名提示说「待办」，错误文案也跟着说，别一句「笔记」一句「待办」。
             if isTask, case NoteWriter.SaveError.titleTaken(let title) = error {
-                statusMessage = "已有同名待办《\(title)》，没有保存"
+                notify("已有同名待办《\(title)》，没有保存", level: .warning)
             } else {
-                statusMessage = isTask
-                    ? "新建待办失败：\(error.localizedDescription)"
-                    : "新建失败：\(error.localizedDescription)"
+                notify(
+                    isTask
+                        ? "新建待办失败：\(error.localizedDescription)"
+                        : "新建失败：\(error.localizedDescription)",
+                    level: .error
+                )
             }
             return nil
         }
@@ -1448,7 +1466,7 @@ final class AppState: ObservableObject {
             current = saved
             loadNote(id: saved.id)
         } catch {
-            statusMessage = "转为待办失败：\(error.localizedDescription)"
+            notify("转为待办失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1494,7 +1512,7 @@ final class AppState: ObservableObject {
             refreshMentionGroups()
             refreshJournalLists()
         } catch {
-            statusMessage = "保存失败：\(error.localizedDescription)"
+            notify("保存失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1506,7 +1524,7 @@ final class AppState: ObservableObject {
             _ = try repo.save(note)
             loadAll()
         } catch {
-            statusMessage = "状态保存失败：\(error.localizedDescription)"
+            notify("状态保存失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1527,7 +1545,7 @@ final class AppState: ObservableObject {
             refreshJournalLists()
             if current?.id == saved.id { current = saved }
         } catch {
-            statusMessage = "改任务状态失败：\(error.localizedDescription)"
+            notify("改任务状态失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1542,7 +1560,7 @@ final class AppState: ObservableObject {
             refreshTaskBoard()
             if current?.id == saved.id { current = saved }
         } catch {
-            statusMessage = "改到期日失败：\(error.localizedDescription)"
+            notify("改到期日失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1559,7 +1577,7 @@ final class AppState: ObservableObject {
             }
             loadAll(selectFirst: true)
         } catch {
-            statusMessage = "删除失败：\(error.localizedDescription)"
+            notify("删除失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1707,9 +1725,9 @@ final class AppState: ObservableObject {
         do {
             try repo.rebuildAllIndexes()
             loadAll()
-            statusMessage = "索引已重建。"
+            notify("索引已重建。", level: .success)
         } catch {
-            statusMessage = "重建失败：\(error.localizedDescription)"
+            notify("重建失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1730,7 +1748,7 @@ final class AppState: ObservableObject {
             try repo.dismissMention(id: id)
             reloadCurrent()
         } catch {
-            statusMessage = "忽略提及失败：\(error.localizedDescription)"
+            notify("忽略提及失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1753,10 +1771,10 @@ final class AppState: ObservableObject {
             lastConversionSummary = summary
             loadAll()
             reloadCurrent()
-            statusMessage = summary
+            notify(summary, level: .success)
             return true
         } catch {
-            statusMessage = "转换失败：\(error.localizedDescription)"
+            notify("转换失败：\(error.localizedDescription)", level: .error)
             return false
         }
     }
@@ -1779,9 +1797,9 @@ final class AppState: ObservableObject {
             lastConversionSummary = nil
             loadAll()
             reloadCurrent()
-            statusMessage = "已撤销上次批量转换。"
+            notify("已撤销上次批量转换。", level: .success)
         } catch {
-            statusMessage = "撤销失败：\(error.localizedDescription)"
+            notify("撤销失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1816,7 +1834,7 @@ final class AppState: ObservableObject {
             loadAll()
             reloadCurrent()
         } catch {
-            statusMessage = "删除别名失败：\(error.localizedDescription)"
+            notify("删除别名失败：\(error.localizedDescription)", level: .error)
         }
     }
 
@@ -1837,9 +1855,12 @@ final class AppState: ObservableObject {
             loadAll()
             reloadCurrent()
             isShowingRenameSheet = false
-            statusMessage = changed > 0
-                ? "已改名，并改写了 \(changed) 篇笔记里的旧引用。"
-                : "已改名。"
+            notify(
+                changed > 0
+                    ? "已改名，并改写了 \(changed) 篇笔记里的旧引用。"
+                    : "已改名。",
+                level: .success
+            )
             return nil
         } catch {
             return error.localizedDescription
@@ -1921,7 +1942,7 @@ final class AppState: ObservableObject {
         let item = JournalTodos.items(in: note.body, skippingLines: taskLines)
             .first { $0.lineIndex == lineIndex }
         guard let item else {
-            statusMessage = "这一行没有行内待办。"
+            notify("这一行没有行内待办。", level: .warning)
             return
         }
         requestNewNote(
@@ -1956,33 +1977,100 @@ final class AppState: ObservableObject {
                 selection = saved.id
                 loadNote(id: saved.id)
             }
-            statusMessage = conversionStatus(result, all: lineIndices == nil)
+            let notice = conversionStatus(result, all: lineIndices == nil)
+            notify(notice.text, level: notice.level)
         } catch {
-            statusMessage = "转为待办失败：\(error.localizedDescription)"
+            notify("转为待办失败：\(error.localizedDescription)", level: .error)
         }
     }
 
-    /// 状态栏文案。界面文案一律「待办」，数据与代码里叫 task（§10.1）。
-    private func conversionStatus(_ result: TodoConversion.Result, all: Bool) -> String {
+    /// 转换结果的一行字。界面文案一律「待办」，数据与代码里叫 task（§10.1）。
+    ///
+    /// 至少转了一条算完成反馈，带级别；一条都没转（重名 / 包不进双链）是前置条件
+    /// 不满足，警告级。
+    private func conversionStatus(_ result: TodoConversion.Result, all: Bool) -> StatusNotice {
         let converted = result.created
         let skipped = result.skipped
         if all {
-            return "已转 \(converted.count) 条为待办，跳过 \(skipped.count) 条。"
+            return StatusNotice(
+                text: "已转 \(converted.count) 条为待办，跳过 \(skipped.count) 条。",
+                level: converted.isEmpty ? .warning : .success
+            )
         }
         if let title = converted.first {
-            return "已转为待办《\(title)》。"
+            return StatusNotice(text: "已转为待办《\(title)》。", level: .success)
         }
-        guard let first = skipped.first else { return "这一行没有行内待办。" }
+        guard let first = skipped.first else {
+            return StatusNotice(text: "这一行没有行内待办。", level: .warning)
+        }
         switch first.reason {
         case .duplicate:
-            return "已有同名待办《\(first.title)》。"
+            return StatusNotice(text: "已有同名待办《\(first.title)》。", level: .warning)
         case .unwrappable:
-            return "《\(first.title)》里有 [ ] | 这类字符，包不进双链，没有转。"
+            return StatusNotice(
+                text: "《\(first.title)》里有 [ ] | 这类字符，包不进双链，没有转。",
+                level: .warning
+            )
         }
     }
 
+    // MARK: - 状态提示
+
+    /// 一条提示留多久。返回 `nil` 表示不自动消失。
+    ///
+    /// 默认按 `StatusLevel.lifetime`；测试进程里默认不消失 —— 定时器会在用例读到之前
+    /// 把提示清成 nil，全量测试会随机红。要验「会自动消失」的用例把它换成短值。
+    var statusNoticeLifetime: (StatusLevel) -> TimeInterval? = { level in
+        #if DEBUG
+        if TestEnvironment.isRunningTests() { return nil }
+        #endif
+        return level.lifetime
+    }
+
+    /// 待触发的自动消失。每次 `notify` / `clearStatus` 先取消旧的再排新的。
+    private var statusClearTask: Task<Void, Never>?
+    /// 提示的代号。与 `statusClearTask` 一起用：醒来对不上就说明消息已经换了。
+    private var statusClearToken = 0
+
+    /// 提示的唯一写入口：换文案、换级别，并按级别排一次自动消失。
+    ///
+    /// - Parameters:
+    ///   - text: 看的一行字。
+    ///   - level: `success` 完成反馈、`info` 中性信息、`warning` 前置条件不满足、`error` 失败。
+    func notify(_ text: String, level: StatusLevel = .info) {
+        statusMessage = text
+        statusLevel = level
+        scheduleStatusClear(after: statusNoticeLifetime(level))
+    }
+
+    /// 手动关掉提示（× 按钮、外部整体替换前清场）。顺带作废待触发的定时器。
     func clearStatus() {
+        statusClearTask?.cancel()
+        statusClearTask = nil
+        statusClearToken &+= 1
         statusMessage = nil
+    }
+
+    /// 自动消失。每次 `notify` / `clearStatus` 都换一个 token：定时器醒来先对 token，
+    /// 对不上就说明已经有更新的提示（或已被手动关掉），什么都不做。
+    /// 于是就成了两条保证：旧消息的定时器不会清掉新消息；`clearStatus()` 之后也不会
+    /// 把后来那条新消息清掉。
+    private func scheduleStatusClear(after lifetime: TimeInterval?) {
+        statusClearTask?.cancel()
+        statusClearTask = nil
+        statusClearToken &+= 1
+        guard let lifetime else { return }
+        let token = statusClearToken
+        statusClearTask = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(lifetime * 1_000_000_000))
+            guard !Task.isCancelled else { return }
+            self?.clearStatusIfCurrent(token)
+        }
+    }
+
+    private func clearStatusIfCurrent(_ token: Int) {
+        guard token == statusClearToken else { return }
+        clearStatus()
     }
 }
 
