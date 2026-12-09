@@ -102,6 +102,12 @@ final class DebugCaptureFlagsTests: XCTestCase {
         XCTAssertTrue(DebugCapture.writingPanels.contains("ai-agent-demo"))
         XCTAssertTrue(DebugCapture.writingPanels.contains("ai-agent-settings"))
     }
+
+    /// 网页检索取证场景（issue #99）也要进同一道闸，不能留「这个不写、那个写」的例外：
+    /// 它虽然只开设置窗、只读网络，但验收取证一律在沙箱里跑，白名单多一条比漏判一条便宜。
+    func testWebSearchDemoPanelIsGated() {
+        XCTAssertTrue(DebugCapture.writingPanels.contains("websearch-demo"))
+    }
 }
 
 /// 「库空就从 vault 重建」只能看**覆盖后的** vault。

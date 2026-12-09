@@ -79,6 +79,55 @@ extension AppState {
         aiInput = existing.isEmpty ? body : existing + "\n" + body
     }
 
+    // MARK: - 网页检索
+
+    /// 设置页那条探测用的固定查询词。固定才能对比「是通道变了，还是词变了」。
+    static let webSearchProbeQuery = "macOS 笔记应用"
+
+    /// 保存网页检索设置。与其它设置页一样：先 `repaired()`，再立即写 UserDefaults。
+    func updateWebSearchSettings(_ settings: WebSearchSettings) {
+        webSearchSettings = settings.repaired()
+        webSearchSettings.save()
+    }
+
+    /// 按当前设置造一个检索通道。超时取设置值；`webSearchTransport` 有值就用它（单测零网络）。
+    func makeWebSearchClient() -> WebSearchClient {
+        var client = WebSearchClient(timeout: TimeInterval(webSearchSettings.timeoutSeconds))
+        if let webSearchTransport { client.transport = webSearchTransport }
+        return client
+    }
+
+    /// 这一轮的对话工具表。网页检索关掉就完全没有 `search_web`（模型看不到这条通道）。
+    func conversationToolbox() -> AgentToolbox {
+        let settings = webSearchSettings
+        return AgentTools(
+            knowledge: agentKnowledgeStore,
+            notes: AgentNoteSource(repo: repo, conversations: aiStore),
+            webSearch: settings.enabled ? makeWebSearchClient() : nil,
+            webSearchResults: settings.maxResults
+        ).conversationToolbox()
+    }
+
+    /// 用固定查询词真检索一次，结果就地显示在设置页。
+    ///
+    /// 不看总开关：通道通不通与「让不让模型用」是两件事，先试再开也是正常次序。
+    func probeWebSearch() async {
+        guard webSearchProbe != .running else { return }
+        webSearchProbe = .running
+        switch await makeWebSearchClient().search(
+            query: Self.webSearchProbeQuery,
+            numResults: webSearchSettings.maxResults
+        ) {
+        case .success(let response):
+            webSearchProbe = .success(provider: response.provider, results: response.results)
+        case .failure(.allProvidersFailed(let failures)):
+            webSearchProbe = .failure(failures)
+        case .failure:
+            // 固定查询词不为空，剩下的只有取消：回空闲，不留半截结果。
+            webSearchProbe = .idle
+        }
+    }
+
     // MARK: - 引用
 
     /// 把编辑器里选中的一段存成引用。剪藏阅读器、笔记、日记都走这里。
@@ -338,10 +387,7 @@ extension AppState {
         config: ProviderConfig,
         key: String
     ) async -> Result<String, LLMError> {
-        let toolbox = AgentTools(
-            knowledge: agentKnowledgeStore,
-            notes: AgentNoteSource(repo: repo, conversations: aiStore)
-        ).conversationToolbox()
+        let toolbox = conversationToolbox()
         // 系统提示、上下文、历史与本轮提问都已由 `build` 拼好，这里只换消息类型。
         let messages = AIContextBuilder.build(request).map(AgentChatMessage.init)
         let loop = AgentLoop(

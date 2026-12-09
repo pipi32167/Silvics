@@ -135,6 +135,15 @@ final class AppState: ObservableObject {
     @Published var agentLastAutoChange: AgentChangeRecord?
     /// 正在跑的后台复盘。换 vault 或开始下一次复盘时取消。
     var aiReviewTask: Task<Void, Never>?
+
+    // MARK: - 网页检索
+
+    /// 网页检索设置。改动即时生效并落 UserDefaults。
+    @Published var webSearchSettings = WebSearchSettings.load()
+    /// 设置页「试一次检索」的状态。结果就地显示，不弹窗。
+    @Published var webSearchProbe: WebSearchProbeState = .idle
+    /// 检索的网络通道。nil 走 `URLSession.shared`；单测塞假实现，零网络。
+    var webSearchTransport: WebSearchClient.Transport?
     /// 全部剪藏（列表模型，不含正文）。
     @Published var clipSummaries: [ClipSummary] = []
     /// 剪藏标签，只出现在剪藏范围。

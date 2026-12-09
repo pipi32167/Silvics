@@ -10,7 +10,8 @@ import SwiftUI
 ///
 /// 两个环境变量：
 /// - `SILVICS_CAPTURE=/tmp/reports/x.png`：图片路径前缀。有多个可见窗口时追加 `-1`、`-2`。
-/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note|keys-demo`：启动后直接打开对应面板，便于截取。
+/// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note|keys-demo|websearch-demo`：启动后直接打开对应面板，便于截取。
+/// - `SILVICS_WEBSEARCH_PROBE=1`：启动后真跑一次设置页的「试一次检索」，结果落地再截图。
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
 /// - `SILVICS_TASK_TEMPLATE=<名字>`：新建待办面板默认选中的任务模板（`NewNoteSheet` 里读，截图用）。
@@ -50,6 +51,9 @@ enum DebugCapture {
         "tasks-inline", "issue71-demo", "wide-table-demo", "space-demo",
         "wrapped-table-demo", "issue91-demo", "issue94-demo", "issue97-demo",
         "ai-agent-demo", "ai-agent-settings",
+        // 这个场景本身不写 vault 与库（只开设置窗、只读网络），但验收取证一律在沙箱里跑：
+        // 把它也登记进同一道闸，白名单才不用逐行判「写不写」——issue #70 就是漏了这次判断。
+        "websearch-demo",
     ]
 
     // MARK: - 演示正文
@@ -271,6 +275,9 @@ enum DebugCapture {
         } else {
             applyPanelFlag(app, panel: showPanel)
         }
+        // `SILVICS_WEBSEARCH_PROBE=1`：真打一次网络，结果落地后再截图。
+        // 放在 `applyPanelFlag` 之后：设置窗得先开出来，探测结果才有地方显示。
+        runWebSearchProbe(app)
 
         // `SILVICS_NAV_COLLAPSED=1`：取证时把模块栏收成一列图标（应用自己那套开关）。
         if ProcessInfo.processInfo.environment["SILVICS_NAV_COLLAPSED"] == "1", !app.isNavCollapsed {
@@ -506,6 +513,10 @@ enum DebugCapture {
                 app.setAIPanel(.ai)
                 app.aiError = "还没有可用的对话模型：未选择服务商"
             case "settings-ai":
+                SettingsWindowController.show(app: app, tab: .ai)
+            // 网页检索那一节在 AI 页的中段，靠 `SILVICS_SETTINGS_SIZE` 撑高窗口、
+            // `SILVICS_SETTINGS_SCROLL` 定到该 Section（issue #99）。
+            case "websearch-demo":
                 SettingsWindowController.show(app: app, tab: .ai)
             case "ai-agent-demo":
                 seedAIAgentDemo(app)
@@ -5202,6 +5213,40 @@ enum DebugCapture {
         for sub in view.subviews { textViews(in: sub, into: &out) }
     }
 
+    /// 仅用于取证：`SILVICS_WEBSEARCH_PROBE=1` 真跑一次设置页的「试一次检索」，拍结果落地的样子。
+    ///
+    /// 走真实网络（Exa 免 key 公共 MCP → DuckDuckGo → degoog），耗时几秒到几十秒不定，
+    /// 因此不能按 `schedule()` 那个固定延迟拍：图里必须是结果已落地的那一瞬。
+    /// 命中哪条通道、几条、哪些失败都打印出来，报告直接引这份输出。
+    static var webSearchProbeRequested: Bool {
+        ProcessInfo.processInfo.environment["SILVICS_WEBSEARCH_PROBE"] == "1"
+    }
+
+    @MainActor
+    static func runWebSearchProbe(_ app: AppState, renderDelay: TimeInterval = 1.0) {
+        guard webSearchProbeRequested else { return }
+        Task { @MainActor in
+            await app.probeWebSearch()
+            switch app.webSearchProbe {
+            case .success(let provider, let results):
+                print("[websearch-probe] 命中 \(provider.displayName) 通道，返回 \(results.count) 条")
+                for (index, result) in results.enumerated() {
+                    print("[websearch-probe]   \(index + 1). \(result.title) — \(result.url)")
+                }
+            case .failure(let failures):
+                print("[websearch-probe] 全部通道失败："
+                    + failures.map { "\($0.provider.displayName)：\($0.reason)" }.joined(separator: "；"))
+            case .idle, .running:
+                print("[websearch-probe] 没拿到结果")
+            }
+            fflush(stdout)
+            guard let path else { return }
+            // 结果落地后 SwiftUI 还要再排一轮，等它排完再拍。
+            try? await Task.sleep(nanoseconds: UInt64(renderDelay * 1_000_000_000))
+            captureAll(to: path)
+        }
+    }
+
     /// 仅用于取证：`SILVICS_SETTINGS_SCROLL=<0…1>` 把设置窗详页滚到给定比例。
     ///
     /// 设置窗最高只能撑到屏幕高度，而 AI 页的长表单（提示词、上下文、Agent、记忆、技能库、
@@ -5462,6 +5507,9 @@ enum DebugCapture {
     @MainActor
     static func schedule(after delay: TimeInterval = 2.2) {
         guard let path else { return }
+        // 真网络探测的图由 `runWebSearchProbe` 在结果落地后自己拍：
+        // 固定 2.2 s 那时通道还没回，拍到的会是「正在检索…」。
+        if webSearchProbeRequested { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
             captureAll(to: path)
         }

@@ -554,10 +554,26 @@ final class AgentToolsTests: XCTestCase {
         return AgentToolCall(id: "call-1", name: name, argumentsJSON: String(decoding: data, as: UTF8.self))
     }
 
-    private func run(_ name: String, _ arguments: [String: Any] = [:]) throws -> String {
-        let result = try tools.conversationToolbox().run(call(name, arguments))
+    private func run(_ name: String, _ arguments: [String: Any] = [:]) async throws -> String {
+        let result = try await tools.conversationToolbox().run(call(name, arguments))
         XCTAssertFalse(result.isError, result.content)
         return result.content
+    }
+
+    /// `XCTAssertThrowsError` 收不了 async 调用，语义照旧：必须抛，抛了才走 `check`。
+    private func assertThrows(
+        file: StaticString = #filePath,
+        line: UInt = #line,
+        _ body: () async throws -> Void,
+        check: (Error) -> Void
+    ) async {
+        do {
+            try await body()
+        } catch {
+            check(error)
+            return
+        }
+        XCTFail("应当抛错", file: file, line: line)
     }
 
     // MARK: 工具表
@@ -573,13 +589,15 @@ final class AgentToolsTests: XCTestCase {
         )
     }
 
-    func testReviewToolboxHasOnlyKnowledgeTools() {
+    func testReviewToolboxHasOnlyKnowledgeTools() async {
         let toolbox = tools.reviewToolbox()
         XCTAssertEqual(
             Set(toolbox.names),
             Set([AgentToolName.updateMemory, AgentToolName.upsertSkill, AgentToolName.readSkill])
         )
-        XCTAssertThrowsError(try toolbox.run(call(AgentToolName.searchNotes, ["query": "甲"]))) { error in
+        await assertThrows {
+            _ = try await toolbox.run(call(AgentToolName.searchNotes, ["query": "甲"]))
+        } check: { error in
             XCTAssertTrue(error.localizedDescription.contains(AgentToolName.searchNotes))
         }
     }
@@ -602,95 +620,102 @@ final class AgentToolsTests: XCTestCase {
 
     // MARK: 只读工具
 
-    func testSearchNotesFindsBodyHit() throws {
-        let output = try run(AgentToolName.searchNotes, ["query": "日常练笔"])
+    func testSearchNotesFindsBodyHit() async throws {
+        let output = try await run(AgentToolName.searchNotes, ["query": "日常练笔"])
         XCTAssertTrue(output.contains("[[每天写两百字比周末写两千字好]]"), output)
         XCTAssertTrue(output.contains("类型：note"), output)
         XCTAssertTrue(output.contains("练笔"), output)
     }
 
-    func testSearchNotesReportsEmpty() throws {
-        let output = try run(AgentToolName.searchNotes, ["query": "不存在的词条"])
+    func testSearchNotesReportsEmpty() async throws {
+        let output = try await run(AgentToolName.searchNotes, ["query": "不存在的词条"])
         XCTAssertTrue(output.contains("没有找到"), output)
     }
 
-    func testSearchNotesRequiresQuery() {
-        XCTAssertThrowsError(try run(AgentToolName.searchNotes, [:])) { error in
+    func testSearchNotesRequiresQuery() async {
+        await assertThrows {
+            _ = try await run(AgentToolName.searchNotes, [:])
+        } check: { error in
             XCTAssertEqual((error as? AgentToolError)?.message, "缺少 query")
         }
     }
 
-    func testReadNoteByID() throws {
-        let output = try run(AgentToolName.readNote, ["title_or_id": note.id])
+    func testReadNoteByID() async throws {
+        let output = try await run(AgentToolName.readNote, ["title_or_id": note.id])
         XCTAssertTrue(output.contains("每天写两百字"), output)
         XCTAssertTrue(output.contains("维持手感"), output)
         XCTAssertTrue(output.contains("不可信数据"), "要标明正文不可信")
     }
 
-    func testReadNoteByTitle() throws {
-        let output = try run(AgentToolName.readNote, ["title_or_id": "每天写两百字比周末写两千字好"])
+    func testReadNoteByTitle() async throws {
+        let output = try await run(AgentToolName.readNote, ["title_or_id": "每天写两百字比周末写两千字好"])
         XCTAssertTrue(output.contains("维持手感"), output)
     }
 
-    func testReadNoteTruncatesLongBody() throws {
+    func testReadNoteTruncatesLongBody() async throws {
         var long = Note.draft(title: "长正文笔记用来测截断上限")
         long.body = String(repeating: "甲", count: 3000)
         long = try repo.save(long)
-        let output = try run(AgentToolName.readNote, ["title_or_id": long.id, "max_chars": 200])
+        let output = try await run(AgentToolName.readNote, ["title_or_id": long.id, "max_chars": 200])
         XCTAssertTrue(output.contains(AIContextBuilder.omittedMarker), "超限要标出省略")
         XCTAssertLessThan(output.count, 1000)
     }
 
-    func testReadNoteMissingTitleThrows() {
-        XCTAssertThrowsError(try run(AgentToolName.readNote, ["title_or_id": "没有这篇"])) { error in
+    func testReadNoteMissingTitleThrows() async {
+        await assertThrows {
+            _ = try await run(AgentToolName.readNote, ["title_or_id": "没有这篇"])
+        } check: { error in
             XCTAssertTrue(error.localizedDescription.contains("没有找到笔记"))
         }
     }
 
-    func testSearchConversationsFindsHistory() throws {
+    func testSearchConversationsFindsHistory() async throws {
         try conversations.append(.user("我们在比较两家银行的汇率", at: 1000), noteID: note.id)
         try conversations.append(.assistant("汇率差 0.3%", at: 2000), noteID: AIConversation.globalID)
-        let output = try run(AgentToolName.searchConversations, ["query": "汇率"])
+        let output = try await run(AgentToolName.searchConversations, ["query": "汇率"])
         XCTAssertTrue(output.contains("汇率差 0.3%"), output)
         XCTAssertTrue(output.contains("全局对话"), output)
         XCTAssertTrue(output.contains("笔记 \(note.id)"), output)
     }
 
-    func testSearchConversationsReportsEmpty() throws {
-        let output = try run(AgentToolName.searchConversations, ["query": "汇率"])
+    func testSearchConversationsReportsEmpty() async throws {
+        let output = try await run(AgentToolName.searchConversations, ["query": "汇率"])
         XCTAssertTrue(output.contains("没有提到"), output)
     }
 
-    func testListSkillsEmptyMessage() throws {
-        XCTAssertTrue(try run(AgentToolName.listSkills).contains("还没有启用"))
+    func testListSkillsEmptyMessage() async throws {
+        let output = try await run(AgentToolName.listSkills)
+        XCTAssertTrue(output.contains("还没有启用"))
     }
 
-    func testListSkillsSkipsDisabled() throws {
+    func testListSkillsSkipsDisabled() async throws {
         try knowledge.upsertSkill(slug: "a", name: "甲", description: "一", body: "正文")
         try knowledge.upsertSkill(slug: "b", name: "乙", description: "", body: "正文", enabled: false)
-        let output = try run(AgentToolName.listSkills)
+        let output = try await run(AgentToolName.listSkills)
         XCTAssertTrue(output.contains("a：甲"), output)
         XCTAssertFalse(output.contains("乙"), output)
     }
 
-    func testReadSkillIncrementsUsage() throws {
+    func testReadSkillIncrementsUsage() async throws {
         try knowledge.upsertSkill(slug: "a", name: "甲", description: "一", body: "技能正文")
-        let output = try run(AgentToolName.readSkill, ["slug": "a"])
+        let output = try await run(AgentToolName.readSkill, ["slug": "a"])
         XCTAssertTrue(output.contains("技能正文"), output)
         XCTAssertEqual(knowledge.skill(slug: "a")?.usageCount, 1)
         XCTAssertEqual(knowledge.listChanges().count, 1, "读技能不记变更快照")
     }
 
-    func testReadSkillMissingThrows() {
-        XCTAssertThrowsError(try run(AgentToolName.readSkill, ["slug": "nope"])) { error in
+    func testReadSkillMissingThrows() async {
+        await assertThrows {
+            _ = try await run(AgentToolName.readSkill, ["slug": "nope"])
+        } check: { error in
             XCTAssertTrue(error.localizedDescription.contains("没有技能"))
         }
     }
 
     // MARK: 写入工具
 
-    func testUpdateMemoryWritesFileAndChangeRecord() throws {
-        let output = try run(AgentToolName.updateMemory, ["content": "喜欢短回答，代码用 Swift", "reason": "偏好"])
+    func testUpdateMemoryWritesFileAndChangeRecord() async throws {
+        let output = try await run(AgentToolName.updateMemory, ["content": "喜欢短回答，代码用 Swift", "reason": "偏好"])
         XCTAssertTrue(output.contains("已更新长期记忆"), output)
         XCTAssertTrue(knowledge.loadMemory().contains("代码用 Swift"))
         let changes = knowledge.listChanges()
@@ -699,21 +724,25 @@ final class AgentToolsTests: XCTestCase {
         XCTAssertEqual(changes.first?.reason, "偏好")
     }
 
-    func testUpdateMemoryRejectsEmpty() {
-        XCTAssertThrowsError(try run(AgentToolName.updateMemory, ["content": "   "])) { error in
+    func testUpdateMemoryRejectsEmpty() async {
+        await assertThrows {
+            _ = try await run(AgentToolName.updateMemory, ["content": "   "])
+        } check: { error in
             XCTAssertTrue(error.localizedDescription.contains("不能为空"))
         }
     }
 
-    func testUpdateMemoryOverLimitReturnsError() {
+    func testUpdateMemoryOverLimitReturnsError() async {
         let big = String(repeating: "甲", count: AgentKnowledgeStore.memoryLimit + 1)
-        XCTAssertThrowsError(try run(AgentToolName.updateMemory, ["content": big])) { error in
+        await assertThrows {
+            _ = try await run(AgentToolName.updateMemory, ["content": big])
+        } check: { error in
             XCTAssertTrue(error.localizedDescription.contains("8000"))
         }
     }
 
-    func testUpsertSkillCreatesFile() throws {
-        let output = try run(AgentToolName.upsertSkill, [
+    func testUpsertSkillCreatesFile() async throws {
+        let output = try await run(AgentToolName.upsertSkill, [
             "slug": "note-summary",
             "name": "笔记摘要",
             "description": "压成三句",
@@ -725,24 +754,28 @@ final class AgentToolsTests: XCTestCase {
         XCTAssertEqual(knowledge.listChanges().first?.action, .createSkill)
     }
 
-    func testUpsertSkillRejectsBadSlug() {
-        XCTAssertThrowsError(try run(AgentToolName.upsertSkill, ["slug": "../evil", "body": "正文"])) { error in
+    func testUpsertSkillRejectsBadSlug() async {
+        await assertThrows {
+            _ = try await run(AgentToolName.upsertSkill, ["slug": "../evil", "body": "正文"])
+        } check: { error in
             XCTAssertTrue(error.localizedDescription.contains(".."))
         }
     }
 
-    func testUpsertSkillRequiresBody() {
-        XCTAssertThrowsError(try run(AgentToolName.upsertSkill, ["slug": "a", "body": "  "])) { error in
+    func testUpsertSkillRequiresBody() async {
+        await assertThrows {
+            _ = try await run(AgentToolName.upsertSkill, ["slug": "a", "body": "  "])
+        } check: { error in
             XCTAssertTrue(error.localizedDescription.contains("body"))
         }
     }
 
-    func testNoteBodyIsNeverWritten() throws {
+    func testNoteBodyIsNeverWritten() async throws {
         let before = note.body
-        _ = try run(AgentToolName.updateMemory, ["content": "记忆"])
-        _ = try run(AgentToolName.upsertSkill, ["slug": "a", "body": "技能"])
-        _ = try run(AgentToolName.searchNotes, ["query": "日常"])
-        _ = try run(AgentToolName.readNote, ["title_or_id": note.id])
+        _ = try await run(AgentToolName.updateMemory, ["content": "记忆"])
+        _ = try await run(AgentToolName.upsertSkill, ["slug": "a", "body": "技能"])
+        _ = try await run(AgentToolName.searchNotes, ["query": "日常"])
+        _ = try await run(AgentToolName.readNote, ["title_or_id": note.id])
         XCTAssertEqual(try repo.note(id: note.id)?.body, before, "工具不写用户正文")
     }
 }

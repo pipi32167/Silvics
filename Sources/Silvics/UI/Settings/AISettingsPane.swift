@@ -108,6 +108,64 @@ struct AISettingsPane: View {
             }
 
             Section {
+                Toggle("启用网页检索", isOn: webSearchBinding(\.enabled))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("websearch-enabled")
+
+                Picker("结果条数", selection: webSearchBinding(\.maxResults)) {
+                    ForEach(
+                        presetOptions(
+                            WebSearchSettings.presetMaxResults,
+                            including: app.webSearchSettings.maxResults
+                        ),
+                        id: \.self
+                    ) { count in
+                        Text("\(count) 条").tag(count)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("websearch-max-results")
+
+                Picker("单通道超时", selection: webSearchBinding(\.timeoutSeconds)) {
+                    ForEach(
+                        presetOptions(
+                            WebSearchSettings.presetTimeoutSeconds,
+                            including: app.webSearchSettings.timeoutSeconds
+                        ),
+                        id: \.self
+                    ) { seconds in
+                        Text("\(seconds) 秒").tag(seconds)
+                    }
+                }
+                .pickerStyle(.menu)
+                .accessibilityIdentifier("websearch-timeout")
+
+                HStack(spacing: Tokens.Space.md) {
+                    Text(probeStatusLine)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(isProbeFailed ? .red : Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                    Button(isProbing ? "检索中…" : "试一次检索") {
+                        Task { await app.probeWebSearch() }
+                    }
+                    .controlSize(.small)
+                    .disabled(isProbing)
+                    .accessibilityIdentifier("websearch-probe")
+                }
+                probeResult
+            } header: {
+                Text("网页检索")
+            } footer: {
+                Text("""
+                让 AI 检索公开网页。免 key，按 Exa → DuckDuckGo → degoog 的顺序自动降级；结果只作参考，不写进笔记。
+                """)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
+            }
+
+            Section {
                 VStack(alignment: .leading, spacing: 6) {
                     TextEditor(text: $app.agentMemoryText)
                         .font(.system(size: 12))
@@ -184,13 +242,14 @@ struct AISettingsPane: View {
                 HStack {
                     Button("恢复默认") {
                         app.updateAISettings(AISettings())
+                        app.updateWebSearchSettings(WebSearchSettings())
                     }
                     Spacer()
                 }
             } header: {
                 Text("重置")
             } footer: {
-                Text("只重置这一页的设置，不动已存的会话、记忆与技能。")
+                Text("只重置这一页的设置（含网页检索），不动已存的会话、记忆与技能。")
                     .font(FormTypography.detail)
                     .foregroundStyle(Tokens.ink2)
             }
@@ -202,6 +261,80 @@ struct AISettingsPane: View {
     /// 记忆字数只算去空白后的长度，与保存时的口径一致。
     private var memoryLength: Int {
         app.agentMemoryText.trimmingCharacters(in: .whitespacesAndNewlines).count
+    }
+
+    // MARK: - 网页检索
+
+    private var isProbing: Bool { app.webSearchProbe == .running }
+
+    private var isProbeFailed: Bool {
+        if case .failure = app.webSearchProbe { return true }
+        return false
+    }
+
+    /// 一行状态：还没试 / 检索中 / 哪个通道给了几条 / 都不通。
+    ///
+    /// 空闲与检索中都把固定查询词说出来：点下去会发什么请求，用户事先看得到。
+    private var probeStatusLine: String {
+        switch app.webSearchProbe {
+        case .idle: return "还没试过（会用「\(AppState.webSearchProbeQuery)」检索一次）。"
+        case .running: return "正在检索「\(AppState.webSearchProbeQuery)」…"
+        case .success(let provider, let results): return "\(provider.displayName) 返回 \(results.count) 条"
+        case .failure: return "检索失败："
+        }
+    }
+
+    /// 「试一次检索」的结果：成功列前 3 条标题，失败逐条列通道原因。一律就地，不弹窗。
+    @ViewBuilder
+    private var probeResult: some View {
+        switch app.webSearchProbe {
+        case .idle, .running:
+            EmptyView()
+        case .success(_, let results):
+            VStack(alignment: .leading, spacing: Tokens.Space.xxs) {
+                ForEach(Array(results.prefix(3).enumerated()), id: \.offset) { _, result in
+                    Text(result.title)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(result.url)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("websearch-probe-result")
+        case .failure(let failures):
+            VStack(alignment: .leading, spacing: Tokens.Space.xxs) {
+                ForEach(failures, id: \.provider) { failure in
+                    Text("\(failure.provider.displayName)：\(failure.reason)")
+                        .font(FormTypography.detail)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .foregroundStyle(.red)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .accessibilityIdentifier("websearch-probe-result")
+        }
+    }
+
+    /// 设置值可能被手改成不在预选项里的数（`repaired()` 只钳范围）。
+    /// 把它一起列进选项，选择框才不会空着。
+    private func presetOptions(_ presets: [Int], including current: Int) -> [Int] {
+        Array(Set(presets + [current])).sorted()
+    }
+
+    /// 网页检索设置同一个口径：改一次就 `repaired()` + 立即落盘。
+    private func webSearchBinding<Value>(
+        _ keyPath: WritableKeyPath<WebSearchSettings, Value>
+    ) -> Binding<Value> {
+        Binding(
+            get: { app.webSearchSettings[keyPath: keyPath] },
+            set: { newValue in
+                var settings = app.webSearchSettings
+                settings[keyPath: keyPath] = newValue
+                app.updateWebSearchSettings(settings)
+            }
+        )
     }
 
     private func skillRow(_ skill: AgentSkill) -> some View {

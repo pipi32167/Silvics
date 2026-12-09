@@ -640,6 +640,7 @@ private struct AgentToolStepsView: View {
         case AgentToolName.searchNotes: return "搜索笔记"
         case AgentToolName.readNote: return "读笔记"
         case AgentToolName.searchConversations: return "搜历史对话"
+        case AgentToolName.searchWeb: return "网页检索"
         case AgentToolName.listSkills: return "列技能"
         case AgentToolName.readSkill: return "读技能"
         case AgentToolName.updateMemory: return "更新记忆"

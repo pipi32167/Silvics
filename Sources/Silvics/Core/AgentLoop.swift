@@ -74,7 +74,7 @@ struct AgentLoop {
 
             for toolCall in turn.toolCalls {
                 if Task.isCancelled { return .failure(LLMError(message: Self.cancelledMessage)) }
-                let result = execute(toolCall)
+                let result = await execute(toolCall)
                 messages.append(.tool(
                     toolCallID: result.toolCallID, name: result.name, content: result.content
                 ))
@@ -118,9 +118,9 @@ struct AgentLoop {
     }
 
     /// 执行一次工具调用。抓到的异常变成错误文本回传模型：工具坏一次不该中断整轮。
-    private func execute(_ toolCall: AgentToolCall) -> AgentToolResult {
+    private func execute(_ toolCall: AgentToolCall) async -> AgentToolResult {
         do {
-            return try toolbox.run(toolCall)
+            return try await toolbox.run(toolCall)
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? "\(error)"
             return AgentToolResult(
