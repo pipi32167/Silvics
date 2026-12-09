@@ -95,6 +95,13 @@ final class DebugCaptureFlagsTests: XCTestCase {
         XCTAssertEqual(settings.vaultPath, "~/Documents/Silvics Vault")
         XCTAssertEqual(settings.remoteURL, "git@github.com:pipi32167/silvics-vault.git")
     }
+
+    /// Agent 演示场景会写库与 vault（笔记、会话、`agent/` 下的记忆与技能），
+    /// 必须进沙箱白名单：漏登记就等于允许往生产 vault 里写演示数据（issue #70）。
+    func testAIAgentDemoPanelsAreGatedAsWrites() {
+        XCTAssertTrue(DebugCapture.writingPanels.contains("ai-agent-demo"))
+        XCTAssertTrue(DebugCapture.writingPanels.contains("ai-agent-settings"))
+    }
 }
 
 /// 「库空就从 vault 重建」只能看**覆盖后的** vault。

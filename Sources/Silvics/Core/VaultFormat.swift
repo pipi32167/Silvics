@@ -8,11 +8,14 @@ import Foundation
 ///   notes/<id>.md        真相层：frontmatter + 正文
 ///   journal/<日期>.md    日记，按类型落目录
 ///   templates/<名字>.md  日记模板，只读
+///   agent/memory.md      Agent 的长期记忆（用户画像与偏好）
+///   agent/skills/*.md    Agent 的技能库
 ///   attachments/<id>/    剪藏正文里的图片，按笔记 id 分目录（不进 manifest）
 ///   manifest.json        内容索引：条数与每篇哈希
 ///   .base/<id>.md        上次同步时的版本，三方合并的 base（不进 git）
 ///   .conflicts/          合并不了的两份原文（不进 git）
 ///   .trash/              删除的笔记（不进 git）
+///   .agent-history/      Agent 记忆与技能的变更快照（不进 git）
 /// ```
 enum VaultFormat {
 
@@ -25,6 +28,12 @@ enum VaultFormat {
     static let templatesDir = "templates"
     /// AI 会话目录。一条笔记一个 `<note-id>.jsonl`。
     static let aiDir = "ai"
+    /// Agent 的记忆与技能目录。跟着 git 同步，但不由 manifest 索引。
+    static let agentDir = "agent"
+    static let agentMemoryName = "memory.md"
+    static let agentSkillsDir = "skills"
+    /// Agent 记忆与技能的变更快照目录。本地留档，不进 git。
+    static let agentHistoryDir = ".agent-history"
     static let baseDir = ".base"
     static let conflictsDir = ".conflicts"
     static let trashDir = ".trash"
@@ -35,6 +44,7 @@ enum VaultFormat {
     .base/
     .conflicts/
     .trash/
+    .agent-history/
     *.tmp-*
     .DS_Store
 
@@ -181,6 +191,22 @@ enum VaultFormat {
             && parts[1].hasSuffix(".md")
     }
 
+    /// 这个相对路径是不是 Agent 的记忆或技能：`agent/memory.md`、`agent/skills/<slug>.md`。
+    ///
+    /// 它们不是笔记：没有 id，不进库，也不进 manifest。同步只搬文件。
+    static func isAgentPath(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        guard parts.first == Substring(agentDir) else { return false }
+        switch parts.count {
+        case 2:
+            return parts[1] == Substring(agentMemoryName)
+        case 3:
+            return parts[1] == Substring(agentSkillsDir) && parts[2].hasSuffix(".md") && parts[2].count > 3
+        default:
+            return false
+        }
+    }
+
     // MARK: - 去重
 
     /// 一批文件读出来可能同一 id 有两份：改类型时旧目录里会留一份旧文件。
@@ -279,7 +305,9 @@ enum VaultFormat {
     }
 
     /// 只有必要时才加引号。标题禁止出现 `[ ] ( )`，别名同理。
-    private static func scalar(_ raw: String) -> String {
+    ///
+    /// 非 private：Agent 的技能 frontmatter 也走这一份写法，否则同一份文件里两套引号规则。
+    static func scalar(_ raw: String) -> String {
         let needsQuote = raw.isEmpty
             || raw.hasPrefix(" ")
             || raw.hasSuffix(" ")
@@ -555,7 +583,8 @@ enum VaultFormat {
         return out
     }
 
-    private static func parseDate(_ raw: String?) -> Int64? {
+    /// frontmatter 里的时间串还原成毫秒。Agent 技能的 `updatedAt` 也用它。
+    static func parseDate(_ raw: String?) -> Int64? {
         guard let raw, !raw.isEmpty else { return nil }
         if let date = isoFormatter.date(from: raw) {
             return Int64(date.timeIntervalSince1970 * 1000)

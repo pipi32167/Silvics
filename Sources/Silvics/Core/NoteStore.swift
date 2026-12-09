@@ -42,6 +42,8 @@ protocol NoteRepository {
     func summaries(tagged name: String, types: [String]) throws -> [NoteSummary]
     func orphans() throws -> [NoteSummary]
     func quickOpen(query: String, limit: Int) throws -> [QuickOpenItem]
+    /// 全文搜索（FTS，短查询退回 LIKE）。摘要带命中处的上下文。
+    func search(_ query: String, limit: Int, includeJournal: Bool) throws -> [NoteSummary]
 }
 
 /// GRDB 实现。

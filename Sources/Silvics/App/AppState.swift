@@ -123,6 +123,18 @@ final class AppState: ObservableObject {
     @Published var aiBadLineCount = 0
     /// 正在跑的请求。点「停止」时取消。
     var aiTask: Task<Void, Never>?
+    /// 本轮工具调用步骤。发新问题时清空，右栏按它显示「用了哪些工具」。
+    @Published var aiToolSteps: [AgentToolResult] = []
+    /// `agent/memory.md` 的当前内容。设置页直接编辑这一份，保存时才落盘。
+    @Published var agentMemoryText: String = ""
+    /// `agent/skills/` 下的全部技能（含已禁用的）。
+    @Published var agentSkills: [AgentSkill] = []
+    /// 最近的变更记录，带撤销入口。
+    @Published var agentChanges: [AgentChangeRecord] = []
+    /// 最近一次后台自动写入的记录。右栏拿它显示「已更新记忆 · 撤销」轻提示。
+    @Published var agentLastAutoChange: AgentChangeRecord?
+    /// 正在跑的后台复盘。换 vault 或开始下一次复盘时取消。
+    var aiReviewTask: Task<Void, Never>?
     /// 全部剪藏（列表模型，不含正文）。
     @Published var clipSummaries: [ClipSummary] = []
     /// 剪藏标签，只出现在剪藏范围。
@@ -2046,7 +2058,11 @@ extension AppState {
         repo.vaultURL = settings.vaultURL
         // 换到另一个目录：新目录可能是空的，当场补一次播种，不用等下次启动。
         if settings.vaultURL.standardizedFileURL != previousVault {
+            // 复盘写的是旧 vault 的记忆与技能，换目录后结果已无意义。
+            aiReviewTask?.cancel()
+            aiReviewTask = nil
             healFromVault()
+            reloadAgentKnowledge()
         }
     }
 

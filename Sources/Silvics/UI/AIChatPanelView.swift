@@ -57,6 +57,10 @@ struct AIChatPanelView: View {
             }
             messageList
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if app.agentLastAutoChange != nil {
+                Divider()
+                agentChangeHint
+            }
             Divider()
             composer.fixedSize(horizontal: false, vertical: true)
         }
@@ -127,6 +131,9 @@ struct AIChatPanelView: View {
                     }
                     if let error = app.aiError {
                         errorBanner(error)
+                    }
+                    if !app.aiToolSteps.isEmpty {
+                        AgentToolStepsView(steps: app.aiToolSteps)
                     }
                     if app.aiIsSending {
                         sendingRow.id("ai-sending")
@@ -285,6 +292,46 @@ struct AIChatPanelView: View {
                 .font(PanelFont.control())
         }
         .padding(.vertical, 4)
+    }
+
+    // MARK: - 后台自动更新
+
+    /// 复盘轻提示：只说改了记忆还是哪个技能，带「撤销」与关闭。
+    /// 不展开内容：右栏只有 200 pt，细节在设置页的「最近变更」里看。
+    private var agentChangeHint: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "arrow.triangle.2.circlepath")
+                .font(PanelFont.control())
+                .foregroundStyle(Tokens.ink2)
+                .accessibilityHidden(true)
+            Text(app.agentLastAutoChange?.noticeTitle ?? "")
+                .font(PanelFont.control())
+                .foregroundStyle(Tokens.ink)
+                .lineLimit(2)
+                .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            if let change = app.agentLastAutoChange {
+                Button("撤销") { app.undoAgentChange(id: change.id) }
+                    .buttonStyle(.borderless)
+                    .font(PanelFont.control())
+                    .help("把记忆或技能改回这次变更之前")
+                    .accessibilityIdentifier("agent-change-undo")
+            }
+            Button {
+                app.dismissAgentLastAutoChange()
+            } label: {
+                Image(systemName: "xmark")
+                    .font(PanelFont.control())
+                    .foregroundStyle(Tokens.ink2)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭提示")
+            .accessibilityIdentifier("agent-change-dismiss")
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Tokens.selectedFill)
     }
 
     // MARK: - 输入区
@@ -508,6 +555,97 @@ struct AIChatPanelView: View {
         evidenceURL = ""
         isShowingEvidenceField = false
         Task { await app.addAIEvidence(url: raw) }
+    }
+}
+
+/// 本轮工具调用的紧凑摘要。
+///
+/// 默认一行：`工具调用 3 步 · 1 步出错`；展开后一步一块，给工具名与结果开头。
+/// 窄栏里不横向铺开：每步纵向堆叠，正文最多两行。
+private struct AgentToolStepsView: View {
+    let steps: [AgentToolResult]
+    @State private var isExpanded = false
+
+    private var errorCount: Int { steps.filter(\.isError).count }
+
+    private var headline: String {
+        let base = "工具调用 \(steps.count) 步"
+        return errorCount > 0 ? base + " · \(errorCount) 步出错" : base
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Button {
+                withAnimation(.easeOut(duration: 0.12)) { isExpanded.toggle() }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "wrench.and.screwdriver")
+                    Text(headline)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    Spacer(minLength: 0)
+                    Image(systemName: isExpanded ? "chevron.up" : "chevron.down")
+                }
+                .font(PanelFont.meta())
+                .foregroundStyle(errorCount > 0 ? Tokens.ink : Tokens.ink2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(isExpanded ? "收起工具调用" : "展开工具调用")
+            .accessibilityIdentifier("ai-tool-steps-toggle")
+
+            if isExpanded {
+                VStack(alignment: .leading, spacing: 5) {
+                    ForEach(Array(steps.enumerated()), id: \.offset) { _, step in
+                        stepRow(step)
+                    }
+                }
+            }
+        }
+        .padding(6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Tokens.rail)
+        )
+        .accessibilityIdentifier("ai-tool-steps")
+    }
+
+    private func stepRow(_ step: AgentToolResult) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            HStack(spacing: 3) {
+                if step.isError {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .font(PanelFont.meta())
+                        .foregroundStyle(Tokens.ink)
+                        .accessibilityHidden(true)
+                }
+                Text(Self.toolTitle(step.name))
+                    .font(PanelFont.meta(.semibold))
+                    .foregroundStyle(Tokens.ink)
+                    .lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            Text(step.summary)
+                .font(PanelFont.meta())
+                .foregroundStyle(Tokens.ink2)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// 工具名的中文说明。名字只存一份在 `AgentToolName`，这里只做展示映射。
+    static func toolTitle(_ name: String) -> String {
+        switch name {
+        case AgentToolName.searchNotes: return "搜索笔记"
+        case AgentToolName.readNote: return "读笔记"
+        case AgentToolName.searchConversations: return "搜历史对话"
+        case AgentToolName.listSkills: return "列技能"
+        case AgentToolName.readSkill: return "读技能"
+        case AgentToolName.updateMemory: return "更新记忆"
+        case AgentToolName.upsertSkill: return "写技能"
+        default: return name
+        }
     }
 }
 

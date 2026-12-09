@@ -13,6 +13,10 @@ struct AIContextRequest: Equatable {
     var question: String = ""
     var bodyLimit: Int = 8000
     var historyRounds: Int = 10
+    /// Agent 的长期记忆（`agent/memory.md`）。空串表示不注入。
+    var agentMemory: String = ""
+    /// Agent 的技能索引（`AgentKnowledgeStore.skillsSummary`）。空串表示不注入。
+    var agentSkillsSummary: String = ""
 }
 
 /// 把上下文拼成 `[ChatMessage]`。全部是纯函数，单测不碰网络。
@@ -117,11 +121,31 @@ enum AIContextBuilder {
         return lines.joined(separator: "\n")
     }
 
+    /// Agent 的记忆与技能。两段都进系统消息：记忆是用户画像，技能索引告诉模型
+    /// 自己能读哪些技能全文（全文靠 `read_skill` 按需取，不占提示词）。
+    static func agentBlock(_ request: AIContextRequest) -> String {
+        var lines: [String] = []
+        let memory = request.agentMemory.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !memory.isEmpty {
+            lines.append("长期记忆（用户画像与偏好，来自 agent/memory.md）：")
+            lines.append("<<<")
+            lines.append(memory)
+            lines.append(">>>")
+        }
+        let skills = request.agentSkillsSummary.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !skills.isEmpty {
+            lines.append("可用技能（需要细节时用 read_skill 读取全文）：")
+            lines.append(skills)
+        }
+        return lines.joined(separator: "\n")
+    }
+
     /// 拼成最终请求。系统消息带上下文，历史照原样，最后一条是本轮提问。
     static func build(_ request: AIContextRequest) -> [ChatMessage] {
         let system = request.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let context = contextBlock(request)
-        let systemText = context.isEmpty ? system : system + "\n\n" + context
+        let systemText = [system, contextBlock(request), agentBlock(request)]
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
 
         var messages: [ChatMessage] = [ChatMessage(role: "system", content: systemText)]
         for message in trimHistory(request.history, rounds: request.historyRounds) {

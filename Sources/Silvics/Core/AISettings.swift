@@ -23,6 +23,10 @@ struct AISettings: Codable, Equatable {
     var historyRounds: Int = 10
     /// 右栏当前页：`details` 或 `ai`。
     var panelTab: String = PanelTab.details.rawValue
+    /// 启用工具检索与多轮推理。关掉就走纯问答（只带系统提示词与正文）。
+    var agentEnabled: Bool = true
+    /// 对话后自动后台复盘并更新记忆与技能。
+    var agentAutoReview: Bool = true
 
     static let defaultsKey = "silvics.ai.settings"
     static let allowedBodyLimits = [0, 4000, 8000, 20000]
@@ -60,6 +64,9 @@ struct AISettings: Codable, Equatable {
         bodyLimit = try c.decodeIfPresent(Int.self, forKey: .bodyLimit) ?? fallback.bodyLimit
         historyRounds = try c.decodeIfPresent(Int.self, forKey: .historyRounds) ?? fallback.historyRounds
         panelTab = try c.decodeIfPresent(String.self, forKey: .panelTab) ?? fallback.panelTab
+        // 旧 JSON 没有这两个键。缺字段时按 `true`：升级后 Agent 能力默认就在。
+        agentEnabled = try c.decodeIfPresent(Bool.self, forKey: .agentEnabled) ?? true
+        agentAutoReview = try c.decodeIfPresent(Bool.self, forKey: .agentAutoReview) ?? true
         self = repaired()
     }
 

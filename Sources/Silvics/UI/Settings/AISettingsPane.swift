@@ -86,6 +86,101 @@ struct AISettingsPane: View {
             }
 
             Section {
+                Toggle("启用工具检索", isOn: binding(\.agentEnabled))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .accessibilityIdentifier("agent-enabled-toggle")
+                Toggle("对话后自动更新记忆与技能", isOn: binding(\.agentAutoReview))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .disabled(!app.aiSettings.agentEnabled)
+                    .accessibilityIdentifier("agent-auto-review-toggle")
+            } header: {
+                Text("Agent 能力")
+            } footer: {
+                Text("""
+                工具检索让模型自己搜笔记、读历史对话、翻技能库，可以连着调几轮。
+                只读笔记，从不改写正文。关掉就退回纯问答：只带系统提示词与当前正文。
+                自动更新只在对话成功后跑，写入的是长期记忆与技能库。
+                """)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
+            }
+
+            Section {
+                VStack(alignment: .leading, spacing: 6) {
+                    TextEditor(text: $app.agentMemoryText)
+                        .font(.system(size: 12))
+                        .frame(minHeight: 120)
+                        .padding(4)
+                        .background(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .fill(Color.primary.opacity(0.04))
+                        )
+                        .overlay(
+                            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                                .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
+                        )
+                        .accessibilityLabel("长期记忆")
+                        .accessibilityIdentifier("agent-memory-editor")
+                    HStack(spacing: 10) {
+                        Text("\(memoryLength) / \(AgentKnowledgeStore.memoryLimit) 字")
+                            .font(FormTypography.detail)
+                            .foregroundStyle(memoryLength > AgentKnowledgeStore.memoryLimit ? .red : Tokens.ink2)
+                        Spacer()
+                        Button("刷新") { app.reloadAgentKnowledge() }
+                            .help("从 agent/memory.md 重新读一遍")
+                        Button("保存记忆") { app.saveAgentMemory(app.agentMemoryText) }
+                            .disabled(memoryLength > AgentKnowledgeStore.memoryLimit)
+                            .accessibilityIdentifier("agent-memory-save")
+                    }
+                    .font(.system(size: 12))
+                }
+            } header: {
+                Text("长期记忆")
+            } footer: {
+                Text("存于 vault/agent/memory.md，跟着 vault 同步。整篇覆盖，上限 \(AgentKnowledgeStore.memoryLimit) 字；超限拒绝保存，不静默截断。")
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
+            }
+
+            Section {
+                if app.agentSkills.isEmpty {
+                    Text("还没有技能。自动复盘总结出可复用的做法时会写到这里。")
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
+                } else {
+                    ForEach(app.agentSkills) { skill in
+                        skillRow(skill)
+                    }
+                }
+            } header: {
+                Text("技能库")
+            } footer: {
+                Text("存于 vault/agent/skills/<slug>.md。禁用的技能不进提示词，文件保留；删除后能从下面的变更记录撤销。")
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
+            }
+
+            Section {
+                if app.agentChanges.isEmpty {
+                    Text("还没有变更记录。")
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
+                } else {
+                    ForEach(app.agentChanges) { change in
+                        changeRow(change)
+                    }
+                }
+            } header: {
+                Text("最近变更与撤销")
+            } footer: {
+                Text("每次写入记忆或技能都留一份快照。撤销把那一个文件改回变更之前的样子，记录本身保留。")
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
+            }
+
+            Section {
                 HStack {
                     Button("恢复默认") {
                         app.updateAISettings(AISettings())
@@ -95,12 +190,89 @@ struct AISettingsPane: View {
             } header: {
                 Text("重置")
             } footer: {
-                Text("只重置这一页的设置，不动已存的会话。")
+                Text("只重置这一页的设置，不动已存的会话、记忆与技能。")
                     .font(FormTypography.detail)
                     .foregroundStyle(Tokens.ink2)
             }
         }
         .settingsFormStyle()
+        .onAppear { app.reloadAgentKnowledge() }
+    }
+
+    /// 记忆字数只算去空白后的长度，与保存时的口径一致。
+    private var memoryLength: Int {
+        app.agentMemoryText.trimmingCharacters(in: .whitespacesAndNewlines).count
+    }
+
+    private func skillRow(_ skill: AgentSkill) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(skill.name)
+                    .font(.system(size: 12, weight: .medium))
+                Text("\(skill.slug) · 用过 \(skill.usageCount) 次")
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
+                if !skill.description.isEmpty {
+                    Text(skill.description)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            Toggle("启用", isOn: Binding(
+                get: { skill.enabled },
+                set: { _ in app.toggleAgentSkill(slug: skill.slug) }
+            ))
+            .toggleStyle(.switch)
+            .controlSize(.mini)
+            .accessibilityIdentifier("agent-skill-toggle-\(skill.slug)")
+            Button {
+                app.deleteAgentSkill(slug: skill.slug)
+            } label: {
+                Image(systemName: "trash")
+                    .font(.system(size: 10))
+            }
+            .buttonStyle(.borderless)
+            .help("删除这个技能")
+            .accessibilityLabel("删除技能 \(skill.name)")
+        }
+    }
+
+    private func changeRow(_ change: AgentChangeRecord) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("\(Self.changeTime(change.at)) · \(change.actionTitle)")
+                    .font(.system(size: 12))
+                Text(change.targetTitle)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
+                if !change.reason.isEmpty {
+                    Text(change.reason)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            Spacer(minLength: 0)
+            Button("撤销") { app.undoAgentChange(id: change.id) }
+                .buttonStyle(.borderless)
+                .help("把记忆或技能改回这次变更之前")
+                .accessibilityLabel("撤销\(change.actionTitle)")
+                .accessibilityIdentifier("agent-change-undo-\(change.id)")
+        }
+    }
+
+    /// 变更时间按本地时区显示到分钟。同一屏几十行，静态 formatter 只建一次。
+    private static let changeFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_Hans_CN")
+        formatter.dateFormat = "MM-dd HH:mm"
+        return formatter
+    }()
+
+    private static func changeTime(_ at: Int64) -> String {
+        changeFormatter.string(from: Date(timeIntervalSince1970: Double(at) / 1000))
     }
 
     @ViewBuilder

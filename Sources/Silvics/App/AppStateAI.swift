@@ -251,6 +251,8 @@ extension AppState {
     ) {
         aiIsSending = true
         aiError = nil
+        // 工具步骤只属于这一轮：不清掉的话上一轮的「搜了 3 次」会接着显示。
+        aiToolSteps = []
         aiTask?.cancel()
         aiTask = Task { [weak self] in
             await self?.executeAIRequest(
@@ -260,6 +262,9 @@ extension AppState {
     }
 
     /// 真正发请求。先用已有历史拼上下文，成功后把回答追加进会话。
+    ///
+    /// 开了 Agent 就走带工具的多轮循环（`AgentLoop`）；关掉就走原来的一问一答：
+    /// 只带系统提示词、正文与本轮提问，不注入记忆与技能。
     private func executeAIRequest(
         text: String,
         quote: AIQuote?,
@@ -286,7 +291,8 @@ extension AppState {
             history = AIConversation.visible(aiMessages).filter { $0.id != message.id }
         }
 
-        let request = AIContextRequest(
+        let agentEnabled = aiSettings.agentEnabled
+        var request = AIContextRequest(
             systemPrompt: aiSettings.systemPrompt,
             noteTitle: current?.title ?? "",
             noteBody: current?.body ?? "",
@@ -297,14 +303,25 @@ extension AppState {
             bodyLimit: aiSettings.bodyLimit,
             historyRounds: aiSettings.historyRounds
         )
+        if agentEnabled {
+            // 记忆与技能索引进系统提示词；技能全文靠 `read_skill` 按需取，不占提示词。
+            let store = agentKnowledgeStore
+            request.agentMemory = store.loadMemory()
+            request.agentSkillsSummary = store.skillsSummary()
+        }
 
-        let result = await ChatClient.complete(
-            config: provider.config,
-            key: provider.key,
-            messages: AIContextBuilder.build(request),
-            maxTokens: 1600,
-            temperature: 0.3
-        )
+        let result: Result<String, LLMError>
+        if agentEnabled {
+            result = await runAgentTurn(request: request, config: provider.config, key: provider.key)
+        } else {
+            result = await ChatClient.complete(
+                config: provider.config,
+                key: provider.key,
+                messages: AIContextBuilder.build(request),
+                maxTokens: 1600,
+                temperature: 0.3
+            )
+        }
 
         // 被取消时不写盘，但把已经存进去的用户提问重新读回来。
         if Task.isCancelled {
@@ -312,13 +329,50 @@ extension AppState {
             if aiIsSending { aiIsSending = false; aiTask = nil }
             return
         }
-        finishAIRequest(result, sessionID: sessionID, config: provider.config)
+        finishAIRequest(result, sessionID: sessionID, config: provider.config, question: text)
+    }
+
+    /// 带工具的一轮对话。每步工具结果实时刷到 `aiToolSteps`，右栏才看得到用了什么。
+    private func runAgentTurn(
+        request: AIContextRequest,
+        config: ProviderConfig,
+        key: String
+    ) async -> Result<String, LLMError> {
+        let toolbox = AgentTools(
+            knowledge: agentKnowledgeStore,
+            notes: AgentNoteSource(repo: repo, conversations: aiStore)
+        ).conversationToolbox()
+        // 系统提示、上下文、历史与本轮提问都已由 `build` 拼好，这里只换消息类型。
+        let messages = AIContextBuilder.build(request).map(AgentChatMessage.init)
+        let loop = AgentLoop(
+            messages: messages,
+            toolbox: toolbox,
+            onStep: { [weak self] step in
+                // 步骤要回到主线程上发 `@Published`；一句回合里的几步按顺序入队。
+                // 已经点停止 / 换了新一轮就不记：那是上一轮的事了。
+                Task { @MainActor in
+                    guard let self, self.aiIsSending else { return }
+                    self.aiToolSteps.append(step)
+                }
+            },
+            call: { messages, tools in
+                await ChatClient.completeAgent(
+                    config: config, key: key, messages: messages, tools: tools,
+                    maxTokens: 1600, temperature: 0.3
+                )
+            }
+        )
+        switch await loop.run() {
+        case .failure(let error): return .failure(error)
+        case .success(let outcome): return .success(outcome.content)
+        }
     }
 
     private func finishAIRequest(
         _ result: Result<String, LLMError>,
         sessionID: String,
-        config: ProviderConfig
+        config: ProviderConfig,
+        question: String
     ) {
         aiIsSending = false
         aiTask = nil
@@ -341,6 +395,7 @@ extension AppState {
             _ = try? aiStore.append(message, noteID: sessionID)
             loadConversationFromDisk(sessionID: sessionID)
             aiQuote = nil
+            scheduleAgentReview(question: question, answer: answer)
         }
     }
 
@@ -350,6 +405,128 @@ extension AppState {
         let loaded = aiStore.load(noteID: sessionID)
         aiMessages = loaded.messages
         aiBadLineCount = loaded.badLines
+    }
+
+    // MARK: - 记忆与技能（Agent）
+
+    /// 记忆与技能的读写入口。真相是 `<vault>/agent/` 下的文件，这里的发布状态只是它的镜像。
+    var agentKnowledgeStore: AgentKnowledgeStore { AgentKnowledgeStore(vaultURL: repo.vaultURL) }
+
+    /// 设置页列多少条变更。历史本身不设上限，界面只读一屏。
+    static let agentChangeListLimit = 30
+
+    /// 从磁盘重新读记忆、技能与最近变更。
+    func reloadAgentKnowledge() {
+        let store = agentKnowledgeStore
+        // 只去掉首尾空白：编辑器里多一屏空行没有用，而中间的空行是用户自己排的。
+        agentMemoryText = store.loadMemory().trimmingCharacters(in: .whitespacesAndNewlines)
+        agentSkills = store.skills()
+        agentChanges = store.listChanges(limit: Self.agentChangeListLimit)
+    }
+
+    /// 手动保存记忆。整篇覆盖；超上限时报错不截断（截掉的是用户画像）。
+    func saveAgentMemory(_ text: String) {
+        do {
+            try agentKnowledgeStore.updateMemory(text, reason: "手动编辑记忆")
+            reloadAgentKnowledge()
+            statusMessage = "记忆已保存。"
+        } catch {
+            statusMessage = "记忆没保存：\(error.localizedDescription)"
+        }
+    }
+
+    /// 启用 / 禁用技能。禁用只是不进提示词与技能索引，文件与服务频次都留着。
+    func toggleAgentSkill(slug: String) {
+        let store = agentKnowledgeStore
+        guard let skill = store.skill(slug: slug) else {
+            statusMessage = "没有技能 \(slug)"
+            return
+        }
+        do {
+            try store.upsertSkill(
+                slug: skill.slug,
+                name: skill.name,
+                description: skill.description,
+                body: skill.body,
+                enabled: !skill.enabled,
+                reason: skill.enabled ? "手动禁用技能" : "手动启用技能"
+            )
+            reloadAgentKnowledge()
+            statusMessage = skill.enabled ? "已禁用技能 \(slug)。" : "已启用技能 \(slug)。"
+        } catch {
+            statusMessage = "技能没改：\(error.localizedDescription)"
+        }
+    }
+
+    /// 删除技能。文件删掉，快照还在，撤销能原样写回。
+    func deleteAgentSkill(slug: String) {
+        do {
+            try agentKnowledgeStore.deleteSkill(slug: slug, reason: "手动删除技能")
+            reloadAgentKnowledge()
+            statusMessage = "已删除技能 \(slug)。"
+        } catch {
+            statusMessage = "技能没删：\(error.localizedDescription)"
+        }
+    }
+
+    /// 撤销一条变更：记忆或技能文件回到那次之前。撤销本身不删那条记录。
+    func undoAgentChange(id: String) {
+        do {
+            try agentKnowledgeStore.undoChange(id: id)
+            reloadAgentKnowledge()
+            if agentLastAutoChange?.id == id { agentLastAutoChange = nil }
+            statusMessage = "已撤销那次变更。"
+        } catch {
+            statusMessage = "撤销失败：\(error.localizedDescription)"
+        }
+    }
+
+    // MARK: - 后台复盘
+
+    /// 本轮对话成功后安排一次后台复盘。
+    ///
+    /// 测试进程不跑：复盘要真调模型，单测走 `runBackgroundReview(summary:caller:)` 注入假实现。
+    private func scheduleAgentReview(question: String, answer: String) {
+        guard aiSettings.agentEnabled, aiSettings.agentAutoReview else { return }
+        #if DEBUG
+        if TestEnvironment.isRunningTests() { return }
+        #endif
+        let summary = "用户问：\(question)\n\n你的回答：\(answer)"
+        aiReviewTask?.cancel()
+        aiReviewTask = Task { [weak self] in
+            await self?.runBackgroundReview(summary: summary)
+        }
+    }
+
+    /// 跑一次复盘。有新写入就刷新记忆 / 技能，并把最后一条变更挂到右栏轻提示上。
+    ///
+    /// `caller` 缺省走真实模型；单测注入假实现，零网络。
+    func runBackgroundReview(summary: String, caller: AgentLoop.LLMCaller? = nil) async {
+        let store = agentKnowledgeStore
+        let call: AgentLoop.LLMCaller
+        if let caller {
+            call = caller
+        } else {
+            guard let provider = aiProvider else { return }
+            call = { messages, tools in
+                await ChatClient.completeAgent(
+                    config: provider.config, key: provider.key, messages: messages,
+                    tools: tools, maxTokens: 800, temperature: 0.2
+                )
+            }
+        }
+
+        let review = AgentBackgroundReview(knowledge: store, call: call)
+        guard case .success(let outcome) = await review.run(summary: summary) else { return }
+        guard !outcome.changes.isEmpty else { return }
+        reloadAgentKnowledge()
+        // 历史按时间倒序；取 `at` 最大的一条，即这次真正最后落盘的那一条。
+        agentLastAutoChange = outcome.changes.max { $0.at < $1.at }
+    }
+
+    /// 关掉右栏的「已自动更新」轻提示。不影响文件，也不影响变更记录。
+    func dismissAgentLastAutoChange() {
+        agentLastAutoChange = nil
     }
 
     // MARK: - 清空

@@ -49,6 +49,7 @@ enum DebugCapture {
         "new-task-panel", "new-task-from-row", "new-task-from-row-result",
         "tasks-inline", "issue71-demo", "wide-table-demo", "space-demo",
         "wrapped-table-demo", "issue91-demo", "issue94-demo",
+        "ai-agent-demo", "ai-agent-settings",
     ]
 
     // MARK: - 演示正文
@@ -304,6 +305,8 @@ enum DebugCapture {
         if path != nil, showPanel != "backdate-result" {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { app.clearStatus() }
         }
+
+        applySettingsScrollProbe()
     }
 
     /// `SILVICS_SHOW` 的实际动作。抽出来是为了让离屏通道能整块跳过 sheet 类面板。
@@ -502,6 +505,12 @@ enum DebugCapture {
                 app.setAIPanel(.ai)
                 app.aiError = "还没有可用的对话模型：未选择服务商"
             case "settings-ai":
+                SettingsWindowController.show(app: app, tab: .ai)
+            case "ai-agent-demo":
+                seedAIAgentDemo(app)
+                app.setAIPanel(.ai)
+            case "ai-agent-settings":
+                seedAIAgentDemo(app)
                 SettingsWindowController.show(app: app, tab: .ai)
             default: break
             }
@@ -776,6 +785,138 @@ enum DebugCapture {
         ]
         _ = try? store.save(messages, noteID: noteID)
         app.reloadAIConversation()
+    }
+
+    /// 仅取证：`SILVICS_SHOW=ai-agent-demo` / `ai-agent-settings` 共用的演示数据（issue #98）。
+    ///
+    /// 右栏一屏要看到三样：一段会话、折叠着的工具调用条、「已更新记忆 · 撤销」轻提示。
+    /// 设置页一屏要看到 Agent 开关、长期记忆编辑器、技能库（一条启用一条禁用）、最近变更与撤销。
+    ///
+    /// 记忆与技能走真实的 `AgentKnowledgeStore` 落进沙箱 vault，截图里的「撤销」点下去真生效。
+    /// 变更记录只留两条：先新建技能，再更新记忆；轻提示取最新那条，所以显示的是「已更新记忆」。
+    @MainActor
+    private static func seedAIAgentDemo(_ app: AppState) {
+        let title = "间隔重复与检索练习"
+        let body = """
+        间隔不是日历上的固定天数，而是「想起来有点费力」的那个时刻。
+
+        先按 1 天、3 天、7 天三档排，之后按回忆难度拉开：
+        - 太轻松说明间隔偏短
+        - 完全想不起来说明间隔太长，退回上一档重来
+
+        集中复习的收益停在当时的熟悉感上；间隔的收益来自每一次重新检索。
+        """
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+        } else if let note = app.createNote(title: title) {
+            app.select(note.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+        } else {
+            print("[Silvics] AI Agent 演示笔记没有建出来")
+            return
+        }
+        // 模块栏停在「日记」时右边有正文、左边列表空着，截图会被读成缺陷。
+        // 切回笔记模块的「全部」再选一次，与 `SILVICS_SELECT` 走同一条路径。
+        guard let demoID = app.summaries.first(where: { $0.title == title })?.id ?? app.current?.id else {
+            return
+        }
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+        app.select(demoID)
+
+        let base = AIMessage.now() - 60_000
+        let store = app.agentKnowledgeStore
+
+        // 禁用那条直接落文件：它当作从另一台设备同步过来的技能，本地没有它的变更记录。
+        // 走 `upsertSkill` 会多出一条快照，而画面要的是「两条变更」。
+        let dormant = AgentSkill(
+            slug: "journal-weekly-review",
+            name: "每周复盘",
+            description: "把一周日记里的未完成待办整理成下周计划",
+            enabled: false,
+            updatedAt: base - 2_000,
+            usageCount: 2,
+            body: """
+            ## 触发条件
+            用户问「这周做得怎么样」或「下周排什么」时用。
+
+            ## 做法
+            1. 读最近 7 天日记
+            2. 把未打勾的待办按段落归类
+            3. 输出下周 5 条以内的计划
+            """
+        )
+        try? VaultFormat.writeAtomic(Data(dormant.encode().utf8), to: store.skillURL(slug: dormant.slug))
+
+        try? store.upsertSkill(
+            slug: "concept-note-summary",
+            name: "概念笔记总结",
+            description: "把一篇概念笔记压成三行摘要，保留双链",
+            body: """
+            ## 触发条件
+            用户问「这篇讲什么」或要求总结概念笔记时用。
+
+            ## 做法
+            1. 先读全文，找出主张、证据、边界三块
+            2. 一条一行，不超过三行
+            3. 原文里的双链原样保留，不改成纯文本
+            """,
+            reason: "用户连着两次要求「先说结论」",
+            at: base - 1_000
+        )
+        try? store.updateMemory(
+            """
+            用户在写 macOS 笔记应用 Silvics，日常记概念笔记与日记。
+
+            - 回答先给结论，再给一两句原因，不要写长段落。
+            - 引用原文时保留双链，不要改成纯文本。
+            - 不确定就直说不知道，不要编来源。
+            """,
+            reason: "两轮对话都要求先说结论",
+            at: base
+        )
+
+        app.reloadAgentKnowledge()
+        // 变更记录新的在前，取第一条就是最新那次写入。
+        app.agentLastAutoChange = app.agentChanges.first
+
+        let conversation: [AIMessage] = [
+            AIMessage(
+                id: "agent-demo-1", at: base + 1_000, role: AIMessage.roleUser,
+                content: "我这几篇讲间隔重复的笔记能合成一条结论吗？"
+            ),
+            AIMessage(
+                id: "agent-demo-2", at: base + 4_000, role: AIMessage.roleAssistant,
+                content: """
+                能，三篇说的是同一件事：**间隔的收益来自每次重新检索，而不是复习次数**。
+
+                - 排法：先按 1 / 3 / 7 天三档，再按回忆难度拉开
+                - 判据：想起来有点费力但仍想得起，太轻松说明间隔偏短
+                """,
+                model: "deepseek-chat"
+            ),
+        ]
+        _ = try? app.aiStore.save(conversation, noteID: demoID)
+        app.reloadAIConversation()
+
+        // 上一轮的三步：两次读成功，一次按猜测的技能名去读、没读到。
+        app.aiToolSteps = [
+            AgentToolResult(
+                toolCallID: "call-1", name: AgentToolName.searchNotes,
+                content: "命中 3 篇：间隔重复与检索练习 / 遗忘曲线 / 稀疏重复优于集中突击"
+            ),
+            AgentToolResult(
+                toolCallID: "call-2", name: AgentToolName.readNote,
+                content: "《间隔重复与检索练习》1320 字，第 2 段给了 1 / 3 / 7 三档"
+            ),
+            AgentToolResult(
+                toolCallID: "call-3", name: AgentToolName.readSkill,
+                content: "没有技能 weekly-review", isError: true
+            ),
+        ]
     }
 
     /// 仅取证：备好「上一篇日记 + 今天日记」，供 `SILVICS_JOURNAL_MERGE` 演示按段融合。
@@ -4992,6 +5133,45 @@ enum DebugCapture {
     private static func textViews(in view: NSView, into out: inout [NSTextView]) {
         if let textView = view as? NSTextView { out.append(textView) }
         for sub in view.subviews { textViews(in: sub, into: &out) }
+    }
+
+    /// 仅用于取证：`SILVICS_SETTINGS_SCROLL=<0…1>` 把设置窗详页滚到给定比例。
+    ///
+    /// 设置窗最高只能撑到屏幕高度，而 AI 页的长表单（提示词、上下文、Agent、记忆、技能库、
+    /// 最近变更）一屏装不下：同一份状态按比例滚两次，各拍一张再拼。
+    /// 只在设了 `SILVICS_SETTINGS_SCROLL` 时动手，其余取证场景不受影响。
+    @MainActor
+    static func applySettingsScrollProbe(after delay: TimeInterval = 1.6) {
+        guard let raw = ProcessInfo.processInfo.environment["SILVICS_SETTINGS_SCROLL"],
+              let fraction = Double(raw) else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            guard let window = NSApp.windows.first(where: { $0.windowController is SettingsWindowController }),
+                  let content = window.contentView,
+                  let scroll = widestDocumentScrollView(in: content)
+            else {
+                print("[settings-scroll] 找不到设置窗或它的滚动视图，跳过")
+                return
+            }
+            let clip = scroll.contentView
+            let span = (scroll.documentView?.bounds.height ?? 0) - clip.bounds.height
+            let offset = min(max(fraction, 0), 1) * max(span, 0)
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: offset))
+            scroll.reflectScrolledClipView(clip)
+            print("[settings-scroll] y=\(Int(offset)) 文档高=\(Int(scroll.documentView?.bounds.height ?? 0))"
+                + " 可视高=\(Int(clip.bounds.height))")
+            fflush(stdout)
+        }
+    }
+
+    /// 文档最高的那个滚动视图。设置窗里还有侧栏与几个 `TextEditor`，它们的文档都短得多。
+    private static func widestDocumentScrollView(in view: NSView) -> NSScrollView? {
+        var found: [NSScrollView] = []
+        var queue = [view]
+        while let next = queue.popLast() {
+            if let scroll = next as? NSScrollView { found.append(scroll) }
+            queue.append(contentsOf: next.subviews)
+        }
+        return found.max { ($0.documentView?.bounds.height ?? 0) < ($1.documentView?.bounds.height ?? 0) }
     }
 
     /// 仅用于取证：`SILVICS_SCROLL=<文本>` 把含该文本的位置滚进可见区。
