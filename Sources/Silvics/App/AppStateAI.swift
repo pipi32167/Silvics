@@ -156,7 +156,7 @@ extension AppState {
             return false
         }
         aiQuote = AIQuote(noteID: note.id, noteTitle: note.title, text: text, source: .explicit)
-        setAIPanel(.ai)
+        requestReferencePanel(.ai)
         notify("已把选中的 \(text.count) 字带到提问里。", level: .success)
         return true
     }

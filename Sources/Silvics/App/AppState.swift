@@ -121,6 +121,20 @@ final class AppState: ObservableObject {
     @Published var aiEvidenceLoading = false
     /// 会话文件里有几行解析不了。界面提示用。
     @Published var aiBadLineCount = 0
+    /// 右栏被请求打开的次数。菜单命令每按一次就 +1。
+    ///
+    /// 新版笔记窗口的右栏默认收起，而 `setAIPanel` 在页签没变时提前返回：光改页签，
+    /// 「已经是 AI 页、右栏却收着」时按 ⌘⌥A 一点反应都没有。视图按这个计数把面板叫出来。
+    @Published private(set) var referencePanelRequests = 0
+
+    /// 切到指定页签，并让右栏把收起的自己叫出来。
+    ///
+    /// ⌘⌥A（向 AI 提问）与 ⌘⇧Q（引用选中内容提问）走这里：两个命令都可能落在
+    /// 「页签没变、但右栏被收起来了」的场合，只切页签等于什么都没发生。
+    func requestReferencePanel(_ tab: AISettings.PanelTab) {
+        setAIPanel(tab)
+        referencePanelRequests &+= 1
+    }
     /// 正在跑的请求。点「停止」时取消。
     var aiTask: Task<Void, Never>?
     /// 本轮工具调用步骤。发新问题时清空，右栏按它显示「用了哪些工具」。

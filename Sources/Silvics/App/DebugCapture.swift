@@ -19,6 +19,7 @@ import SwiftUI
 /// - `SILVICS_TASK_STRESS=<条数>`：造 N 条状态轮转的压力数据（`SILVICS_SHOW=tasks` 时生效）。
 /// - `SILVICS_TASK_LONG=1`：压力数据的第一条换成 60 个汉字的超长标题。
 /// - `SILVICS_WINDOW_SIZE=900x600`：把主窗口定到指定尺寸（最小窗口用例）。
+/// - `SILVICS_CAPTURE_FRAME=1`：连标题栏与工具栏一起拍（工具栏不在 `contentView` 里）。
 /// - `SILVICS_LIST_PANE=1`：窄窗口下把列表栏显出来（最小窗口的「三栏不重叠」用例）。
 enum DebugCapture {
 
@@ -28,6 +29,14 @@ enum DebugCapture {
 
     static var showPanel: String? {
         ProcessInfo.processInfo.environment["SILVICS_SHOW"]
+    }
+
+    /// `SILVICS_CAPTURE_FRAME=1`：连标题栏与工具栏一起拍。
+    ///
+    /// 工具栏不在 `contentView` 里，默认的窗口截图拍不到它；精修版主窗口（issue #100 试做）
+    /// 的工具栏是设计的一部分，取证时把整块 window frame 拍下来。
+    static var capturesWindowFrame: Bool {
+        ProcessInfo.processInfo.environment["SILVICS_CAPTURE_FRAME"] == "1"
     }
 
     /// 需要真实窗口才能挂 sheet 的面板开关。离屏通道（`SILVICS_OFFSCREEN`）跳过这些。
@@ -2564,6 +2573,8 @@ enum DebugCapture {
         case "lv5": runLevelFiveTabSelfTest(app)
         case "fence-caret": runFenceCaretSelfTest(app)
         case "nav-toggle": runNavToggleSelfTest(app)
+        case "refined": runRefinedWindowSelfTest(app)
+        case "refined-on": runRefinedToggleSelfTest(app)
         case "issue71-tab": runIssue71TabSelfTest(app)
         case "issue71-history": runIssue71HistorySelfTest(app)
         case "issue91": runIssue91SelfTest(app)
@@ -2603,6 +2614,124 @@ enum DebugCapture {
                 log("点击后-2s")
                 capture("nav-toggle-settled")
             }
+        }
+    }
+
+    /// `SILVICS_SELFTEST=refined-on`：只跑一次菜单项「试用新版笔记界面」，供外部真截屏。
+    ///
+    /// 与 `refined` 分开是因为那个序列会把状态变来变去；截图要的是一张静态的「菜单打开之后」。
+    @MainActor
+    private static func runRefinedToggleSelfTest(_ app: AppState, after delay: TimeInterval = 2.8) {
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            let done = performRefinedMenuToggle()
+            let enabled = UserDefaults.standard.object(forKey: RefinedNoteWindowSettings.defaultsKey) as? Bool ?? false
+            print("[refined] 菜单项\(done ? "已点" : "没找到") 开关=\(enabled ? 1 : 0) 窄窗=\(app.isNarrowWindow ? 1 : 0)")
+            fflush(stdout)
+        }
+    }
+
+    /// 跑菜单里某一项的 action。快捷键、菜单与 `@AppStorage` 是同一条链。
+    @MainActor
+    private static func performMenuItem(_ title: String) -> Bool {
+        guard let menu = NSApp.mainMenu,
+              let item = findMenuItem(menu, title: title),
+              let action = item.action
+        else { return false }
+        return NSApp.sendAction(action, to: item.target, from: item)
+    }
+
+    /// 跑一次「试用新版笔记界面」。与快捷键打到的是同一个 action。
+    @MainActor
+    private static func performRefinedMenuToggle() -> Bool {
+        performMenuItem("试用新版笔记界面")
+    }
+
+    /// `SILVICS_SELFTEST=refined`：新版笔记界面（issue #100）的开关与交互取证。
+    ///
+    /// 全程走真实链路：菜单项「试用新版笔记界面」→ `@AppStorage` → `RootView` 换根视图；
+    /// 窗口 resize 跨窄窗门槛（1000 pt）；`⌘⌥A` 走菜单项 action（与快捷键同一个目标）。
+    /// 每步打印一行状态并存一张图（`<SILVICS_CAPTURE 前缀>-<名字>.png`）。
+    ///
+    /// 判据：
+    /// - 开关从 0 到 1，窗口从旧版换成试用版；关掉再换回旧版；
+    /// - 窄窗前后编辑器 `NSTextView` 的地址相同（同一实例，切右栏 / 窄窗都不重建）；
+    /// - `⌘⌥A` 之后 `referencePanelRequests` +1；
+    /// - 每一步正文标题与字数不变（换根视图不丢草稿）。
+    @MainActor
+    private static func runRefinedWindowSelfTest(_ app: AppState, after delay: TimeInterval = 2.8) {
+        @MainActor func log(_ label: String) {
+            // 走 stdout：DebugLog 是共用文件，多份临时 App 的日志会交错。
+            let editor = NSApp.windows.first { $0.isVisible && $0.contentView != nil }
+                .flatMap { $0.contentView.flatMap { findEditorTextView(in: $0) } }
+            let address = editor.map { "\(Unmanaged.passUnretained($0).toOpaque())" } ?? "nil"
+            let enabled = UserDefaults.standard.object(forKey: RefinedNoteWindowSettings.defaultsKey) as? Bool ?? false
+            print("[refined] \(label) 开关=\(enabled ? 1 : 0) 窄窗=\(app.isNarrowWindow ? 1 : 0)"
+                  + " 列表=\(app.isListPaneVisible ? 1 : 0) 请求=\(app.referencePanelRequests)"
+                  + " 页签=\(app.aiPanel.rawValue) 编辑器=\(address)"
+                  + " 标题=\(app.current?.title ?? "nil") 字数=\(app.current?.body.count ?? -1)")
+            fflush(stdout)
+        }
+
+        @MainActor func resize(_ width: CGFloat, _ height: CGFloat) {
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) else { return }
+            window.setContentSize(NSSize(width: width, height: height))
+        }
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+
+            // 一、默认：旧版四栏窗口。
+            log("初始")
+            capture("01-off")
+
+            // 二、走真实菜单项打开试用：换根视图。
+            log("点菜单\(performRefinedMenuToggle() ? "成功" : "失败")")
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            log("打开后")
+            capture("02-on")
+
+            // 三、窄窗：同一编辑器实例，侧栏收起。
+            resize(900, 560)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            log("窄窗")
+            capture("03-narrow")
+
+            // 四、`⌘⌥A`（菜单项「向 AI 提问」）：右栏收着也要叫出来。
+            log("点「向 AI 提问」\(performMenuItem("向 AI 提问") ? "成功" : "失败")")
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            log("⌘⌥A 后")
+            capture("04-narrow-ai")
+
+            // 五、引用入口的效果：浮层已开，页签切回「详情」。
+            app.setAIPanel(.details)
+            try? await Task.sleep(nanoseconds: 700_000_000)
+            log("切到详情")
+            capture("05-narrow-details")
+
+            // 六、拉回宽窗：右栏是 `@State`，从没展过，这一拍是收起的。
+            resize(1280, 800)
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            log("拉回宽窗")
+            capture("06-wide")
+
+            // 七、`⌘⇧Q`（菜单项「引用选中内容提问」）：先选一段正文，再走菜单。
+            // 右栏收着，命令要既带进来这段引用，又把它叫出来。
+            if let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+               let editor = window.contentView.flatMap({ findEditorTextView(in: $0) }) {
+                editor.setSelectedRange(NSRange(location: 0, length: 12))
+            }
+            try? await Task.sleep(nanoseconds: 400_000_000)
+            log("点「引用选中内容提问」\(performMenuItem("引用选中内容提问") ? "成功" : "失败")")
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            log("⌘⇧Q 后")
+            capture("07-wide-quote")
+
+            // 八、关掉试用：回到旧版窗口，正文与选中都还在。
+            log("点菜单\(performRefinedMenuToggle() ? "成功" : "失败")")
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            log("关掉后")
+            capture("08-off-again")
         }
     }
 
@@ -5551,7 +5680,8 @@ enum DebugCapture {
             return
         }
         for (index, window) in windows.enumerated() {
-            guard let view = window.contentView else { continue }
+            guard let content = window.contentView else { continue }
+            let view = capturesWindowFrame ? (content.superview ?? content) : content
             let bounds = view.bounds
             let restored = Self.neutraliseEffectViews(in: view)
             let data = Self.pngData(of: view, bounds: bounds)
