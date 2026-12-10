@@ -21,7 +21,10 @@ struct AISettings: Codable, Equatable {
     var bodyLimit: Int = 8000
     /// 带多少轮历史。一轮 = 一问一答 = 2 条消息。
     var historyRounds: Int = 10
-    /// 右栏当前页：`details` 或 `ai`。
+    /// 右栏当前页：`details`（连接）或 `ai`。
+    ///
+    /// `outline` 是精修稿（issue #100）多出来的那个页签：大纲从编辑区搬进了右栏。
+    /// 原窗口的右栏只有前两个页签，读到 `outline` 时按「连接」显示（`ContextPanelView`）。
     var panelTab: String = PanelTab.details.rawValue
     /// 启用工具检索与多轮推理。关掉就走纯问答（只带系统提示词与正文）。
     var agentEnabled: Bool = true
@@ -36,8 +39,9 @@ struct AISettings: Codable, Equatable {
     static let maxMessages = 200
     static let maxFileBytes = 200 * 1024
 
-    enum PanelTab: String {
+    enum PanelTab: String, CaseIterable {
         case details
+        case outline
         case ai
     }
 

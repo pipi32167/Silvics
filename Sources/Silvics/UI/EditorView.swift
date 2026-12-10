@@ -1212,6 +1212,23 @@ final class EditorTextView: NSTextView {
     /// 所以回调只能排到下一轮 runloop 去做（不在重排途中改属性存储）。
     var onColumnWidthChanged: ((CGFloat) -> Void)?
 
+    /// 可见宽变了（issue #100）。
+    ///
+    /// 精修稿的标题块不在 AppKit 里，却要按同一份列几何对齐：它必须知道正文真正拿到的可见宽，
+    /// 而不是外层 SwiftUI 容器的宽（系统设置「一直显示滚动条」时两者差一条滚动条）。
+    /// 与 `onColumnWidthChanged` 一样，可能从 `layout()` 里触发，调用方自己排到下一轮 runloop。
+    var onViewportWidthChanged: ((CGFloat) -> Void)?
+
+    /// 上一次报出去的可见宽。只在真变了才报：拖动窗口时 `layout()` 会跑很多轮。
+    private var lastReportedViewportWidth: CGFloat = 0
+
+    /// 可见宽报给界面层（`NoteEditorView.onViewportWidthChange`）。
+    private func reportViewportWidth(_ viewport: CGFloat) {
+        guard abs(viewport - lastReportedViewportWidth) > 0.5 else { return }
+        lastReportedViewportWidth = viewport
+        onViewportWidthChanged?(viewport)
+    }
+
     // MARK: 正文列宽（issue #57）
 
     /// 建立视图时用的基础留白。正文是 28，紧凑模式（AI 气泡）是 `ListLayout.gutter`。
@@ -1287,7 +1304,9 @@ final class EditorTextView: NSTextView {
     /// 取舍：不给上限时，一个几千字的单元格会把整篇正文撑到几千点 —— 横滚条拖不到头，
     /// 正文行也长到读不下去。超上限的部分仍旧被 `byClipping` 裁掉，与修复前一样「看不见」，
     /// 但只有极端单元格会撞上限，4–6 列的调研表整表都装得下。
-    static let wideTableCapFactor: CGFloat = 2.5
+    ///
+    /// 定义在 `EditorColumnLayout`：精修稿的标题块也按同一份结果算自己的宽度（issue #100）。
+    static var wideTableCapFactor: CGFloat { EditorColumnLayout.wideTableCapFactor }
 
     /// 这一篇里最宽的表格要多宽（issue #78 / #79 P3）。不撑开的三种情形一律返回 0：
     /// 紧凑模式（AI 气泡）、自动高度、用户关掉列宽上限。
@@ -1298,25 +1317,17 @@ final class EditorTextView: NSTextView {
     /// - 旧渲染（`tableWrapEnabled = false`）：按表格自然宽撑开，与改动前一致。
     ///
     /// 表格块走 `EditorStylePlan` 的缓存（按正文原文全等命中），不为量宽度再扫一遍全篇。
+    /// 算术在 `EditorColumnLayout`（纯函数，可单测），这里只补「本视图管不管列宽」这一层前提。
     private func wideTableWidth(cap: CGFloat, available: CGFloat) -> CGFloat {
         guard managesColumnWidth, limitsLineWidth else { return 0 }
-        #if DEBUG
-        // 取证开关：同一份二进制拍「修复前 / 修复后」两张对照图（issue #78）。
-        // 只影响列宽撑开，不改正文、不改表格渲染，不影响正常启动。
-        if ProcessInfo.processInfo.environment["SILVICS_NO_WIDE_TABLE"] == "1" { return 0 }
-        #endif
         let text = textStorage?.string ?? string
-        guard !text.isEmpty else { return 0 }
-        let blocks = EditorStylePlan.plan(for: text).tables
-        guard !blocks.isEmpty else { return 0 }
-        let capped = cap * Self.wideTableCapFactor
-        guard tableWrapEnabled else {
-            return min(TableLayout.widestTableWidth(blocks, in: text), capped)
-        }
-        // 兜底判据只有一处：`TableWrap.fittingWidth`（纯函数，可单测）。
-        // 不撑开时它原样返回 available，这里换成 0：`updateColumnLayout` 拿它跟正常列宽取 max。
-        let fitting = TableWrap.fittingWidth(for: blocks, availableWidth: available, cap: capped)
-        return fitting > available + 0.5 ? fitting : 0
+        return EditorColumnLayout.wideTableWidth(
+            blocks: EditorStylePlan.plan(for: text).tables,
+            text: text,
+            cap: cap,
+            availableWidth: available,
+            wrapEnabled: tableWrapEnabled
+        )
     }
 
     /// 撑开 / 收回横向滚动与 frame 宽度（issue #78）。
@@ -1384,25 +1395,33 @@ final class EditorTextView: NSTextView {
         let base = baseTextInset.width
         let padding = container.lineFragmentPadding
         let viewport = viewportWidth
-        // 真正能排字的宽度：可见宽两侧去掉基础留白，还要再去掉容器两侧的 padding。
-        let available = max(1, viewport - base * 2 - padding * 2)
         let cap = AppearanceSettings.columnCap(bodySize: Double(Theme.bodySize))
-        // 34 em 的承诺：窗口装不下就退化成可用宽。
-        let normalWidth = limitsLineWidth ? min(cap, available) : available
+        // 列几何只有一份（issue #100）：精修稿的标题块读同一份算术，标题才压在正文左缘上。
         // 宽表需要宽（issue #78 / #79 P3）：只有主编辑区 + 列宽上限生效时才算，其余三种情形恒为 0。
-        // 判据拿 `normalWidth` 比：那才是这张表真的能用的文字宽（窗口很宽时可用宽比 34 em 大，
+        // 判据拿正常列宽比：那才是这张表真的能用的文字宽（窗口很宽时可用宽比 34 em 大，
         // 拿可用宽比会把「12 列塞不进 561 pt」漏掉）。
+        let normalWidth = EditorColumnLayout.normalTextWidth(
+            viewport: viewport,
+            baseInset: base,
+            lineFragmentPadding: padding,
+            cap: cap,
+            limitsLineWidth: limitsLineWidth
+        )
         let tableWidth = wideTableWidth(cap: cap, available: normalWidth)
-        let textWidth = max(normalWidth, tableWidth)
-        // 关掉上限时容器宽取整数值 `可见宽 − 2 × 基础留白`，与改动前 widthTracksTextView 的结果一致。
-        let containerWidth = limitsLineWidth
-            ? textWidth + padding * 2 + 0.5
-            : viewport - base * 2
-        let side = max(base, (viewport - containerWidth) / 2)
+        let geometry = EditorColumnLayout.geometry(
+            viewport: viewport,
+            baseInset: base,
+            lineFragmentPadding: padding,
+            cap: cap,
+            limitsLineWidth: limitsLineWidth,
+            wideTableWidth: tableWidth
+        )
+        let textWidth = geometry.textWidth
+        let containerWidth = geometry.containerWidth
+        let side = geometry.sideInset
         let inset = NSSize(width: side, height: baseTextInset.height)
-        // 只有「表格真把列撑开了」且「撑开后还是比可见宽宽」才需要横滚。
-        // 两个条件都要：只按宽度判，窄窗里那 0.5 pt 的余量会把普通正文也判成溢出。
-        let needsScroll = textWidth > normalWidth + 1 && containerWidth + base * 2 > viewport + 1
+        let needsScroll = geometry.needsHorizontalScroll
+        reportViewportWidth(viewport)
 
         let widthChanged = abs(containerWidth - container.containerSize.width) > 0.5
         let insetChanged = abs(textContainerInset.width - side) > 0.5
@@ -3214,6 +3233,9 @@ struct NoteEditorView: NSViewRepresentable {
     var viewportRestore: EditorViewportRestore?
     /// 滚动条位置或插入点变了（节流 0.25 s）。参数是 `(clipView 纵向偏移, 插入点)`。
     var onViewportChange: ((CGFloat, Int) -> Void)?
+    /// 正文可见宽变了（issue #100）。精修稿的标题块按它与正文共用列几何。
+    /// 只在真正变化时叫一次，并且排到下一轮 runloop（见 `EditorTextView.onViewportWidthChanged`）。
+    var onViewportWidthChange: ((CGFloat) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(self)
@@ -3396,6 +3418,18 @@ struct NoteEditorView: NSViewRepresentable {
                   jump.source.utf16.elementsEqual(textView.string.utf16),
                   jump.location >= 0, jump.location < textView.string.utf16.count else { return }
             textView.scrollRangeToVisible(NSRange(location: jump.location, length: 1))
+            guard jump.movesCaret, textView.isEditable else { return }
+            // 精修稿（issue #100）：大纲在右栏页签里，点一条要「落到那一段接着写」。
+            // 点在右栏按钮上，焦点不在编辑器，所以插入点与键盘焦点一起交回去。
+            // 排到下一轮：这里从 `updateNSView` 进来，正在布局途中。
+            DispatchQueue.main.async { [weak self, weak textView] in
+                guard let self, let textView, textView.window != nil,
+                      jump.source.utf16.elementsEqual(textView.string.utf16)
+                else { return }
+                textView.setSelectedRange(NSRange(location: jump.location, length: 0))
+                textView.window?.makeFirstResponder(textView)
+                self.parent.onViewportChange?(textView.enclosingScrollView?.contentView.bounds.origin.y ?? 0, jump.location)
+            }
         }
         /// 整篇重排跑过的次数。用例用它证明「光标在普通段落之间移动不重排整篇」（S68）。
         private(set) var restyleCount = 0
@@ -3721,6 +3755,11 @@ struct NoteEditorView: NSViewRepresentable {
             }
             textView.onColumnWidthChanged = { [weak self] _ in
                 self?.refitWrappedTables()
+            }
+            textView.onViewportWidthChanged = { [weak self] width in
+                // 这是从布局链路里报上来的：界面层要改 SwiftUI 状态，只能排到下一轮。
+                guard let report = self?.parent.onViewportWidthChange else { return }
+                DispatchQueue.main.async { report(width) }
             }
             textView.onCompositionEnded = { [weak self] in
                 // 组字结束（尤其是取消）：把组字期间临时露出的表格源码折回去。

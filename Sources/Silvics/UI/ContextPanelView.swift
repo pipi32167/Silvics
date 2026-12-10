@@ -59,10 +59,15 @@ struct ContextPanelView: View {
     // MARK: - 页签
 
     /// `详情` / `AI` 两个页签。选择落 `AISettings`，下次启动沿用。
+    ///
+    /// 精修稿（issue #100）新增的 `outline` 页签在这里按「详情」处理：同一份设置两套窗口共用，
+    /// 从这里看到的详情页和页签高亮必须对得上，不能让两个页签都不亮。
+    private var currentTab: AISettings.PanelTab { app.aiPanel == .ai ? .ai : .details }
+
     private var tabBar: some View {
         HStack(spacing: 3) {
             ForEach([AISettings.PanelTab.details, AISettings.PanelTab.ai], id: \.rawValue) { tab in
-                let selected = app.aiPanel == tab
+                let selected = currentTab == tab
                 Button {
                     app.setAIPanel(tab)
                 } label: {

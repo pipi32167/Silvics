@@ -4,6 +4,11 @@ struct EditorOutlineJump {
     let id = UUID()
     let source: String
     let location: Int
+    /// 跳过去后要不要把插入点放到那个标题上（并交回键盘焦点）。
+    ///
+    /// 原窗口编辑区内的大纲栏保持旧行为：只滚动，不动插入点。
+    /// 精修稿（issue #100）把大纲搬到右栏页签，点一条就要「落到那一段接着写」。
+    var movesCaret: Bool = false
 }
 
 struct OutlinedEditorView: View {
