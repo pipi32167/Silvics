@@ -29,18 +29,40 @@ enum RefinedUI {
         #endif
     }
 
-    /// 仅 DEBUG：`SILVICS_REFINED_PANEL=open` 让右栏一开始就展开（离屏通道点不了按钮）。
-    static var startsWithReferencePanel: Bool {
+    /// 仅 DEBUG：`SILVICS_REFINED_PANEL=open|outline|ai` 让右栏一开始就展开到指定页签
+    /// （离屏通道点不到工具栏按钮）。`open` 与 `1` 都是「连接」。
+    static var startingPanel: AISettings.PanelTab? {
         #if DEBUG
-        return flag("SILVICS_REFINED_PANEL")
+        let raw = value("SILVICS_REFINED_PANEL")
+        switch raw {
+        case "1", "open", "links", "details": return .details
+        case "outline": return .outline
+        case "ai": return .ai
+        default: return nil
+        }
         #else
-        return false
+        return nil
         #endif
     }
 
-    private static func flag(_ name: String) -> Bool {
-        let raw = ProcessInfo.processInfo.environment[name]?
+    /// 仅 DEBUG：`SILVICS_REFINED_OUTLINE_JUMP=<标题关键字>` 打开「大纲」页签后自动跳一次。
+    /// 离屏通道点不到大纲行，这条走与点击相同的闭包。
+    static var outlineJumpKeyword: String? {
+        #if DEBUG
+        let raw = value("SILVICS_REFINED_OUTLINE_JUMP")
+        return raw.isEmpty ? nil : raw
+        #else
+        return nil
+        #endif
+    }
+
+    private static func value(_ name: String) -> String {
+        ProcessInfo.processInfo.environment[name]?
             .trimmingCharacters(in: .whitespaces).lowercased() ?? ""
+    }
+
+    private static func flag(_ name: String) -> Bool {
+        let raw = value(name)
         return raw == "1" || raw == "open"
     }
 }
@@ -62,24 +84,27 @@ enum RefinedSelection {
     }
 }
 
-/// 精修稿的视觉取值。只在本文件用，不进 `Tokens`：公共主题不跟着换色。
+/// 精修稿的视觉取值。只给这一版笔记窗口与它的右栏（`RefinedReferencePanel`）用，不进 `Tokens`：
+/// 公共主题不跟着换色。
 ///
 /// 数值与设计说明一一对应：侧栏 254 pt `#202D28`、右栏 302 pt `#F4F3ED`、
 /// 正文纸面 `#FFFDF8`、标题 33 pt 宋体。只做了浅色；深色需另行配色。
-private enum RefinedStyle {
+enum RefinedStyle {
 
     // MARK: - 尺寸
 
     static let sidebarWidth: CGFloat = 254
     static let referencePanelWidth: CGFloat = 302
+    /// 右栏页签条的高度：文字与 2 pt 下划线都在其中（精修稿 `#F4F3ED` 右栏的页签条约 54 pt）。
+    static let panelTabBarHeight: CGFloat = 54
     /// 大标题字号（设计说明：33 pt 宋体）。
     static let titleSize: CGFloat = 33
-    /// 正文列左缘：`textContainerInset` 28 + `lineFragmentPadding` 5。
-    /// 与 `EditorTextView.updateColumnLayout` 同一口径，标题块靠它对齐正文左缘。
-    static let textInset: CGFloat = 33
     /// 编辑器两侧的固定留白（见上一条，两侧各一份）。正文列宽 = 上限 + 这一份。
+    ///
+    /// 注意：标题块不再按这个常数内缩，而是按 `EditorColumnLayout` 算出的真实正文左缘
+    /// （见 `RefinedNoteColumn.columnGeometry`）。宽表把列撑开或窗口很宽时，两者会差出一大截。
     static let editorSideChrome: CGFloat = 66
-    /// 右栏 popover 的内容尺寸（窄窗的引用浮层）。
+    /// 右栏浮层（窄窗的引用浮层）的内容尺寸。
     static let popoverSize = CGSize(width: 302, height: 400)
 
     // MARK: - 颜色
@@ -104,11 +129,25 @@ private enum RefinedStyle {
     static let paperNSColor = NSColor(srgbHex: 0xFFFDF8)
     /// 右栏底色，浅灰暖色。
     static let referencePanel = Color(srgb: 0xF4F3ED)
-    /// 标题下的薄分割线。
+    /// 标题下的薄分割线、右栏的分隔线。精修稿取色 `#E1E0D7`。
     static let hair = Color(srgb: 0xE7E4DA)
+    static let panelHair = Color(srgb: 0xE1E0D7)
     /// 正文区主要文字（标题、元数据）。
     static let ink = Color(srgb: 0x1F221D)
     static let ink2 = Color(srgb: 0x6B7063)
+
+    // MARK: - 右栏（精修稿 `02-查看连接.png` 取色）
+
+    /// 右栏条目与分组标题。对右栏底色 12.8∶1。
+    static let panelInk = Color(srgb: 0x252C29)
+    /// 右栏的次要文字：未选中页签、计数、提示、图标。对右栏底色 6.1∶1。
+    static let panelInk2 = Color(srgb: 0x555D56)
+    /// 右栏的强调色：选中页签、下划线、原文片段、引用的笔记。对右栏底色 6.95∶1。
+    static let panelAccent = Color(srgb: 0x325B45)
+    /// 原文片段左侧的竖线。对右栏底色 3.03∶1（识别「这是引用的原文」所需的图形，按 3∶1 取）。
+    static let panelQuoteBar = Color(srgb: 0x7C9184)
+    /// 大纲行的悬停底色。
+    static let panelHover = Color(srgb: 0xEBEAE3)
 }
 
 private extension Color {
@@ -139,12 +178,13 @@ private extension NSColor {
 /// 精修版笔记主窗口：侧栏 | 正文 | 右栏。
 struct RefinedNoteWindow: View {
     @EnvironmentObject private var app: AppState
-    @AppStorage("silvics.editor.outlineVisible") private var isOutlineVisible = false
 
     /// 宽窗的右栏。默认收起（设计说明）。窄窗不看它，走 popover。
-    @State private var showsReferencePanel = RefinedUI.startsWithReferencePanel
+    @State private var showsReferencePanel = RefinedUI.startingPanel != nil
     /// 窄窗的引用浮层。锚在标题下方的引用入口上。
     @State private var showsReferencePopover = false
+    /// 大纲页签的跳转参数。宽窗固定栏与窄窗浮层共用一样东西：它们跳到同一个编辑器。
+    @State private var outlineJump: EditorOutlineJump?
 
     private var showsSidebar: Bool { app.isListPaneVisible }
     private var showsPanel: Bool { showsReferencePanel && !app.isNarrowWindow }
@@ -158,14 +198,15 @@ struct RefinedNoteWindow: View {
             }
             RefinedNoteColumn(
                 showsReferencePanel: $showsReferencePanel,
-                showsReferencePopover: $showsReferencePopover
+                showsReferencePopover: $showsReferencePopover,
+                outlineJump: $outlineJump,
+                onOutlineJump: { heading in jump(to: heading, closesPopover: true) }
             )
             if showsPanel {
                 Rectangle()
-                    .fill(RefinedStyle.hair)
+                    .fill(RefinedStyle.panelHair)
                     .frame(width: 1)
-                ContextPanelView()
-                    .background(RefinedStyle.referencePanel)
+                RefinedReferencePanel(onJumpHeading: { heading in jump(to: heading, closesPopover: false) })
                     .frame(width: RefinedStyle.referencePanelWidth)
             }
         }
@@ -183,16 +224,50 @@ struct RefinedNoteWindow: View {
         .onChange(of: app.isNarrowWindow) { _, isNarrow in
             if !isNarrow { showsReferencePopover = false }
         }
+        // 换笔记：上一条的大纲跳转参数不能带到下一条（两条正文一模一样时会误用旧偏移）。
+        .onChange(of: app.current?.id) { _, _ in
+            outlineJump = nil
+            #if DEBUG
+            RefinedDebugHooks.resetOutlineJump()
+            #endif
+        }
+        // 收起右栏 / 关掉浮层之后要能接着写：把键盘焦点交回正文（见 `RefinedEditorFocus`）。
+        .onChange(of: isReferenceOpen) { _, open in
+            if !open { RefinedEditorFocus.restoreSoon(to: app.current?.body) }
+        }
+        .task {
+            // `SILVICS_REFINED_PANEL=open|outline|ai`：取证时直接把右栏摆在目标页签。
+            // 窗口宽度要等 `SILVICS_WINDOW_SIZE` 真应用完才知道，所以延后一拍再决定开固定栏还是浮层。
+            guard let tab = RefinedUI.startingPanel else { return }
+            app.setAIPanel(tab)
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            openReferencePanel()
+        }
         .toolbar { toolbar }
     }
 
-    /// 打开右栏：宽窗用固定栏，窄窗用浮层（同一份 `ContextPanelView`）。
+    /// 打开右栏：宽窗用固定栏，窄窗用浮层（同一份 `RefinedReferencePanel`）。
     private func openReferencePanel() {
         if app.isNarrowWindow {
             showsReferencePopover = true
         } else {
             showsReferencePanel = true
         }
+    }
+
+    /// 大纲页签里点了一条标题：构造跳转参数交给编辑器。
+    ///
+    /// - Parameter closesPopover: 窄窗传 true（跳完收起浮层，看得见落点）；宽窗保持页签打开。
+    private func jump(to heading: OutlineHeading, closesPopover: Bool) {
+        guard let note = app.current else { return }
+        outlineJump = RefinedPanelFormat.outlineJump(to: heading, in: note.body)
+        if closesPopover, app.isNarrowWindow { showsReferencePopover = false }
+    }
+
+    /// 「大纲」菜单动作：把右栏切到「大纲」页签，并把右栏叫出来。
+    private func openOutlineTab() {
+        app.setAIPanel(.outline)
+        openReferencePanel()
     }
 
     // MARK: - 工具栏
@@ -244,7 +319,9 @@ struct RefinedNoteWindow: View {
             .accessibilityLabel("新建笔记")
 
             Menu {
-                Toggle("大纲", isOn: $isOutlineVisible)
+                // 大纲从这个菜单搬到右栏的「大纲」页签（精修稿）。原窗口编辑区内的大纲
+                // 仍由它自己的开关控制，两套互不影响。
+                Button("大纲") { openOutlineTab() }
                 Divider()
                 Button("重命名笔记…") { app.isShowingRenameSheet = true }
                     .disabled(app.current == nil)
@@ -360,6 +437,29 @@ private func toggleReferencePanel(
     showsPopover.wrappedValue = next.showsPopover
 }
 
+/// 把键盘焦点交回正文编辑器。
+///
+/// 右栏的页签、出链、关闭按钮都不是写作动作：点完要么继续写，要么在 AI 输入框里写。
+/// 交回去的只能是「正文那个 `NSTextView`」——按正文原文找（`AppState.editorTextView`），
+/// 不会把侧栏搜索框的 field editor 当成编辑区。
+@MainActor
+enum RefinedEditorFocus {
+    static func restore(to body: String, in window: NSWindow?) {
+        guard let window, let root = window.contentView,
+              let textView = AppState.editorTextView(in: root, matching: body)
+        else { return }
+        window.makeFirstResponder(textView)
+    }
+
+    /// 下一轮 runloop 再交：浮层关闭、页签重建这些都在当前更新里，现在就抢焦点会被盖回去。
+    static func restoreSoon(to body: String?) {
+        guard let body else { return }
+        DispatchQueue.main.async {
+            restore(to: body, in: NSApp.keyWindow ?? NSApp.mainWindow)
+        }
+    }
+}
+
 // MARK: - 侧栏
 
 /// 深松绿侧栏：模块菜单、范围与标签、搜索、笔记列表、新建。
@@ -379,7 +479,7 @@ private struct RefinedSidebar: View {
                 .padding(.bottom, 14)
             searchField
                 .padding(.horizontal, 14)
-            scopeRow
+            scopeRow(searchHits: rows.count)
                 .padding(.horizontal, 16)
                 .padding(.top, 14)
                 .padding(.bottom, 6)
@@ -492,7 +592,8 @@ private struct RefinedSidebar: View {
         }
     }
 
-    private var scopeMenu: some View {
+    /// 范围菜单。标签允许省略（标签名可以很长），全文靠`.help`与旁白读全。
+    private func scopeMenu(_ count: RefinedPanelFormat.ScopeCount) -> some View {
         Menu {
             ForEach(scopeEntries, id: \.title) { entry in
                 Button {
@@ -514,28 +615,44 @@ private struct RefinedSidebar: View {
         } label: {
             // 标签里的第二段文字（计数）在 `.borderlessButton` 的菜单标签里会被丢掉：
             // 计数放到菜单外，作为同一行的普通文字。
+            // 这里不给 `.fixedSize()`：标签名可以很长，定宽会把计数顶出侧栏；
+            // 让它拿剩余宽并省略，悬停/旁白读全文（`RefinedPanelFormat.scopeDescription`）。
             Text(app.nav.scope.title)
                 .font(.system(size: 12.5, weight: .medium))
                 .lineLimit(1)
                 .truncationMode(.tail)
                 .foregroundStyle(RefinedStyle.sidebarInk2)
+                .frame(maxWidth: .infinity, alignment: .leading)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
-        .fixedSize()
-        .help("筛选范围与标签（当前\(app.nav.scope.title)，\(scopeCount) 篇）")
-        .accessibilityLabel("筛选范围，当前 \(app.nav.scope.title) \(scopeCount) 篇")
+        .help(RefinedPanelFormat.scopeDescription(title: app.nav.scope.title, count: count))
+        .accessibilityLabel(RefinedPanelFormat.scopeDescription(title: app.nav.scope.title, count: count))
     }
 
     /// 范围行：菜单 + 右侧计数。计数不进菜单标签（见 `scopeMenu`）。
-    private var scopeRow: some View {
-        HStack(spacing: 8) {
-            scopeMenu
-            Spacer(minLength: 8)
-            Text("\(scopeCount) 篇")
+    ///
+    /// 计数占最右一格且位置固定：标签变长、搜索词变长都不会把它挤走。
+    /// 搜索时数字换成命中数（`RefinedPanelFormat.scopeCount`）——
+    /// 范围总量这时和列表对不上，读起来像「搜索没生效」。
+    private func scopeRow(searchHits: Int) -> some View {
+        let isSearching = !app.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        let count = RefinedPanelFormat.scopeCount(
+            scopeTotal: scopeCount,
+            searchHits: searchHits,
+            isSearching: isSearching
+        )
+        return HStack(spacing: 8) {
+            scopeMenu(count)
+                .layoutPriority(0)
+            Text(count.text)
                 .font(.system(size: 11))
+                .monospacedDigit()
                 .foregroundStyle(RefinedStyle.sidebarInk2)
+                .lineLimit(1)
                 .fixedSize()
+                .frame(minWidth: 44, alignment: .trailing)
+                .layoutPriority(1)
         }
     }
 
@@ -722,21 +839,33 @@ private struct RefinedNoteRow: View {
 
 /// 正文列：大标题 + 常用元数据 + 引用入口，下面接现有编辑器。
 ///
-/// 标题块与编辑器同宽同位：编辑器把正文列居中排（`updateColumnLayout`），这里按同一口径
-/// 算出列宽与左缘，标题因此正好压在正文左缘上。切右栏 / 开浮层都只改可用宽，
-/// 列宽仍取 34 em 上限，正文不会重新换行。
+/// 标题块与正文同宽同位：两边都读 `EditorColumnLayout` 这一份列几何（列宽上限、居中后的
+/// 两侧留白、宽表撑开都在里面）。切右栏 / 开浮层只改可用宽，列宽仍取 34 em 上限，正文不重排。
 private struct RefinedNoteColumn: View {
     @EnvironmentObject private var app: AppState
     @Binding var showsReferencePanel: Bool
     @Binding var showsReferencePopover: Bool
-    @AppStorage("silvics.editor.outlineVisible") private var isOutlineVisible = false
+    /// 大纲页签的跳转参数（由 `RefinedNoteWindow` 持有：宽窗固定栏与窄窗浮层是同一个面板）。
+    @Binding var outlineJump: EditorOutlineJump?
+    /// 浮层里点大纲：先跳转，再收起浮层。
+    var onOutlineJump: (OutlineHeading) -> Void
+
+    /// 编辑器报上来的可见宽。与正文列几何同一份真值（外层容器宽在「一直显示滚动条」时会差一条）。
+    /// 还没报上来之前先用容器宽，首帧差不出一个像素。
+    @State private var editorViewport: CGFloat = 0
 
     var body: some View {
         VStack(spacing: 0) {
             if let note = app.current {
-                titleBlock(note)
-                columnRule
-                editor(for: note)
+                GeometryReader { proxy in
+                    let viewport = editorViewport > 1 ? editorViewport : proxy.size.width
+                    VStack(spacing: 0) {
+                        titleBlock(note, viewport: viewport)
+                        columnRule(note, viewport: viewport)
+                        editor(for: note)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                }
             } else {
                 emptyState
             }
@@ -747,13 +876,36 @@ private struct RefinedNoteColumn: View {
 
     // MARK: 标题与元数据
 
-    private var columnWidth: CGFloat? {
-        // 列宽上限关掉时正文铺满可用宽，标题块也铺满，左缘仍然对得上。
-        app.appearance.lineWidthEnabled ? app.appearance.columnCap + RefinedStyle.editorSideChrome : nil
+    /// 标题与分隔线用的列几何。与 `EditorTextView.updateColumnLayout` 同一份算术。
+    private func columnGeometry(_ note: Note, viewport: CGFloat) -> EditorColumnLayout.Geometry {
+        let width = max(1, viewport)
+        let appearance = app.appearance
+        let cap = appearance.columnCap
+        // 宽表撑开：只有列宽上限生效时才算（与编辑器一致）；正文同一份 `EditorStylePlan` 缓存。
+        let tableWidth: CGFloat = appearance.lineWidthEnabled
+            ? EditorColumnLayout.wideTableWidth(
+                blocks: EditorStylePlan.plan(for: note.body).tables,
+                text: note.body,
+                cap: cap,
+                availableWidth: EditorColumnLayout.normalTextWidth(
+                    viewport: width,
+                    cap: cap,
+                    limitsLineWidth: true
+                ),
+                wrapEnabled: EditorTextView.defaultTableWrapEnabled
+            )
+            : 0
+        return EditorColumnLayout.geometry(
+            viewport: width,
+            cap: cap,
+            limitsLineWidth: appearance.lineWidthEnabled,
+            wideTableWidth: tableWidth
+        )
     }
 
-    private func titleBlock(_ note: Note) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+    private func titleBlock(_ note: Note, viewport: CGFloat) -> some View {
+        let inset = columnGeometry(note, viewport: viewport).contentInset
+        return VStack(alignment: .leading, spacing: 10) {
             Button {
                 app.isShowingRenameSheet = true
             } label: {
@@ -774,10 +926,11 @@ private struct RefinedNoteColumn: View {
 
             metadataRow(note)
         }
-        .padding(.horizontal, RefinedStyle.textInset)
+        .padding(.leading, inset)
+        .padding(.trailing, inset)
         .padding(.top, 26)
         .padding(.bottom, 12)
-        .frame(maxWidth: columnWidth ?? .infinity, alignment: .leading)
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func metadataRow(_ note: Note) -> some View {
@@ -857,7 +1010,9 @@ private struct RefinedNoteColumn: View {
         .accessibilityLabel("\(app.backlinks.count) 处引用")
         .accessibilityIdentifier("refined-reference-entry")
         .popover(isPresented: $showsReferencePopover, arrowEdge: .bottom) {
-            ContextPanelView()
+            // 窄窗浮层与宽窗固定栏是同一个面板（精修稿 `04-窄窗查看连接.png`）。
+            // 大纲在这里点完要关掉浮层：不关的话落点在浮层背后，看不见跳到了哪里。
+            RefinedReferencePanel(onJumpHeading: { heading in onOutlineJump(heading) })
                 .frame(width: RefinedStyle.popoverSize.width, height: RefinedStyle.popoverSize.height)
         }
     }
@@ -866,34 +1021,38 @@ private struct RefinedNoteColumn: View {
         showsReferencePopover || (showsReferencePanel && !app.isNarrowWindow)
     }
 
-    /// 标题与正文之间的薄分割线，宽度与正文列一致。
-    private var columnRule: some View {
-        Rectangle()
+    /// 标题与正文之间的薄分割线，宽度与正文列一致（同一份 `EditorColumnLayout` 几何）。
+    private func columnRule(_ note: Note, viewport: CGFloat) -> some View {
+        let inset = columnGeometry(note, viewport: viewport).contentInset
+        return Rectangle()
             .fill(RefinedStyle.hair)
             .frame(height: 1)
-            .padding(.horizontal, RefinedStyle.textInset)
-            .frame(maxWidth: columnWidth ?? .infinity)
+            .padding(.horizontal, inset)
+            .frame(maxWidth: .infinity)
     }
 
     // MARK: 编辑区
 
-    /// 现有编辑器。`id(note.id)` 与四栏骨架一致：换笔记才重建，切右栏 / 开浮层都不重建。
+    /// 现有编辑器。`id(note.id)` 与四栏骨架一致：换笔记才重建，切右栏 / 开浮层 / 切页签都不重建。
     @ViewBuilder
     private func editor(for note: Note) -> some View {
         if note.type == NoteTypes.clipID {
-            ClipReaderView(note: note, isOutlineVisible: isOutlineVisible)
+            // 剪藏阅读页自带大纲栏；精修稿只用于笔记模块，剪藏不进这一条（列表 `inMainList = false`）。
+            ClipReaderView(note: note, isOutlineVisible: false)
                 .id(note.id)
         } else {
-            OutlinedEditorView(
-                editor: EditorPaneFactory.noteEditor(
-                    app: app,
-                    note: note,
-                    paperColor: RefinedStyle.paperNSColor
-                ),
-                isOutlineVisible: isOutlineVisible
-            )
-            .id(note.id)
+            noteEditor(for: note)
+                .id(note.id)
         }
+    }
+
+    /// 不用 `OutlinedEditorView`：精修稿的大纲在右栏页签里，编辑区内不再留 156 pt 的侧栏
+    /// （精修稿 `02-查看连接.png` 的正文列宽就靠这一点保持）。
+    private func noteEditor(for note: Note) -> NoteEditorView {
+        var editor = EditorPaneFactory.noteEditor(app: app, note: note, paperColor: RefinedStyle.paperNSColor)
+        editor.outlineJump = outlineJump
+        editor.onViewportWidthChange = { width in editorViewport = width }
+        return editor
     }
 
     private var emptyState: some View {

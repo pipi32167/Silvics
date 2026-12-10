@@ -2575,6 +2575,7 @@ enum DebugCapture {
         case "nav-toggle": runNavToggleSelfTest(app)
         case "refined": runRefinedWindowSelfTest(app)
         case "refined-on": runRefinedToggleSelfTest(app)
+        case "refined-panel": runRefinedPanelSelfTest(app)
         case "issue71-tab": runIssue71TabSelfTest(app)
         case "issue71-history": runIssue71HistorySelfTest(app)
         case "issue91": runIssue91SelfTest(app)
@@ -2613,6 +2614,87 @@ enum DebugCapture {
             DispatchQueue.main.async {
                 log("点击后-2s")
                 capture("nav-toggle-settled")
+            }
+        }
+    }
+
+    /// `SILVICS_SELFTEST=refined-panel`：右栏三页签的实测日志（issue #100）。
+    ///
+    /// 与 `SILVICS_REFINED_PANEL` / `SILVICS_REFINED_OUTLINE_JUMP` 配合：页签与跳转关键字由那两个
+    /// 开关摆好（跳转走页签自己的 `onJump` 闭包，与点击同一条路），这里只负责「等落定后读真值、
+    /// 按 Esc、再读一次」。判据：
+    /// - 大纲跳转后插入点落在标题区间起点、第一响应者是正文（`movesCaret` 的落点）。
+    /// - 窄窗浮层按 Esc 后浮层窗口消失，第一响应者回到正文（收起浮层不丢键盘）。
+    @MainActor
+    private static func runRefinedPanelSelfTest(_ app: AppState, after delay: TimeInterval = 4.2) {
+        @MainActor func log(_ line: String) {
+            print("[refined-panel] \(line)")
+            fflush(stdout)
+        }
+        @MainActor func mainWindow() -> NSWindow? {
+            NSApp.windows.first { $0.isVisible && $0.contentView != nil && $0.level == .normal }
+        }
+        @MainActor func editor() -> EditorTextView? {
+            mainWindow().flatMap { $0.contentView.flatMap { findEditorTextView(in: $0) } }
+        }
+        /// 浮层是 `NSPopover` 自己的窗口（`_NSPopoverWindow`），与主窗口同为 level 0。
+        @MainActor func popoverWindows() -> [NSWindow] {
+            NSApp.windows.filter { $0.isVisible && $0.className.contains("Popover") }
+        }
+        @MainActor func firstResponderName() -> String {
+            guard let responder = mainWindow()?.firstResponder else { return "nil" }
+            if responder is EditorTextView { return "EditorTextView" }
+            return String(describing: type(of: responder))
+        }
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            let body = app.current?.body ?? ""
+            let headings = EditorStylePlan.plan(for: body).spans.outline
+            guard let editor = editor(), let window = mainWindow() else {
+                log("找不到正文")
+                return
+            }
+            log("页签=\(app.aiPanel.rawValue) 窄窗=\(app.isNarrowWindow ? 1 : 0)"
+                + " 连接=反向\(app.backlinks.count)/提及\(app.mentions.count)"
+                + "/出链\(app.outgoing.count)/悬空\(app.danglingTargets.count)"
+                + " 浮层窗口=\(popoverWindows().count)"
+                + " 第一响应者=\(firstResponderName())")
+            log("大纲=\(headings.map { "\($0.title)@\($0.range.location)" })")
+            log("窗口=\(NSApp.windows.filter(\.isVisible).map { "\($0.className)/level\($0.level.rawValue)" })")
+
+            if let keyword = RefinedUI.outlineJumpKeyword,
+               let heading = headings.first(where: { $0.title.contains(keyword) }) {
+                let caret = editor.selectedRange().location
+                let ok = caret == heading.range.location && firstResponderName() == "EditorTextView"
+                log("大纲跳转 目标=\(heading.title)@\(heading.range.location) 插入点=\(caret)"
+                    + " 第一响应者=\(firstResponderName()) 判定=\(ok ? "通过" : "不通过")")
+                capture("outline-jump-after")
+            }
+
+            let popovers = popoverWindows()
+            if !popovers.isEmpty {
+                log("浮层类名=\(popovers.map(\.className))")
+                // Esc 送给浮层自己：`NSPopover` 的窗口在响应链上处理 `cancelOperation:`。
+                let target = popovers[0]
+                target.makeKey()
+                if let event = NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: target.windowNumber, context: nil,
+                    characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}",
+                    isARepeat: false, keyCode: 53
+                ) {
+                    target.sendEvent(event)
+                }
+                try? await Task.sleep(nanoseconds: 900_000_000)
+                let left = popoverWindows().count
+                log("按 Esc 后 浮层窗口=\(left) 第一响应者=\(firstResponderName())"
+                    + " 判定=\(left == 0 ? "通过" : "不通过")")
+                capture("escape-after")
+            } else {
+                log("宽窗无浮层：Esc 不适用")
+                capture("panel-state")
             }
         }
     }
