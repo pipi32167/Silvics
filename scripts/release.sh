@@ -97,6 +97,12 @@ run_tests() {
     return 0
   fi
   local log="${TMPDIR:-/tmp}/silvics-release-test.log"
+  local root
+  root="$(cd "$(dirname "$0")/.." && pwd)"
+  # 工程文件是生成物（`.gitignore` 里有 `Silvics.xcodeproj/`）：新增或删除 `.swift` 后不重跑，
+  # 这一关会对着旧的源文件列表编译，直接报 `cannot find type '...' in scope`，看起来像代码坏了。
+  # `build_app` 里那次 `xcodegen generate` 在单测之后，救不了这里，所以测试前先生成一次。
+  xcodegen generate >/dev/null || die "xcodegen generate 失败"
   say "跑单测（Debug，跳过签名）"
   # SYMROOT / OBJROOT 必须显式给，而且必须是**绝对路径**：
   # 1) 本机 `com.apple.dt.Xcode` 的 IDEBuildLocationStyle=Custom 会让
@@ -106,8 +112,6 @@ run_tests() {
   #    （`.build/SourcePackages/checkouts/GRDB.swift/.build/...`），
   #    主 target 随后报 `Unable to resolve module dependency: 'GRDB'`。
   # 3) FontInstallScriptTests 在本机同步读管道会死锁（main 上同样挂），跳过。
-  local root
-  root="$(cd "$(dirname "$0")/.." && pwd)"
   xcodebuild -project "$PROJECT" -scheme "$SCHEME" -configuration Debug \
     -destination 'platform=macOS' -derivedDataPath "$DERIVED" \
     SYMROOT="$root/$DERIVED/Build/Products" \
