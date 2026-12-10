@@ -782,12 +782,16 @@ private struct RefinedSidebar: View {
 }
 
 /// 侧栏的一行：标题最多两行、正文片段一行；选中行有底色、左缘竖线与勾。
+///
+/// 三处留白互相牵制，改一个要看另两个：竖线右缘 `6 + 3`、文字左缘 `16`（与其余行同一份
+/// 内缩，切换选中时标题不左右跳）、勾选位恒占宽（不占宽的勾会把正文宽度挤窄，长标题在
+/// 点中/取消的那一刻换行）。底色内缩 6 让竖线贴住底色左缘，上下各留 2 与行间细线分开。
 private struct RefinedNoteRow: View {
     let note: NoteSummary
     let isSelected: Bool
 
     var body: some View {
-        HStack(alignment: .top, spacing: 8) {
+        HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
                 Text(note.title)
                     .font(Tokens.serif(14, isSelected ? .semibold : .regular))
@@ -804,21 +808,23 @@ private struct RefinedNoteRow: View {
                 }
             }
             Spacer(minLength: 0)
-            if isSelected {
-                Image(systemName: "checkmark")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundStyle(RefinedStyle.sidebarBar)
-                    .padding(.top, 2)
-            }
+            // 勾始终在位，只切透明度：它一变宽，选中/取消选中时标题的可用宽度跟着变，
+            // 长标题会在切换那一刻重排。未选中时也要对旁白隐藏，否则每行都被读成「勾」。
+            Image(systemName: "checkmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(RefinedStyle.sidebarBar)
+                .padding(.top, 2)
+                .opacity(isSelected ? 1 : 0)
+                .accessibilityHidden(!isSelected)
         }
         .padding(.horizontal, 16)
-        .padding(.vertical, 9)
+        .padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background {
             if isSelected {
                 RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
                     .fill(RefinedStyle.sidebarRowSelected)
-                    .padding(.horizontal, 8)
+                    .padding(.horizontal, 6)
                     .padding(.vertical, 2)
             }
         }
@@ -827,7 +833,7 @@ private struct RefinedNoteRow: View {
                 Capsule()
                     .fill(RefinedStyle.sidebarBar)
                     .frame(width: 3, height: 26)
-                    .padding(.leading, 11)
+                    .padding(.leading, 6)
             }
         }
         .contentShape(Rectangle())
