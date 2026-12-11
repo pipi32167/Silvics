@@ -5,8 +5,8 @@ import SwiftUI
 struct SilvicsApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var app = AppState()
-    /// 新版笔记界面的试做开关。与 `RootView` 同一个键，默认关（`RefinedNoteWindowSettings`）。
-    @AppStorage(RefinedNoteWindowSettings.defaultsKey) private var refinedNoteWindowEnabled = false
+    /// 新版主窗口的开关。与 `RootView` 同一个键：没写过就是开（issue #108），显式关掉过就记住。
+    @AppStorage(RefinedNoteWindowSettings.defaultsKey) private var refinedNoteWindowEnabled = true
 
     init() {
         // 更新安装：新版本从暂存目录被启动，只做替换，不建窗口、不碰笔记库。
@@ -119,8 +119,9 @@ struct SilvicsApp: App {
 
                 Divider()
 
-                // 新版笔记界面（issue #100 试做）：只改了笔记模块的窗口。默认关，改了记住。
-                // 换根视图会换掉编辑器视图，先 `flushPendingSave()` 把还没落库的正文写进去。
+                // 新版主窗口（issue #108）：笔记、日记、待办、剪藏共用一套外壳。
+                // 没关过就是开；关掉记住，旧四栏窗口仍在。换根视图会换掉编辑器视图，
+                // 先 `flushPendingSave()` 把还没落库的正文写进去。
                 Toggle("试用新版笔记界面", isOn: Binding(
                     get: { refinedNoteWindowEnabled },
                     set: { enabled in

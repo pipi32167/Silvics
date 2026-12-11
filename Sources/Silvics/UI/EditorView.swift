@@ -3365,6 +3365,12 @@ struct NoteEditorView: NSViewRepresentable {
         textView.managesColumnWidth = !compact && !autoHeight
         textView.limitsLineWidth = clampsLineWidth
         textView.updateColumnLayout()
+        // 主题 / 深浅外观切了之后纸面要跟着变（issue #108）。重建视图会丢掉未落库的键入，
+        // 所以只改底色；不传 `paperColor` 的调用仍跟着系统 `textBackgroundColor`。
+        if let paperColor {
+            if scrollView.backgroundColor != paperColor { scrollView.backgroundColor = paperColor }
+            if textView.backgroundColor != paperColor { textView.backgroundColor = paperColor }
+        }
         context.coordinator.scrollToOutlineHeading(outlineJump)
         // 返回 / 前进：把滚动位置与插入点挪回去。同一个 id 只应用一次。
         context.coordinator.applyViewportRestore(viewportRestore)

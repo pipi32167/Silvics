@@ -90,19 +90,9 @@ struct TaskDetailBar: View {
 
     @State private var isConfirmingDelete = false
 
-    private var dueDate: Date? { TaskDate.date(fromDue: note.taskDue) }
-
-    /// 日期选择器只在有到期日时出现，`get` 才有确定的值。
-    private var dueBinding: Binding<Date> {
-        Binding(
-            get: { dueDate ?? Date() },
-            set: { app.setTaskDue(id: note.id, due: TaskDate.due(from: $0)) }
-        )
-    }
-
     var body: some View {
         HStack(spacing: Tokens.Space.md) {
-            dueControl
+            TaskDueControl(note: note)
 
             if let finished = TaskDate.finishedLabel(status: note.taskStatus, done: note.taskDone) {
                 Text(finished)
@@ -134,9 +124,27 @@ struct TaskDetailBar: View {
             Text("日记里指向它的 [[\(note.title)]] 会变成悬空引用。这个操作不能撤销。")
         }
     }
+}
 
-    @ViewBuilder
-    private var dueControl: some View {
+/// 待办的到期日控件：没有时是「设置到期日」按钮，有了就是日期选择器 + 「清除」。
+///
+/// 旧窗口的 `TaskDetailBar` 与新版窗口标题下的元数据行共用这一份：两边都写一遍，
+/// 「写哪个字段、写到哪一天」早晚会分叉。写入只走 `AppState.setTaskDue`。
+struct TaskDueControl: View {
+    @EnvironmentObject private var app: AppState
+    let note: Note
+
+    private var dueDate: Date? { TaskDate.date(fromDue: note.taskDue) }
+
+    /// 日期选择器只在有到期日时出现，`get` 才有确定的值。
+    private var dueBinding: Binding<Date> {
+        Binding(
+            get: { dueDate ?? Date() },
+            set: { app.setTaskDue(id: note.id, due: TaskDate.due(from: $0)) }
+        )
+    }
+
+    var body: some View {
         HStack(spacing: Tokens.Space.sm) {
             Text("到期")
                 .font(.system(size: Tokens.TypeScale.label.size))

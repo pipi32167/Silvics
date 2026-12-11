@@ -2671,6 +2671,20 @@ enum DebugCapture {
             log("大纲=\(headings.map { "\($0.title)@\($0.range.location)" })")
             log("窗口=\(NSApp.windows.filter(\.isVisible).map { "\($0.className)/level\($0.level.rawValue)" })")
 
+            // issue #108：切右栏页签不能重建正文。`makeCount` 是 `makeNSView` 的计数，
+            // 编辑器地址要跨页签保持不变（宽窗固定栏与窄窗浮层都是同一份面板）。
+            let madeBefore = NoteEditorView.makeCount
+            let addressBefore = "\(Unmanaged.passUnretained(editor).toOpaque())"
+            app.setAIPanel(.outline)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            app.setAIPanel(.details)
+            try? await Task.sleep(nanoseconds: 500_000_000)
+            let madeAfter = NoteEditorView.makeCount
+            let addressAfter = mainWindow()
+                .flatMap { $0.contentView.flatMap { findEditorTextView(in: $0) } }
+                .map { "\(Unmanaged.passUnretained($0).toOpaque())" } ?? "nil"
+            log("页签往返 新建编辑器=\(madeAfter - madeBefore) 编辑器不变=\(addressAfter == addressBefore ? "是" : "否")")
+
             if let keyword = RefinedUI.outlineJumpKeyword,
                let heading = headings.first(where: { $0.title.contains(keyword) }) {
                 let caret = editor.selectedRange().location
@@ -2697,7 +2711,11 @@ enum DebugCapture {
                 }
                 try? await Task.sleep(nanoseconds: 900_000_000)
                 let left = popoverWindows().count
+                let addressAfterEsc = mainWindow()
+                    .flatMap { $0.contentView.flatMap { findEditorTextView(in: $0) } }
+                    .map { "\(Unmanaged.passUnretained($0).toOpaque())" } ?? "nil"
                 log("按 Esc 后 浮层窗口=\(left) 第一响应者=\(firstResponderName())"
+                    + " 编辑器不变=\(addressAfterEsc == addressBefore ? "是" : "否")"
                     + " 判定=\(left == 0 ? "通过" : "不通过")")
                 capture("escape-after")
             } else {
@@ -2715,7 +2733,7 @@ enum DebugCapture {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
             let done = performRefinedMenuToggle()
-            let enabled = UserDefaults.standard.object(forKey: RefinedNoteWindowSettings.defaultsKey) as? Bool ?? false
+            let enabled = RefinedNoteWindowSettings.isEnabled
             print("[refined] 菜单项\(done ? "已点" : "没找到") 开关=\(enabled ? 1 : 0) 窄窗=\(app.isNarrowWindow ? 1 : 0)")
             fflush(stdout)
         }
@@ -2744,8 +2762,8 @@ enum DebugCapture {
     /// 每步打印一行状态并存一张图（`<SILVICS_CAPTURE 前缀>-<名字>.png`）。
     ///
     /// 判据：
-    /// - 开关从 0 到 1，窗口从旧版换成试用版；关掉再换回旧版；
-    /// - 窄窗前后编辑器 `NSTextView` 的地址相同（同一实例，切右栏 / 窄窗都不重建）；
+    /// - 菜单把开关切到另一条路由（新版 ↔ 旧版），窗口跟着换；
+    /// - 同一条路由内改窗口宽度不让编辑器重建（换路由本身会换实例，按路由内前后比）；
     /// - `⌘⌥A` 之后 `referencePanelRequests` +1；
     /// - 每一步正文标题与字数不变（换根视图不丢草稿）。
     @MainActor
@@ -2755,7 +2773,7 @@ enum DebugCapture {
             let editor = NSApp.windows.first { $0.isVisible && $0.contentView != nil }
                 .flatMap { $0.contentView.flatMap { findEditorTextView(in: $0) } }
             let address = editor.map { "\(Unmanaged.passUnretained($0).toOpaque())" } ?? "nil"
-            let enabled = UserDefaults.standard.object(forKey: RefinedNoteWindowSettings.defaultsKey) as? Bool ?? false
+            let enabled = RefinedNoteWindowSettings.isEnabled
             print("[refined] \(label) 开关=\(enabled ? 1 : 0) 窄窗=\(app.isNarrowWindow ? 1 : 0)"
                   + " 列表=\(app.isListPaneVisible ? 1 : 0) 请求=\(app.referencePanelRequests)"
                   + " 页签=\(app.aiPanel.rawValue) 编辑器=\(address)"
@@ -2771,15 +2789,15 @@ enum DebugCapture {
         Task { @MainActor in
             try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
 
-            // 一、默认：旧版四栏窗口。
+            // 一、默认路由：新装/没关过是新版，显式关过的是旧版。
             log("初始")
-            capture("01-off")
+            capture("01-default")
 
-            // 二、走真实菜单项打开试用：换根视图。
+            // 二、走真实菜单项切到另一条路由：换根视图。
             log("点菜单\(performRefinedMenuToggle() ? "成功" : "失败")")
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             log("打开后")
-            capture("02-on")
+            capture("02-toggled")
 
             // 三、窄窗：同一编辑器实例，侧栏收起。
             resize(900, 560)
@@ -2817,11 +2835,11 @@ enum DebugCapture {
             log("⌘⇧Q 后")
             capture("07-wide-quote")
 
-            // 八、关掉试用：回到旧版窗口，正文与选中都还在。
+            // 八、再切回来：回到另一条路由，正文与选中都还在。
             log("点菜单\(performRefinedMenuToggle() ? "成功" : "失败")")
             try? await Task.sleep(nanoseconds: 1_200_000_000)
             log("关掉后")
-            capture("08-off-again")
+            capture("08-toggled-back")
         }
     }
 

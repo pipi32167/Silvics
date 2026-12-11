@@ -42,9 +42,9 @@ struct RefinedReferencePanel: View {
                 } label: {
                     VStack(spacing: 0) {
                         HStack(spacing: 6) {
-                            Image(systemName: tab.symbolName)
+                            Image(systemName: tab.symbolName(for: app.nav.active))
                                 .font(.system(size: RefinedPanelFont.tabIconSize, weight: selected ? .semibold : .regular))
-                            Text(tab.title)
+                            Text(tab.title(for: app.nav.active))
                                 .font(RefinedPanelFont.tab(selected ? .semibold : .regular))
                         }
                         .foregroundStyle(selected ? RefinedStyle.panelAccent : RefinedStyle.panelInk2)
@@ -59,8 +59,8 @@ struct RefinedReferencePanel: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(tab.help)
-                .accessibilityLabel(tab.title)
+                .help(tab.help(for: app.nav.active))
+                .accessibilityLabel(tab.title(for: app.nav.active))
                 .accessibilityAddTraits(selected ? .isSelected : [])
                 .accessibilityIdentifier("refined-panel-tab-\(tab.rawValue)")
             }
@@ -72,11 +72,31 @@ struct RefinedReferencePanel: View {
     private var page: some View {
         switch RefinedPanelTab.tab(for: app.aiPanel) {
         case .links:
-            RefinedConnectionPage(onJumpHeading: onJumpHeading)
+            if app.nav.active == .clips {
+                RefinedClipMaterialsPage()
+            } else if let hint = journalAuxiliaryHint {
+                RefinedPanelHint(text: hint)
+            } else {
+                RefinedConnectionPage(onJumpHeading: onJumpHeading)
+            }
         case .outline:
-            RefinedOutlinePage(source: app.current?.body ?? "", onJump: onJumpHeading)
+            if let hint = journalAuxiliaryHint {
+                RefinedPanelHint(text: hint)
+            } else {
+                RefinedOutlinePage(source: app.current?.body ?? "", onJump: onJumpHeading)
+            }
         case .ai:
             AIChatPanelView()
+        }
+    }
+
+    /// 日记的待办总览与模板占满中栏：详情与大纲没有可讲的对象，给一句说明。
+    private var journalAuxiliaryHint: String? {
+        guard app.nav.active == .journal else { return nil }
+        switch app.nav.journalScope {
+        case .todos: return "待办总览占满中栏，右栏留空。"
+        case .templates: return "模板是配置页，右栏留空。"
+        case .today, .all: return nil
         }
     }
 }
@@ -368,6 +388,355 @@ private struct RefinedQuoteText: View {
                     .frame(width: 2)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+// MARK: - 剪藏资料
+
+/// 剪藏的「资料」页签：来源、阅读状态、摘要、标签与被引用。
+///
+/// 复用旧详情栏的业务动作：`updateClipSummary` / `updateClipTags` / `setClipStatus` /
+/// `retryClipSummary` / `exportClip` / `deleteClip`。这里只换排版（右栏底色、分组与字阶），
+/// 写入链路与旧窗口一致。
+private struct RefinedClipMaterialsPage: View {
+    @EnvironmentObject private var app: AppState
+
+    @State private var summaryDraft: String = ""
+    @State private var tagInput: String = ""
+    @State private var summarySaveTask: Task<Void, Never>?
+    @State private var isSummarizing = false
+    @State private var isConfirmingDelete = false
+
+    private var clip: Note? {
+        guard let note = app.current, note.type == NoteTypes.clipID else { return nil }
+        return note
+    }
+
+    var body: some View {
+        Group {
+            if let clip {
+                content(clip)
+            } else {
+                RefinedPanelHint(text: "选一篇剪藏查看来源、摘要与被引用。")
+            }
+        }
+        .onAppear { syncDraft() }
+        .onChange(of: app.current?.id) { _, _ in syncDraft() }
+        .alert("删除这篇剪藏？", isPresented: $isConfirmingDelete) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) {
+                if let clip { app.deleteClip(id: clip.id) }
+            }
+        } message: {
+            let refs = clip.map { app.clipReferenceCount(id: $0.id) } ?? 0
+            Text(refs > 0
+                 ? "有 \(refs) 篇笔记引用它，删除后这些引用会变成悬空。"
+                 : "这个操作不能撤销。")
+        }
+    }
+
+    private func syncDraft() {
+        summaryDraft = clip?.metaFields[ClipFields.summary] ?? ""
+        tagInput = ""
+    }
+
+    private func content(_ clip: Note) -> some View {
+        let meta = clip.metaFields
+        let status = ClipStatus(rawValue: meta[ClipFields.status] ?? "") ?? .unread
+        let aiState = ClipAIState(rawValue: meta[ClipFields.aiState] ?? "") ?? .pending
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 0) {
+                sourceSection(clip, status: status)
+                RefinedRowDivider()
+                summarySection(clip, aiState: aiState)
+                RefinedRowDivider()
+                tagsSection(clip)
+                RefinedRowDivider()
+                referencedSection(clip)
+                RefinedRowDivider()
+                actionsSection(clip, status: status)
+            }
+            .padding(.horizontal, 20)
+            .padding(.top, 22)
+            .padding(.bottom, 24)
+        }
+    }
+
+    // MARK: 来源与阅读状态
+
+    private func sourceSection(_ clip: Note, status: ClipStatus) -> some View {
+        let meta = clip.metaFields
+        return VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("来源")
+            sourceRow("站点", meta[ClipFields.site])
+            sourceRow("作者", meta[ClipFields.author])
+            sourceRow("发布时间", meta[ClipFields.published])
+            sourceRow("抓取时间", Self.dateText(clip.createdAt))
+            sourceRow("字数", "\(clip.body.count)")
+            if let model = meta[ClipFields.aiModel], !model.isEmpty {
+                sourceRow("整理模型", model)
+            }
+            HStack(spacing: 8) {
+                Text("阅读状态")
+                    .font(RefinedPanelFont.meta)
+                    .foregroundStyle(RefinedStyle.panelInk2)
+                Menu {
+                    ForEach(ClipStatus.allCases, id: \.self) { value in
+                        Button(value.label) { app.setClipStatus(id: clip.id, status: value) }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(status.label)
+                        Image(systemName: "chevron.down")
+                            .font(.system(size: 8, weight: .semibold))
+                    }
+                    .font(RefinedPanelFont.body)
+                    .foregroundStyle(RefinedStyle.panelInk)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .help("改阅读状态")
+                .accessibilityLabel("阅读状态：\(status.label)")
+                Spacer(minLength: 8)
+                if let raw = meta[ClipFields.url], !raw.isEmpty, let url = URL(string: raw) {
+                    Link(destination: url) {
+                        Label("原文", systemImage: "arrow.up.right.square")
+                            .font(RefinedPanelFont.body)
+                            .foregroundStyle(RefinedStyle.panelAccent)
+                    }
+                    .buttonStyle(.plain)
+                    .help("在浏览器里打开原文")
+                }
+            }
+            .padding(.top, 2)
+        }
+    }
+
+    // MARK: 摘要
+
+    private func summarySection(_ clip: Note, aiState: ClipAIState) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                sectionTitle("摘要")
+                if aiState != .done {
+                    Text(aiState.label)
+                        .font(RefinedPanelFont.meta)
+                        .padding(.horizontal, 5)
+                        .padding(.vertical, 1)
+                        .background(Capsule().fill(Color.orange.opacity(0.15)))
+                        .foregroundStyle(RefinedStyle.panelInk)
+                }
+                Spacer(minLength: 8)
+                Button {
+                    isSummarizing = true
+                    Task {
+                        let message = await app.retryClipSummary(id: clip.id)
+                        isSummarizing = false
+                        if let message { app.notify("重新整理失败：\(message)", level: .error) }
+                        summaryDraft = app.current?.metaFields[ClipFields.summary] ?? ""
+                    }
+                } label: {
+                    if isSummarizing {
+                        ProgressView().controlSize(.mini)
+                    } else {
+                        Text("重新整理")
+                            .font(RefinedPanelFont.meta)
+                            .foregroundStyle(RefinedStyle.panelAccent)
+                    }
+                }
+                .buttonStyle(.plain)
+                .disabled(isSummarizing || app.clipProvider() == nil)
+                .help(app.clipProvider() == nil ? "先在设置里配置对话模型" : "用当前模型重新生成摘要与标签")
+            }
+            TextEditor(text: $summaryDraft)
+                .font(RefinedPanelFont.body)
+                .foregroundStyle(RefinedStyle.panelInk)
+                .scrollContentBackground(.hidden)
+                .frame(minHeight: 90)
+                .padding(6)
+                .background(
+                    RoundedRectangle(cornerRadius: 7, style: .continuous)
+                        .fill(RefinedStyle.panelHover)
+                )
+                .accessibilityLabel("摘要")
+                .onChange(of: summaryDraft) { _, value in
+                    guard app.current?.id == clip.id else { return }
+                    summarySaveTask?.cancel()
+                    summarySaveTask = Task {
+                        try? await Task.sleep(nanoseconds: 600_000_000)
+                        guard !Task.isCancelled else { return }
+                        await MainActor.run {
+                            if value != clip.metaFields[ClipFields.summary] {
+                                app.updateClipSummary(id: clip.id, summary: value)
+                            }
+                        }
+                    }
+                }
+        }
+    }
+
+    // MARK: 标签
+
+    private func tagsSection(_ clip: Note) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("标签 \(clip.tagNames.count)")
+            if clip.tagNames.isEmpty {
+                Text("还没有标签。模型未配置时可以手动加。")
+                    .font(RefinedPanelFont.meta)
+                    .foregroundStyle(RefinedStyle.panelInk2)
+            } else {
+                ForEach(clip.tagNames, id: \.self) { tag in
+                    HStack(spacing: 5) {
+                        Text("#\(tag)")
+                            .font(RefinedPanelFont.body)
+                            .foregroundStyle(RefinedStyle.panelInk2)
+                        Button {
+                            app.updateClipTags(id: clip.id, tags: clip.tagNames.filter { $0 != tag })
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.system(size: 9, weight: .semibold))
+                                .foregroundStyle(RefinedStyle.panelInk2)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("移除标签 \(tag)")
+                        .help("移除标签")
+                        Spacer(minLength: 0)
+                    }
+                }
+            }
+            HStack(spacing: 6) {
+                TextField("加标签，回车确认", text: $tagInput)
+                    .textFieldStyle(.plain)
+                    .font(RefinedPanelFont.body)
+                    .foregroundStyle(RefinedStyle.panelInk)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 5)
+                    .background(
+                        RoundedRectangle(cornerRadius: 6, style: .continuous)
+                            .fill(RefinedStyle.panelHover)
+                    )
+                    .onSubmit { addTag(to: clip) }
+                Button("添加") { addTag(to: clip) }
+                    .buttonStyle(.plain)
+                    .font(RefinedPanelFont.meta)
+                    .foregroundStyle(RefinedStyle.panelAccent)
+                    .disabled(ClipTagPolicy.sanitize(tagInput) == nil)
+            }
+        }
+    }
+
+    private func addTag(to clip: Note) {
+        guard let clean = ClipTagPolicy.sanitize(tagInput) else { return }
+        app.updateClipTags(id: clip.id, tags: clip.tagNames + [clean])
+        tagInput = ""
+    }
+
+    // MARK: 被引用
+
+    private func referencedSection(_ clip: Note) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("被引用 \(app.backlinks.count)")
+            if app.backlinks.isEmpty {
+                Text("还没有笔记引用它。在概念笔记或日记里写 [[\(clip.title)]] 即可。")
+                    .font(RefinedPanelFont.meta)
+                    .foregroundStyle(RefinedStyle.panelInk2)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                ForEach(Array(app.backlinks.enumerated()), id: \.element.id) { index, backlink in
+                    Button {
+                        app.select(backlink.sourceId)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 8) {
+                            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                                Text(backlink.sourceTitle)
+                                    .font(RefinedPanelFont.itemTitle)
+                                    .foregroundStyle(RefinedStyle.panelInk)
+                                    .lineLimit(2)
+                                    .multilineTextAlignment(.leading)
+                                Spacer(minLength: 8)
+                                Image(systemName: "arrow.up.right")
+                                    .font(.system(size: RefinedPanelFont.iconSize))
+                                    .foregroundStyle(RefinedStyle.panelInk2)
+                            }
+                            let snippet = RefinedPanelFormat.snippet(backlink.snippet)
+                            if !snippet.isEmpty { RefinedQuoteText(text: snippet) }
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开来源：\(backlink.sourceTitle)")
+                    if index < app.backlinks.count - 1 { RefinedRowDivider() }
+                }
+            }
+        }
+    }
+
+    // MARK: 操作
+
+    private func actionsSection(_ clip: Note, status: ClipStatus) -> some View {
+        VStack(alignment: .leading, spacing: 10) {
+            sectionTitle("操作")
+            HStack(spacing: 12) {
+                Button(status == .unread ? "标记已读" : "标记未读") {
+                    app.setClipStatus(id: clip.id, status: status == .unread ? .read : .unread)
+                }
+                Button(status == .archived ? "取消归档" : "归档") {
+                    app.setClipStatus(id: clip.id, status: status == .archived ? .read : .archived)
+                }
+                Button("导出") { export(clip) }
+                Button("删除") { isConfirmingDelete = true }
+            }
+            .buttonStyle(.plain)
+            .font(RefinedPanelFont.meta)
+            .foregroundStyle(RefinedStyle.panelAccent)
+        }
+    }
+
+    private func export(_ clip: Note) {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = ClipExport.fileName(for: clip)
+        panel.allowedContentTypes = [.init(filenameExtension: "md") ?? .plainText]
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        do {
+            try app.exportClip(id: clip.id, to: url)
+            app.notify("已导出到 \(url.lastPathComponent)", level: .success)
+        } catch {
+            app.notify("导出失败：\(error.localizedDescription)", level: .error)
+        }
+    }
+
+    // MARK: 行
+
+    private func sectionTitle(_ text: String) -> some View {
+        Text(text)
+            .font(RefinedPanelFont.sectionTitle)
+            .foregroundStyle(RefinedStyle.panelInk)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder
+    private func sourceRow(_ label: String, _ value: String?) -> some View {
+        if let value, !value.isEmpty {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text(label)
+                    .font(RefinedPanelFont.meta)
+                    .foregroundStyle(RefinedStyle.panelInk2)
+                    .frame(width: 62, alignment: .leading)
+                Text(value)
+                    .font(RefinedPanelFont.body)
+                    .foregroundStyle(RefinedStyle.panelInk)
+                    .textSelection(.enabled)
+                    .lineLimit(2)
+            }
+        }
+    }
+
+    private static func dateText(_ ms: Int64) -> String {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
     }
 }
 

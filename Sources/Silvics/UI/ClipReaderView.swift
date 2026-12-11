@@ -11,6 +11,12 @@ struct ClipReaderView: View {
     @EnvironmentObject private var app: AppState
     let note: Note
     var isOutlineVisible = false
+    /// 是否画顶部的来源条。新版窗口把来源与「原文 / 编辑正文」搬到标题块，这里只留正文。
+    var showsSourceBar = true
+    /// 纸面底色。nil 用系统的 `textBackgroundColor`（旧窗口中栏）。
+    var paperColor: NSColor? = nil
+    /// 正文可见宽（新版窗口的标题块按它与正文共用列几何）。
+    var onViewportWidthChange: ((CGFloat) -> Void)? = nil
 
     private var meta: [String: String] { note.metaFields }
     private var site: String { meta[ClipFields.site] ?? "" }
@@ -20,8 +26,10 @@ struct ClipReaderView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            metaBar
-            Divider()
+            if showsSourceBar {
+                metaBar
+                Divider()
+            }
             OutlinedEditorView(editor: editor, isOutlineVisible: isOutlineVisible)
                 .id("\(note.id)-\(app.isEditingClipBody)")
         }
@@ -98,7 +106,9 @@ struct ClipReaderView: View {
             onRequestNewNote: nil,
             onOpenLink: { _ in },
             onCompletionVisibilityChange: { _ in },
-            onTextSelection: { text in app.captureAutoQuote(text) }
+            paperColor: paperColor,
+            onTextSelection: { text in app.captureAutoQuote(text) },
+            onViewportWidthChange: onViewportWidthChange
         )
     }
 }
