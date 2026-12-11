@@ -1410,31 +1410,37 @@ private struct RefinedModuleColumn: View {
         )
     }
 
-    /// 大标题：日记按日期排版，其余用笔记标题。日志与待办的标题也能点开改名（描述符允许时）。
+    /// 大标题：日记按日期排版，其余用笔记标题。
     private func displayTitle(_ note: Note) -> String {
         note.type == NoteTypes.journalID ? RefinedPanelFormat.journalTitle(day: note.title) : note.title
+    }
+
+    private func titleText(_ note: Note) -> some View {
+        Text(displayTitle(note))
+            .font(Tokens.serif(RefinedStyle.titleSize, .semibold))
+            .foregroundStyle(RefinedStyle.ink)
+            .multilineTextAlignment(.leading)
+            .lineSpacing(5)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private func titleBlock(_ note: Note, viewport: CGFloat) -> some View {
         let inset = columnGeometry(note, viewport: viewport).contentInset
         return VStack(alignment: .leading, spacing: 10) {
-            Button {
-                app.isShowingRenameSheet = true
-            } label: {
-                Text(displayTitle(note))
-                    .font(Tokens.serif(RefinedStyle.titleSize, .semibold))
-                    .foregroundStyle(RefinedStyle.ink)
-                    .multilineTextAlignment(.leading)
-                    .lineSpacing(5)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+            if note.noteType.titleEditable {
+                Button {
+                    app.isShowingRenameSheet = true
+                } label: {
+                    titleText(note).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("重命名…")
+                .accessibilityLabel("标题：\(displayTitle(note))")
+                .accessibilityHint("重命名")
+            } else {
+                titleText(note).accessibilityAddTraits(.isHeader)
             }
-            .buttonStyle(.plain)
-            .disabled(!note.noteType.titleEditable)
-            .help(note.noteType.titleEditable ? "重命名…" : "日记的标题就是日期，不能改。")
-            .accessibilityLabel("标题：\(displayTitle(note))")
-            .accessibilityHint(note.noteType.titleEditable ? "重命名" : "")
 
             metadataRow(note)
         }
