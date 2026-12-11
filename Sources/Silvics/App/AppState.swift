@@ -100,6 +100,8 @@ final class AppState: ObservableObject {
     @Published var clipSettings = ClipSettings.load()
     /// 保存剪藏时下载正文图片的通道。单测换成假 HTTP，不联网。
     var clipImageFetcher: any ClipImageFetching = URLSessionClipImageFetcher()
+    /// 更新协调者。设置页读它，退出时由 AppDelegate 问它要不要安装。
+    let updates = AppUpdateCoordinator()
 
     // MARK: - AI 提问
 
@@ -327,6 +329,14 @@ final class AppState: ObservableObject {
         }
         // 启动就查一次：不缓存「未安装」的结论，装完字体重启也能立刻用上。
         Task { await refreshFontAvailability(force: true) }
+        updates.savePendingEdits = { [weak self] in self?.flushPendingSave() ?? false }
+        updates.requestTermination = { NSApp.terminate(nil) }
+        updates.start()
+        // 这份 App 能起来，就说明上一次安装的重启验收过了：删掉留在它旁边的恢复备份。
+        // 安装那一刻不删，因为那时还没有任何证据证明新版本能启动。
+        Task.detached(priority: .utility) {
+            AppUpdateInstaller.removeSettledRecoveryBackups()
+        }
     }
 
     /// 启动自愈：先把库里已有内容补写一份到当前 vault（当前目录空了才写），再从 vault 重建缺失的东西。
@@ -1501,11 +1511,15 @@ final class AppState: ObservableObject {
     }
 
     /// 立即落库。切换笔记、失焦、退出时调用。
-    func flushPendingSave() {
+    ///
+    /// 返回 `false` 表示真的写失败了。更新安装前要靠它判断「能不能动 App」：
+    /// 没存进去就不替换、不退出，避免把用户刚敲的字留在旧进程的内存里。
+    @discardableResult
+    func flushPendingSave() -> Bool {
         saveTask?.cancel()
         saveTask = nil
-        guard var note = current else { return }
-        guard note.body != lastSavedBody else { return }
+        guard var note = current else { return true }
+        guard note.body != lastSavedBody else { return true }
         note.body = current?.body ?? note.body
         do {
             let saved = try repo.save(note)
@@ -1525,8 +1539,10 @@ final class AppState: ObservableObject {
             }
             refreshMentionGroups()
             refreshJournalLists()
+            return true
         } catch {
             notify("保存失败：\(error.localizedDescription)", level: .error)
+            return false
         }
     }
 

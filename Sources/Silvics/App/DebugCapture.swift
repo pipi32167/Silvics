@@ -12,6 +12,9 @@ import SwiftUI
 /// - `SILVICS_CAPTURE=/tmp/reports/x.png`：图片路径前缀。有多个可见窗口时追加 `-1`、`-2`。
 /// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note|keys-demo|websearch-demo|status-notice`：启动后直接打开对应面板，便于截取。
 /// - `SILVICS_WEBSEARCH_PROBE=1`：启动后真跑一次设置页的「试一次检索」，结果落地再截图。
+/// - `SILVICS_UPDATE_STATE=idle|checking|current|available|downloading|ready|error`：关于页更新区的状态。
+/// - `SILVICS_UPDATE_AUTO=1`：取证时把自动更新开关摆成开启。
+/// - `SILVICS_UPDATE_VERSION=0.18.0`：取证时发现的版本号（默认当前版本 patch + 1）。
 /// - `SILVICS_NOTICE_LEVEL=success|info|warning|error`：`SILVICS_SHOW=status-notice` 时摆哪一级的提示（这一场景不自动消失）。
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
@@ -278,6 +281,11 @@ enum DebugCapture {
                 print("[merge-demo] 结果：\(app.mergePreviousTodos())")
             }
         }
+
+        // `SILVICS_UPDATE_STATE=…`：仅摆状态，不联网、不下载、不写设置。
+        // 必须放在开设置窗之前：macOS 的 Toggle 用自定义 Binding 时不会在窗外状态变化后
+        // 重画开关位置，先摆状态才能让截图里的「自动更新」开关与 coordinator 一致。
+        seedUpdateDemoState(app)
 
         // 离屏通道没有窗口可挂 sheet：面板类钩子跳过，其余（日记、列表、表格演示）照旧。
         if offscreen, let showPanel, sheetPanels.contains(showPanel) {
@@ -5480,6 +5488,39 @@ enum DebugCapture {
             try? await Task.sleep(nanoseconds: UInt64(renderDelay * 1_000_000_000))
             captureAll(to: path)
         }
+    }
+
+    /// 仅用于取证：摆出关于页更新区的各个状态。
+    ///
+    /// 只看 `SILVICS_UPDATE_STATE`，其余取值不动。`AUTO` 只改内存里的开关，
+    /// 不调用 `setAutoUpdateEnabled`，避免把取证偏好写进真实 UserDefaults。
+    @MainActor
+    private static func seedUpdateDemoState(_ app: AppState) {
+        guard let raw = ProcessInfo.processInfo.environment["SILVICS_UPDATE_STATE"] else { return }
+        let auto = ProcessInfo.processInfo.environment["SILVICS_UPDATE_AUTO"] == "1"
+        let current = app.updates.currentVersion
+        let preview = ProcessInfo.processInfo.environment["SILVICS_UPDATE_VERSION"]
+            .flatMap(AppUpdateVersion.init) ?? AppUpdateVersion(
+                major: current.major,
+                minor: current.minor,
+                patch: current.patch + 1
+            )!
+        let release = AppUpdateRelease.debugPreview(version: preview)
+        let phase: AppUpdatePhase
+        switch raw {
+        case "checking": phase = .checking
+        case "current": phase = .upToDate(current)
+        case "available": phase = .available(release)
+        case "downloading": phase = .downloading(release)
+        case "ready": phase = .ready(release, automatic: auto)
+        case "error":
+            phase = .failed(AppUpdateFailure(
+                message: "下载失败：网络请求失败（已超时）。当前版本仍可使用。",
+                release: release
+            ))
+        default: phase = .idle
+        }
+        app.updates.seedDebugPhase(phase, autoEnabled: auto, downloadProgress: raw == "downloading" ? 0.42 : nil)
     }
 
     /// 仅用于取证：`SILVICS_SETTINGS_SCROLL=<0…1>` 把设置窗详页滚到给定比例。

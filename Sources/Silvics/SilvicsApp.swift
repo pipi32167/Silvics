@@ -1,3 +1,4 @@
+import Foundation
 import SwiftUI
 
 @main
@@ -8,6 +9,10 @@ struct SilvicsApp: App {
     @AppStorage(RefinedNoteWindowSettings.defaultsKey) private var refinedNoteWindowEnabled = false
 
     init() {
+        // 更新安装：新版本从暂存目录被启动，只做替换，不建窗口、不碰笔记库。
+        if let planPath = AppUpdateInstaller.applyPlanPath(from: CommandLine.arguments) {
+            exit(AppUpdateInstaller.applyFromCommandLine(planPath: planPath))
+        }
         #if DEBUG
         // 仅 DEBUG：`SILVICS_INVERT_DRILL=<dir>` 跑保存链路倒转的两次启动演练，跑完就退出。
         InvertDrill.runIfRequested()
@@ -241,7 +246,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationWillTerminate(_ notification: Notification) {
         MainActor.assumeIsolated {
-            app?.flushPendingSave()
+            guard let app else { return }
+            // 先保存再决定装不装。保存失败就不替换 App，旧进程照常退出。
+            let saved = app.flushPendingSave()
+            app.updates.installAutomaticUpdateOnQuit(saved: saved)
         }
     }
 
