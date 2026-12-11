@@ -51,14 +51,11 @@ struct NewNoteSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.lg) {
-            Text(isTask ? "新待办" : "新笔记")
-                .font(FormTypography.title)
-                .accessibilityAddTraits(.isHeader)
+            FormHeader(title: isTask ? "新待办" : "新笔记")
 
             kindPicker
 
-            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                Text("标题").font(FormTypography.label).accessibilityHidden(true)
+            FormField("标题") {
                 TextField("标题", text: $title, prompt: Text(isTask ? "确认 PG 版本" : "稀疏重复优于集中突击"))
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("标题")
@@ -90,6 +87,7 @@ struct NewNoteSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(commitTitle) { commit() }
                     .keyboardShortcut(.defaultAction)
+                    .formPrimaryAction()
                     .disabled(!canCreate)
                     .accessibilityIdentifier("new-note-commit")
             }
@@ -125,9 +123,7 @@ struct NewNoteSheet: View {
             }
 
             HStack(spacing: Tokens.Space.md) {
-                Text("状态")
-                    .font(FormTypography.label)
-                    .accessibilityHidden(true)
+                FormFieldLabel("状态")
                 Picker("状态", selection: $status) {
                     ForEach(openStatuses, id: \.self) { value in
                         Text(value.label).tag(value)
@@ -192,10 +188,7 @@ struct NewNoteSheet: View {
 
     /// 任务模板下拉。默认「空白」：没有任务模板时正文为空，只写 frontmatter。
     private var templatePicker: some View {
-        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-            Text("模板")
-                .font(FormTypography.label)
-                .accessibilityHidden(true)
+        FormField("模板") {
             Picker("模板", selection: $templateName) {
                 Text("空白").tag("")
                 ForEach(templates) { template in
@@ -207,10 +200,7 @@ struct NewNoteSheet: View {
             .accessibilityLabel("模板")
             .accessibilityIdentifier("new-task-template")
 
-            Text("模板正文原样进正文，里面的待办行属于这条待办自己。")
-                .font(FormTypography.label)
-                .foregroundStyle(Tokens.ink2)
-                .fixedSize(horizontal: false, vertical: true)
+            FormNote("模板正文原样进正文，里面的待办行属于这条待办自己。")
         }
     }
 

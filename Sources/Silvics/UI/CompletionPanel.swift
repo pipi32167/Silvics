@@ -138,10 +138,10 @@ private struct CompletionList: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous))
         .overlay(
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .strokeBorder(Color.primary.opacity(0.12), lineWidth: 1)
+            RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
+                .strokeBorder(Tokens.hair, lineWidth: 1)
         )
     }
 
@@ -165,11 +165,12 @@ private struct CompletionList: View {
         HStack(spacing: 8) {
             Image(systemName: symbolName(item))
                 .font(.system(size: CompletionMetrics.iconSize))
-                .foregroundStyle(item.isCreate ? Color.accentColor : Color.secondary)
+                .foregroundStyle(item.isCreate ? Tokens.accent : Tokens.ink2)
                 .frame(width: 16)
 
             Text(createLabel(item))
                 .font(.system(size: CompletionMetrics.titleSize))
+                .foregroundStyle(Tokens.ink)
                 .lineLimit(1)
                 .truncationMode(.middle)
 
@@ -179,7 +180,7 @@ private struct CompletionList: View {
                 if item.backlinkCount > 0 {
                     Text("\(item.backlinkCount)")
                         .font(.system(size: CompletionMetrics.metaSize).monospacedDigit())
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Tokens.ink3)
                 }
                 if item.isClip {
                     // 徽标：剪藏只是被引用的一份资料，不是概念笔记。
@@ -192,7 +193,7 @@ private struct CompletionList: View {
                 } else {
                     Text(item.status.label)
                         .font(.system(size: CompletionMetrics.captionSize))
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Tokens.ink3)
                 }
             }
         }
@@ -200,8 +201,11 @@ private struct CompletionList: View {
         .frame(height: CompletionMetrics.rowHeight)
         .background(
             RoundedRectangle(cornerRadius: 6, style: .continuous)
-                .fill(isSelected ? Color.accentColor.opacity(0.16) : Color.clear)
+                .fill(isSelected ? Tokens.selectedFill : Color.clear)
         )
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel(createLabel(item))
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
     }
 }
 

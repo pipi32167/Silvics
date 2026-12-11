@@ -176,9 +176,7 @@ struct NewClipSheet: View {
     // MARK: - 顶部
 
     private var header: some View {
-        Text(phase == .preview ? "检查剪藏" : "新建剪藏")
-            .font(FormTypography.title)
-            .accessibilityAddTraits(.isHeader)
+        FormHeader(title: phase == .preview ? "检查剪藏" : "新建剪藏")
     }
 
     // MARK: - 输入
@@ -193,8 +191,7 @@ struct NewClipSheet: View {
             .labelsHidden()
 
             if isPasteMode {
-                VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                    Text("标题（可选）").font(FormTypography.label).accessibilityHidden(true)
+                FormField("标题（可选）") {
                     TextField("标题（可选）", text: $pastedTitle, prompt: Text("留空时从正文拟定"))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("标题（可选）")
@@ -202,15 +199,13 @@ struct NewClipSheet: View {
                         .focused($focusedField, equals: .pastedTitle)
                         .task { await focusMountedField(.pastedTitle) }
                 }
-                VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                    Text("正文").font(FormTypography.label).accessibilityHidden(true)
+                FormField("正文") {
                     contentEditor("正文", text: $pastedBody, field: .pastedBody, height: 170)
                     if let fallbackNote { FormFeedback(text: fallbackNote) }
                     if let errorText { FormFeedback(text: errorText, kind: .warning) }
                 }
             } else {
-                VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                    Text("网页地址").font(FormTypography.label).accessibilityHidden(true)
+                FormField("网页地址") {
                     TextField("网页地址", text: $urlText, prompt: Text("https://…"))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("网页地址")
@@ -247,9 +242,7 @@ struct NewClipSheet: View {
                     }
                 }
 
-                Text("可拖入网址或 Markdown、TXT、HTML、PDF 文件。")
-                    .font(FormTypography.detail)
-                    .foregroundStyle(Tokens.ink2)
+                FormNote("可拖入网址或 Markdown、TXT、HTML、PDF 文件。")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -277,8 +270,7 @@ struct NewClipSheet: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                Text("标题").font(FormTypography.label).accessibilityHidden(true)
+            FormField("标题") {
                 TextField("标题", text: $previewTitle)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("标题")
@@ -300,13 +292,11 @@ struct NewClipSheet: View {
                 }
             }
 
-            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                Text("摘要").font(FormTypography.label).accessibilityHidden(true)
+            FormField("摘要") {
                 contentEditor("摘要", text: $previewSummary, field: .summary, height: 145)
             }
 
-            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                Text("标签").font(FormTypography.label).accessibilityHidden(true)
+            FormField("标签") {
                 if !previewTags.isEmpty {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 130), alignment: .leading)], alignment: .leading) {
                         ForEach(previewTags, id: \.self) { tag in
@@ -363,6 +353,7 @@ struct NewClipSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(isPasteMode ? "整理正文" : "抓取并整理") { startImport() }
                     .keyboardShortcut(.defaultAction)
+                    .formPrimaryAction()
                     .disabled(!canIngest)
             case .working:
                 Button("取消") { dismiss() }
@@ -375,6 +366,7 @@ struct NewClipSheet: View {
                     .disabled(!hasPreviewTitle || isSaving)
                 Button("保存") { Task { await save(useAI: true) } }
                     .keyboardShortcut(.defaultAction)
+                    .formPrimaryAction()
                     .disabled(!hasPreviewTitle || isSaving)
             }
         }

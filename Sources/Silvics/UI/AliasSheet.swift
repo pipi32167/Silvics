@@ -10,89 +10,90 @@ struct AliasSheet: View {
     @FocusState private var inputFocused: Bool
 
     private var title: String { app.current?.title ?? "" }
+    private var trimmed: String { input.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("别名")
-                .font(.system(size: 15, weight: .semibold))
-            Text("《\(title)》")
-                .font(.system(size: 11.5))
-                .foregroundStyle(.secondary)
-                .lineLimit(2)
+        VStack(alignment: .leading, spacing: Tokens.Space.lg) {
+            FormHeader(title: "别名", detail: title.isEmpty ? "还没有选中笔记" : "《\(title)》")
 
             Divider()
 
             if app.aliases.isEmpty {
-                Text("还没有别名。加上同义说法，正文写到它时也会提示建立引用。")
-                    .font(.system(size: 11))
-                    .foregroundStyle(.tertiary)
-                    .fixedSize(horizontal: false, vertical: true)
+                FormNote("还没有别名。加上同义说法，正文写到它时也会提示建立引用。")
             } else {
                 ScrollView {
-                    VStack(alignment: .leading, spacing: 4) {
+                    VStack(alignment: .leading, spacing: Tokens.Space.xs) {
                         ForEach(app.aliases, id: \.self) { alias in
-                            HStack(spacing: 8) {
-                                Image(systemName: "tag")
-                                    .font(.system(size: 9))
-                                    .foregroundStyle(.secondary)
-                                Text(alias)
-                                    .font(.system(size: 12))
-                                Spacer()
-                                Button {
-                                    app.removeAlias(alias)
-                                } label: {
-                                    Image(systemName: "minus.circle")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(.secondary)
-                                }
-                                .buttonStyle(.plain)
-                                .help("删除这个别名")
-                            }
-                            .padding(.vertical, 4)
-                            .padding(.horizontal, 8)
-                            .background(
-                                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                                    .fill(Color.primary.opacity(0.04))
-                            )
+                            row(alias)
                         }
                     }
                 }
             }
 
-            HStack(spacing: 6) {
-                TextField("加一个别名，例如「遗忘规律」", text: $input)
-                    .textFieldStyle(.roundedBorder)
-                    .font(.system(size: 12))
-                    .focused($inputFocused)
-                    .onSubmit { add() }
-                Button("添加") { add() }
-                    .disabled(input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            }
-
-            if let errorMessage {
-                Text(errorMessage)
-                    .font(.system(size: 10.5))
-                    .foregroundStyle(.orange)
-                    .fixedSize(horizontal: false, vertical: true)
+            FormField("加一个别名") {
+                HStack(spacing: Tokens.Space.sm) {
+                    TextField("加一个别名", text: $input, prompt: Text("例如「遗忘规律」"))
+                        .textFieldStyle(.roundedBorder)
+                        .font(FormTypography.field)
+                        .accessibilityLabel("加一个别名")
+                        .focused($inputFocused)
+                        .onSubmit { add() }
+                    Button("添加") { add() }
+                        .disabled(trimmed.isEmpty)
+                        .accessibilityIdentifier("alias-add")
+                }
+                if let errorMessage {
+                    FormFeedback(text: errorMessage, kind: .warning)
+                }
             }
 
             Spacer(minLength: 0)
 
-            HStack {
-                Spacer()
+            Divider()
+
+            SheetActions {
                 Button("完成") { dismiss() }
                     .keyboardShortcut(.defaultAction)
+                    .formPrimaryAction()
             }
         }
-        .padding(20)
+        .padding(Tokens.Space.xl)
         .frame(width: 420, height: 380)
+        .background(Tokens.panel)
         .onAppear { inputFocused = true }
     }
 
+    private func row(_ alias: String) -> some View {
+        HStack(spacing: Tokens.Space.sm) {
+            Image(systemName: "tag")
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
+                .accessibilityHidden(true)
+            Text(alias)
+                .font(FormTypography.field)
+                .foregroundStyle(Tokens.ink)
+                .lineLimit(1)
+                .help(alias)
+            Spacer(minLength: 0)
+            Button {
+                app.removeAlias(alias)
+            } label: {
+                Image(systemName: "minus.circle")
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
+            }
+            .buttonStyle(.plain)
+            .help("删除这个别名")
+            .accessibilityLabel("删除别名 \(alias)")
+        }
+        .padding(.vertical, Tokens.Space.xs)
+        .padding(.horizontal, Tokens.Space.md)
+        .background(Tokens.rail, in: RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous))
+    }
+
     private func add() {
-        let name = input.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !name.isEmpty else { return }
-        errorMessage = app.addAlias(name)
+        guard !trimmed.isEmpty else { return }
+        errorMessage = app.addAlias(trimmed)
         if errorMessage == nil { input = "" }
     }
 }

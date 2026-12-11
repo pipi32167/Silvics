@@ -19,12 +19,9 @@ struct BackdateJournalSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.lg) {
-            Text("补记日记")
-                .font(FormTypography.title)
-                .accessibilityAddTraits(.isHeader)
+            FormHeader(title: "补记日记")
 
-            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                Text("日期").font(FormTypography.label).accessibilityHidden(true)
+            FormField("日期") {
                 HStack(spacing: Tokens.Space.md) {
                     DatePicker("日期", selection: $selection, in: ...Date(), displayedComponents: .date)
                         .labelsHidden()
@@ -47,6 +44,7 @@ struct BackdateJournalSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button(confirmTitle) { commit() }
                     .keyboardShortcut(.defaultAction)
+                    .formPrimaryAction()
                     .accessibilityIdentifier("backdate-confirm")
             }
         }
