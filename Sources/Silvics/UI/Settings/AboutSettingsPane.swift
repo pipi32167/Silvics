@@ -15,7 +15,12 @@ struct AboutSettingsPane: View {
     }
 
     private var dataDirectory: URL? {
-        try? AppDatabase.defaultDirectory()
+        // 显示真正在用的库目录：取证与测试把 `SILVICS_DB` 指到沙箱时，
+        // 这一行不能再写死默认位置，否则截图与实际的隔离状态对不上。
+        if let path = app.databasePath {
+            return URL(fileURLWithPath: path).deletingLastPathComponent()
+        }
+        return try? AppDatabase.defaultDirectory()
     }
 
     private var clipStats: (count: Int, chars: Int) {
@@ -52,6 +57,8 @@ struct AboutSettingsPane: View {
                 }
                 .padding(.vertical, 4)
             }
+
+            UpdateSettingsSection(updates: app.updates)
 
             Section("数据") {
                 VStack(alignment: .leading, spacing: 4) {
