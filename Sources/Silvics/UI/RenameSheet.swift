@@ -18,12 +18,9 @@ struct RenameSheet: View {
         let occurrenceCount = impact.reduce(0) { $0 + $1.occurrences }
 
         return VStack(alignment: .leading, spacing: Tokens.Space.lg) {
-            Text("重命名")
-                .font(FormTypography.title)
-                .accessibilityAddTraits(.isHeader)
+            FormHeader(title: "重命名")
 
-            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
-                Text("新标题").font(FormTypography.label).accessibilityHidden(true)
+            FormField("新标题") {
                 TextField("新标题", text: $title)
                     .textFieldStyle(.roundedBorder)
                     .accessibilityLabel("新标题")
@@ -37,7 +34,8 @@ struct RenameSheet: View {
             if !impact.isEmpty {
                 VStack(alignment: .leading, spacing: Tokens.Space.sm) {
                     Text("正文会跟着改：\(occurrenceCount) 处引用，\(impact.count) 篇笔记")
-                        .font(FormTypography.label)
+                        .font(FormTypography.section)
+                        .foregroundStyle(Tokens.ink)
 
                     ScrollView {
                         VStack(alignment: .leading, spacing: Tokens.Space.xs) {
@@ -56,7 +54,7 @@ struct RenameSheet: View {
                                 .padding(.horizontal, Tokens.Space.md)
                                 .background(
                                     RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
-                                        .fill(Color.primary.opacity(0.04))
+                                        .fill(Tokens.rail)
                                 )
                             }
                         }
@@ -65,10 +63,7 @@ struct RenameSheet: View {
                 }
             }
 
-            Text("旧标题会自动成为别名，别处写旧标题仍然能连到这条笔记。")
-                .font(FormTypography.detail)
-                .foregroundStyle(Tokens.ink2)
-                .fixedSize(horizontal: false, vertical: true)
+            FormNote("旧标题会自动成为别名，别处写旧标题仍然能连到这条笔记。")
 
             Divider()
 
@@ -77,6 +72,7 @@ struct RenameSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("重命名") { commit() }
                     .keyboardShortcut(.defaultAction)
+                    .formPrimaryAction()
                     .disabled(!canSubmit)
             }
         }

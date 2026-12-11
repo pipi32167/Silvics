@@ -3,10 +3,9 @@ import SwiftUI
 
 struct RootView: View {
     @EnvironmentObject private var app: AppState
-    /// 新版笔记界面的试做开关（`视图 → 试用新版笔记界面`）。与菜单同一个键，默认关。
-    @AppStorage(RefinedNoteWindowSettings.defaultsKey) private var refinedNoteWindowEnabled = false
-    /// 窗口实际外观。试做只做了浅色配色，深色下回落到旧窗口。
-    @Environment(\.colorScheme) private var colorScheme
+    /// 新版主窗口的开关（`视图 → 试用新版笔记界面`）。与菜单同一个键：没写过就是开（issue #108），
+    /// 显式关掉过就记住，旧的四栏骨架仍然可回。
+    @AppStorage(RefinedNoteWindowSettings.defaultsKey) private var refinedNoteWindowEnabled = true
 
     var body: some View {
         GeometryReader { geo in
@@ -19,13 +18,6 @@ struct RootView: View {
                 }
                 .onChange(of: geo.size.width) { _, width in
                     app.setWindowWidth(width)
-                }
-                .onChange(of: refinedNoteWindowEnabled) { _, enabled in
-                    guard enabled, colorScheme == .dark else { return }
-                    app.notify(
-                        "新版笔记界面目前只有浅色配色：深色外观下仍显示旧版，切到浅色后自动生效。",
-                        level: .info
-                    )
                 }
         }
         .sheet(isPresented: $app.isShowingNewNote) {
@@ -65,15 +57,10 @@ struct RootView: View {
         }
     }
 
-    /// 主界面。停在笔记模块、试用开关开着（或 DEBUG 取证强制开）、外观不深的时候换成
-    /// `RefinedNoteWindow`；其余模块、深色外观与旧版路径仍是下面这套四栏骨架。
-    ///
-    /// 深色回落是明确的限制，不是缺陷：`RefinedStyle` 只有浅色一套色值，而 `Tokens` 按
-    /// `NSApp.effectiveAppearance` 解析，硬用会得到「浅色纸面 + 深色卡片」的混排。
+    /// 主界面。开关打开（或 DEBUG 取证强制开）时四个模块都走 `RefinedNoteWindow`；
+    /// 显式关掉开关仍回到下面这套四栏骨架，旧路径一直都在。
     private var usesRefinedNoteWindow: Bool {
-        guard app.nav.active == .notes else { return false }
-        guard refinedNoteWindowEnabled || RefinedUI.isForcedByEnvironment else { return false }
-        return colorScheme != .dark
+        refinedNoteWindowEnabled || RefinedUI.isForcedByEnvironment
     }
 
     @ViewBuilder
@@ -402,7 +389,7 @@ private struct EditorPane: View {
                 }
 
                 if note.type == NoteTypes.journalID {
-                    journalActions
+                    JournalTitleActions()
                 }
 
                 if !app.aliases.isEmpty {
@@ -477,34 +464,6 @@ private struct EditorPane: View {
         .alignmentGuide(.firstTextBaseline) { $0[VerticalAlignment.center] + 4 }
     }
 
-    /// 日记专用：把上一篇的未完成项并进同名段、选下次新建的模板。
-    private var journalActions: some View {
-        HStack(spacing: 2) {
-            Button {
-                app.mergePreviousTodos()
-            } label: {
-                Label("融合", systemImage: "arrow.down.to.line")
-                    .font(.system(size: 11))
-            }
-            .buttonStyle(.borderless)
-            .help("把上一个有日记的日子的未完成待办并进同名段。")
-            .accessibilityIdentifier("journal-merge")
-
-            Button {
-                app.applyScope(.journal(.templates))
-            } label: {
-                Label("模板", systemImage: "square.grid.2x2")
-                    .font(.system(size: 11))
-            }
-            .buttonStyle(.borderless)
-            .help("勾选下一次新建日记要用的模板。已有日记正文不受影响。")
-            .accessibilityIdentifier("journal-templates")
-        }
-        .foregroundStyle(.secondary)
-        .labelStyle(.titleAndIcon)
-        .controlSize(.small)
-    }
-
     /// 剪藏用阅读状态，不用成熟度。
     private func clipStatusLabel(_ note: Note) -> some View {
         let status = ClipStatus(rawValue: note.metaFields[ClipFields.status] ?? "") ?? .unread
@@ -577,6 +536,40 @@ private struct EditorPane: View {
         case .tasks:
             return "选一条待办，或按 ⌘N 新建"
         }
+    }
+}
+
+/// 日记标题旁的常用动作：把上一篇的未完成项并进同名段、选下次新建的模板。
+///
+/// 旧窗口的编辑区头部与新版窗口的标题块共用这一份：两处各写一遍，文案与落点早晚会对不上。
+struct JournalTitleActions: View {
+    @EnvironmentObject private var app: AppState
+
+    var body: some View {
+        HStack(spacing: 2) {
+            Button {
+                app.mergePreviousTodos()
+            } label: {
+                Label("融合", systemImage: "arrow.down.to.line")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(.borderless)
+            .help("把上一个有日记的日子的未完成待办并进同名段。")
+            .accessibilityIdentifier("journal-merge")
+
+            Button {
+                app.applyScope(.journal(.templates))
+            } label: {
+                Label("模板", systemImage: "square.grid.2x2")
+                    .font(.system(size: 11))
+            }
+            .buttonStyle(.borderless)
+            .help("勾选下一次新建日记要用的模板。已有日记正文不受影响。")
+            .accessibilityIdentifier("journal-templates")
+        }
+        .foregroundStyle(.secondary)
+        .labelStyle(.titleAndIcon)
+        .controlSize(.small)
     }
 }
 

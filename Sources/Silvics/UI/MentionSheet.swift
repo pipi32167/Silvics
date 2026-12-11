@@ -64,13 +64,10 @@ struct MentionSheet: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.md) {
-            Text("未链接提及")
-                .font(FormTypography.title)
-                .accessibilityAddTraits(.isHeader)
-            Text("\(groups.reduce(0) { $0 + $1.count }) 处 / \(groups.count) 个目标")
-                .font(FormTypography.detail.monospacedDigit())
-                .foregroundStyle(Tokens.ink2)
-            Spacer()
+            FormHeader(
+                title: "未链接提及",
+                detail: "\(groups.reduce(0) { $0 + $1.count }) 处 / \(groups.count) 个目标"
+            )
             if phase == .select, !groups.isEmpty {
                 Button("全选") { selectedTargets = Set(groups.map(\.targetId)) }
                     .buttonStyle(.link)
@@ -96,6 +93,7 @@ struct MentionSheet: View {
                     .keyboardShortcut(.cancelAction)
                 Button("预览改动") { makePreview() }
                     .keyboardShortcut(.defaultAction)
+                    .formPrimaryAction()
                     .disabled(selectedOccurrenceIds.isEmpty)
             case .preview:
                 Button("返回") {
@@ -105,6 +103,7 @@ struct MentionSheet: View {
                 .keyboardShortcut(.cancelAction)
                 Button("确认转换") { commit() }
                     .keyboardShortcut(.defaultAction)
+                    .formPrimaryAction()
             case .done:
                 if app.canUndoConversion {
                     Button("撤销这次转换") {
@@ -115,6 +114,7 @@ struct MentionSheet: View {
                 }
                 Button("完成") { dismiss() }
                     .keyboardShortcut(.defaultAction)
+                    .formPrimaryAction()
                     .onExitCommand { dismiss() }
             }
         }
@@ -147,7 +147,7 @@ struct MentionSheet: View {
             HStack(alignment: .top, spacing: Tokens.Space.md) {
                 Image(systemName: isOn ? "checkmark.square.fill" : "square")
                     .font(.system(size: 12))
-                    .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isOn ? Tokens.accent : Tokens.ink2)
                     .padding(.top, 2)
 
                 VStack(alignment: .leading, spacing: 4) {
@@ -177,7 +177,7 @@ struct MentionSheet: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(
                 RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
-                    .fill(Color.primary.opacity(isOn ? 0.075 : 0.04))
+                    .fill(isOn ? Tokens.selectedFill : Tokens.rail)
             )
         }
         .buttonStyle(.plain)
@@ -191,6 +191,7 @@ struct MentionSheet: View {
             Text("转换会插入 \(previews.reduce(0) { $0 + $1.insertedCount }) 个引用，改动 \(previews.count) 篇笔记的正文。")
                 .font(FormTypography.detail)
                 .foregroundStyle(Tokens.ink2)
+                .fixedSize(horizontal: false, vertical: true)
 
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: Tokens.Space.lg) {
@@ -213,7 +214,7 @@ struct MentionSheet: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(
                             RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
-                                .fill(Color.primary.opacity(0.04))
+                                .fill(Tokens.rail)
                         )
                     }
                 }
@@ -283,13 +284,11 @@ struct MentionSheet: View {
         VStack(spacing: Tokens.Space.md) {
             Image(systemName: "link.badge.plus")
                 .font(.system(size: 26, weight: .light))
-                .foregroundStyle(.quaternary)
-            Text(text)
-                .font(PanelFont.text())
-                .foregroundStyle(Tokens.ink2)
+                .foregroundStyle(Tokens.ink3)
+            FormNote(text)
                 .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
+        .padding(Tokens.Space.xl)
     }
 }

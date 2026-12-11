@@ -184,6 +184,11 @@ private struct SettingsSidebar: View {
             selectedTab = tab
         } label: {
             HStack(spacing: Tokens.Space.sm) {
+                // 选中的一道竖线：不只靠颜色，勾与字重同时在。
+                RoundedRectangle(cornerRadius: 1, style: .continuous)
+                    .fill(selected ? Tokens.accent : Color.clear)
+                    .frame(width: 2, height: 16)
+                    .accessibilityHidden(true)
                 Image(systemName: tab.systemImage)
                     .font(FormTypography.detail)
                     .frame(width: 16)
@@ -199,7 +204,8 @@ private struct SettingsSidebar: View {
                         .accessibilityHidden(true)
                 }
             }
-            .padding(.horizontal, Tokens.Space.md)
+            .padding(.leading, Tokens.Space.xs)
+            .padding(.trailing, Tokens.Space.md)
             .padding(.vertical, Tokens.Space.sm)
             .background(
                 RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)

@@ -28,7 +28,7 @@ struct AppearanceSettingsPane: View {
                             .accessibilityLabel("正文字号")
                         Text(String(format: "%.1f pt", draft.bodySize))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Tokens.ink2)
                             .frame(width: 48, alignment: .trailing)
                     }
                 }
@@ -40,7 +40,7 @@ struct AppearanceSettingsPane: View {
                             .accessibilityLabel("代码字号")
                         Text(String(format: "%.1f pt", draft.codeSize))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Tokens.ink2)
                             .frame(width: 48, alignment: .trailing)
                     }
                 }
@@ -52,7 +52,7 @@ struct AppearanceSettingsPane: View {
                             .accessibilityLabel("行距")
                         Text("\(Int(draft.lineSpacing)) pt")
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Tokens.ink2)
                             .frame(width: 48, alignment: .trailing)
                     }
                 }
@@ -65,7 +65,7 @@ struct AppearanceSettingsPane: View {
                             .accessibilityIdentifier("panel-size-slider")
                         Text(String(format: "%.1f pt", draft.panelSize))
                             .monospacedDigit()
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(Tokens.ink2)
                             .frame(width: 48, alignment: .trailing)
                     }
                 }
@@ -193,8 +193,8 @@ struct AppearanceSettingsPane: View {
                     .accessibilityIdentifier("font-install-state")
                 if names.weights.count > 1 {
                     Text("可用字重：\(names.weights.joined(separator: "、"))")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink3)
                         .accessibilityIdentifier("font-install-weights")
                 }
             } else {
@@ -216,8 +216,8 @@ struct AppearanceSettingsPane: View {
             if !installed {
                 if family.canAutoInstall {
                     Text("霞鹜文楷是开源字体（OFL），从官方 release 下载，装到 ~/Library/Fonts。")
-                        .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink3)
                 } else {
                     VStack(alignment: .leading, spacing: 3) {
                         Text("汉仪空山楷是专有字体，应用不能替你下载。个人非商用可在汉仪字库注册后免费获取（授权期 3 年），商用需购买授权。")
@@ -392,6 +392,14 @@ struct AppearanceSettingsPane: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding(Tokens.Space.lg)
+            .background(
+                RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
+                    .fill(Tokens.rail)
+            )
+            .overlay(
+                RoundedRectangle(cornerRadius: Tokens.Radius.card, style: .continuous)
+                    .strokeBorder(Tokens.hair, lineWidth: 1)
+            )
         } header: {
             Text("预览")
         }

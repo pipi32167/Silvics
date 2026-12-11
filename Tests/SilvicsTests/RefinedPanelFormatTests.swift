@@ -178,4 +178,49 @@ final class RefinedPanelFormatTests: XCTestCase {
         settings.panelTab = "nonsense"
         XCTAssertEqual(settings.repaired().panel, .details)
     }
+
+    // MARK: - 模块下的页签名（issue #108）
+
+    /// 剪藏的第一个页签叫「资料」，其余模块仍叫「连接」；大纲与 AI 不变。
+    /// 选中仍存 `AISettings.PanelTab.details`，两个窗口共用一份设置。
+    func testPanelTitlesFollowModule() {
+        XCTAssertEqual(RefinedPanelTab.links.title(for: .clips), "资料")
+        XCTAssertEqual(RefinedPanelTab.links.title(for: .notes), "连接")
+        XCTAssertEqual(RefinedPanelTab.links.title(for: .journal), "连接")
+        XCTAssertEqual(RefinedPanelTab.links.title(for: .tasks), "连接")
+        XCTAssertEqual(RefinedPanelTab.outline.title(for: .clips), "大纲")
+        XCTAssertEqual(RefinedPanelTab.ai.title(for: .notes), "AI")
+        XCTAssertEqual(RefinedPanelTab.links.symbolName(for: .clips), "info.circle")
+    }
+
+    // MARK: - 日记与剪藏的标题行（issue #108）
+
+    func testJournalTitleFormatsDayForContentAndSidebar() {
+        XCTAssertEqual(RefinedPanelFormat.journalTitle(day: "2026-12-10"), "2026 年 12 月 10 日")
+        XCTAssertEqual(RefinedPanelFormat.journalSidebarTitle(day: "2026-12-10"), "12 月 10 日")
+    }
+
+    /// 日期读不出来（外部写坏的文件）时原样显示：不替用户改标题，也不编日期。
+    func testJournalTitleKeepsUnparsableDay() {
+        XCTAssertEqual(RefinedPanelFormat.journalTitle(day: "2026-12"), "2026-12")
+        XCTAssertEqual(RefinedPanelFormat.journalSidebarTitle(day: "随手记"), "随手记")
+        XCTAssertEqual(RefinedPanelFormat.journalSidebarTitle(day: "2026-13-01"), "2026-13-01")
+    }
+
+    func testJournalDetailOmitsZeroOpenTodos() {
+        XCTAssertEqual(
+            RefinedPanelFormat.journalDetail(weekday: "周四", openTodoCount: 2),
+            "周四 · 2 项未完成"
+        )
+        XCTAssertEqual(RefinedPanelFormat.journalDetail(weekday: "周四", openTodoCount: 0), "周四")
+    }
+
+    func testClipSourceSkipsMissingParts() {
+        XCTAssertEqual(
+            RefinedPanelFormat.clipSource(site: "街道观察", author: "林青", published: "2026-12-08"),
+            "街道观察 · 林青 · 2026-12-08"
+        )
+        XCTAssertEqual(RefinedPanelFormat.clipSource(site: "街道观察", author: "", published: ""), "街道观察")
+        XCTAssertEqual(RefinedPanelFormat.clipSource(site: "", author: "", published: ""), "")
+    }
 }

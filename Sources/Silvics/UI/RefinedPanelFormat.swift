@@ -101,6 +101,46 @@ enum RefinedPanelFormat {
         "筛选范围与标签（当前\(title)，\(count.text)）"
     }
 
+    // MARK: - 日记与剪藏的标题
+
+    /// 正文列的大标题：日记的日期排成「2026 年 12 月 10 日」。
+    ///
+    /// 日记的标题就是日期（`YYYY-MM-DD`），直接摆上来读起来像文件名字。日期解析不出来
+    /// （外部写坏的文件）时原样显示：不替用户改标题，也不编一个日期。
+    static func journalTitle(day: String) -> String {
+        guard let parts = dayParts(day) else { return day }
+        return "\(parts.year) 年 \(parts.month) 月 \(parts.day) 日"
+    }
+
+    /// 侧栏日记行：概念稿用「12 月 10 日」，年份交给大标题。
+    static func journalSidebarTitle(day: String) -> String {
+        guard let parts = dayParts(day) else { return day }
+        return "\(parts.month) 月 \(parts.day) 日"
+    }
+
+    /// 侧栏日记行的副信息：「周四 · 2 项未完成」。没有未完成项时只留星期。
+    static func journalDetail(weekday: String, openTodoCount: Int) -> String {
+        openTodoCount > 0 ? "\(weekday) · \(openTodoCount) 项未完成" : weekday
+    }
+
+    /// 剪藏标题下的来源行：站点 / 作者 / 发布日期，缺哪一段就不放。
+    static func clipSource(site: String, author: String, published: String) -> String {
+        [site, author, published]
+            .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
+    private static func dayParts(_ raw: String) -> (year: Int, month: Int, day: Int)? {
+        let parts = raw.split(separator: "-", omittingEmptySubsequences: false)
+        guard parts.count == 3,
+              parts.allSatisfy({ !$0.isEmpty && $0.allSatisfy(\.isNumber) }),
+              let year = Int(parts[0]), let month = Int(parts[1]), let day = Int(parts[2]),
+              (1...12).contains(month), (1...31).contains(day)
+        else { return nil }
+        return (year, month, day)
+    }
+
     // MARK: - 大纲
 
     /// 大纲页签里点一条标题 → 编辑器跳转参数。
@@ -151,6 +191,23 @@ enum RefinedPanelTab: String, CaseIterable {
         case .outline: return "这篇笔记的 Markdown 标题，点一条跳到那一段"
         case .ai: return "向 AI 提问"
         }
+    }
+
+    /// 页签在各模块下的名字。剪藏的「详情」就是「资料」（来源、摘要、标签与被引用）。
+    func title(for module: AppModule) -> String {
+        self == .links && module == .clips ? "资料" : title
+    }
+
+    /// 页签图标。资料用信息标记，与连接区分开。
+    func symbolName(for module: AppModule) -> String {
+        self == .links && module == .clips ? "info.circle" : symbolName
+    }
+
+    /// 页签说明（悬停与旁白共用）。
+    func help(for module: AppModule) -> String {
+        self == .links && module == .clips
+            ? "来源、摘要、标签、阅读状态与被引用记录"
+            : help
     }
 
     /// 设置里的页签 → 界面页签。旧的 `details`、以及任何未知值都落在「连接」。

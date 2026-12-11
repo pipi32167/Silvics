@@ -566,6 +566,23 @@ struct BrowsingRow: View {
     }
 }
 
+/// 剪藏列表行的副信息。列表栏与新版侧栏共用这一份：日期 · 待整理状态 · 站点 · 前两个标签。
+enum ClipListFormat {
+    static func detail(for clip: ClipSummary) -> String {
+        let date = dateFormatter.string(from: Date(timeIntervalSince1970: Double(clip.createdAt) / 1000))
+        let queue = clip.aiState == .done ? [] : [clip.aiState.label]
+        return ([date] + queue + [clip.site] + Array(clip.tags.prefix(2)))
+            .filter { !$0.isEmpty }
+            .joined(separator: " · ")
+    }
+
+    private static let dateFormatter: DateFormatter = {
+        let formatter = DateFormatter()
+        formatter.dateFormat = "MM-dd"
+        return formatter
+    }()
+}
+
 private struct ClipRow: View {
     let clip: ClipSummary
     let isSelected: Bool
@@ -578,19 +595,7 @@ private struct ClipRow: View {
         }
     }
 
-    private var detail: String {
-        let date = Self.dateFormatter.string(from: Date(timeIntervalSince1970: Double(clip.createdAt) / 1000))
-        let queue = clip.aiState == .done ? [] : [clip.aiState.label]
-        return ([date] + queue + [clip.site] + Array(clip.tags.prefix(2)))
-            .filter { !$0.isEmpty }
-            .joined(separator: " · ")
-    }
-
-    private static let dateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd"
-        return formatter
-    }()
+    private var detail: String { ClipListFormat.detail(for: clip) }
 
     var body: some View {
         BrowsingRow(

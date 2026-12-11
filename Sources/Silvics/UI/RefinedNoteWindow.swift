@@ -1,26 +1,35 @@
 import AppKit
 import SwiftUI
 
-/// issue #100 的「精修稿」笔记主窗口（试做）。
+/// issue #100 的「新版主窗口」，issue #108 起统一承载笔记、日记、待办与剪藏。
 ///
-/// 开关是 `视图 → 试用新版笔记界面`，值落 `UserDefaults`（`RefinedNoteWindowSettings`），默认关。
-/// 只有停在笔记模块、系统外观是浅色时才换成这一套；其余模块、深色外观与正常发行路径
-/// 仍走 `RootView.split`。设计稿见 issue #100 的 `精修稿/`。
+/// 开关是 `视图 → 试用新版笔记界面`，值落 `UserDefaults`（`RefinedNoteWindowSettings`）。
+/// 从没关过的一律走新版；显式关掉过就记住，旧的四栏骨架（`RootView.split`）仍在，随时可回。
 ///
-/// 结构：深松绿侧栏（模块菜单、范围与标签、搜索、笔记列表）｜淡色正文（可换行的大标题、
-/// 常用元数据、引用入口、现有编辑器）｜右栏（默认收起，复用 `ContextPanelView`）。
-/// 900×560 这类窄窗默认收起侧栏，引用入口改开原生 popover：编辑器不重建，正文不重排。
+/// 结构：深松绿侧栏（模块菜单、范围、搜索、模块列表）｜正文列（大标题、模块元数据、现有编辑器）
+/// ｜右栏（默认收起，宽窗固定 302 pt，窄窗同一份面板改浮层）。
+/// 900×560 这类窄窗默认收起侧栏，面板改开原生 popover：编辑器不重建，正文不重排。
 
-/// 试做开关的落盘键。菜单（`SilvicsApp`）与 `RootView` 订阅同一个键：默认关，改了记住。
+/// 新版窗口的落盘键。菜单（`SilvicsApp`）与 `RootView` 订阅同一个键。
 enum RefinedNoteWindowSettings {
     static let defaultsKey = "silvics.editor.refinedNoteWindow"
+
+    /// 已存的值 → 要不要用新版。没写过（新装、从没关过）按开处理（issue #108）。
+    static func resolveEnabled(stored: Any?) -> Bool {
+        (stored as? Bool) ?? true
+    }
+
+    /// 当前开关。读失败或没写过都算开；显式关掉过的返回 false。
+    static var isEnabled: Bool {
+        resolveEnabled(stored: UserDefaults.standard.object(forKey: defaultsKey))
+    }
 }
 
-/// 试做界面的启动期开关。正式开关见 `RefinedNoteWindowSettings`；这里只剩取证的强制入口。
+/// 新版界面的启动期开关。正式开关见 `RefinedNoteWindowSettings`；这里只剩取证的强制入口。
 enum RefinedUI {
     /// 仅 DEBUG：`SILVICS_REFINED_UI=1` 强制打开同一个界面，供截图取证复现。
     ///
-    /// 它盖过「用户开关」那一路，但不盖「只在浅色下启用」那一路：深色取证要能拍到回落。
+    /// 它盖过「用户开关」那一路，不盖任何别的东西：深浅外观都走这一版。
     static var isForcedByEnvironment: Bool {
         #if DEBUG
         return flag("SILVICS_REFINED_UI")
@@ -30,7 +39,7 @@ enum RefinedUI {
     }
 
     /// 仅 DEBUG：`SILVICS_REFINED_PANEL=open|outline|ai` 让右栏一开始就展开到指定页签
-    /// （离屏通道点不到工具栏按钮）。`open` 与 `1` 都是「连接」。
+    /// （离屏通道点不到工具栏按钮）。`open` 与 `1` 都是「连接」（剪藏为「资料」）。
     static var startingPanel: AISettings.PanelTab? {
         #if DEBUG
         let raw = value("SILVICS_REFINED_PANEL")
@@ -84,81 +93,178 @@ enum RefinedSelection {
     }
 }
 
-/// 精修稿的视觉取值。只给这一版笔记窗口与它的右栏（`RefinedReferencePanel`）用，不进 `Tokens`：
-/// 公共主题不跟着换色。
+/// 新版窗口的视觉取值：侧栏、纸面、右栏三块底色与各自的文字色。
 ///
-/// 数值与设计说明一一对应：侧栏 254 pt `#202D28`、右栏 302 pt `#F4F3ED`、
-/// 正文纸面 `#FFFDF8`、标题 33 pt 宋体。只做了浅色；深色需另行配色。
+/// 苔绿（默认主题）用概念稿的取色：浅色沿用 issue #100 的精修稿，深色按概念稿第 9 页。
+/// 其余四套主题按 `Tokens` 的主题色板派生（导航、正文、右栏、描边、选中态都由主题色与
+/// 墨色混合而来），不新增公共 token，也不改旧窗口。
+///
+/// 侧栏在浅色与深色外观下都是深的：系统菜单标签走 `labelColor`，所以侧栏自己翻成
+/// 深色外观（见 `RefinedSidebar`），文字色由这里显式给。
 enum RefinedStyle {
 
     // MARK: - 尺寸
 
     static let sidebarWidth: CGFloat = 254
     static let referencePanelWidth: CGFloat = 302
-    /// 右栏页签条的高度：文字与 2 pt 下划线都在其中（精修稿 `#F4F3ED` 右栏的页签条约 54 pt）。
+    /// 右栏页签条的高度：文字与 2 pt 下划线都在其中。
     static let panelTabBarHeight: CGFloat = 54
     /// 大标题字号（设计说明：33 pt 宋体）。
     static let titleSize: CGFloat = 33
-    /// 编辑器两侧的固定留白（见上一条，两侧各一份）。正文列宽 = 上限 + 这一份。
-    ///
-    /// 注意：标题块不再按这个常数内缩，而是按 `EditorColumnLayout` 算出的真实正文左缘
-    /// （见 `RefinedNoteColumn.columnGeometry`）。宽表把列撑开或窗口很宽时，两者会差出一大截。
-    static let editorSideChrome: CGFloat = 66
-    /// 右栏浮层（窄窗的引用浮层）的内容尺寸。
+    /// 右栏浮层（窄窗的详情浮层）的内容尺寸。
     static let popoverSize = CGSize(width: 302, height: 400)
+
+    // MARK: - 调色板
+
+    struct Palette {
+        let sidebar: NSColor
+        let sidebarField: NSColor
+        let sidebarHair: NSColor
+        let sidebarRowSelected: NSColor
+        let sidebarBar: NSColor
+        let sidebarInk: NSColor
+        let sidebarInk2: NSColor
+
+        let paper: NSColor
+        let panel: NSColor
+        let hair: NSColor
+        let panelHair: NSColor
+        let ink: NSColor
+        let ink2: NSColor
+
+        let panelInk: NSColor
+        let panelInk2: NSColor
+        let panelAccent: NSColor
+        let panelQuoteBar: NSColor
+        let panelHover: NSColor
+    }
+
+    /// 当前主题 + 当前深浅外观解析出的颜色。
+    static var palette: Palette {
+        palette(theme: Tokens.theme, dark: Tokens.isDark)
+    }
+
+    /// 指定主题与深浅外观的颜色。纯函数：单测按主题逐一核对对比度，不碰全局外观。
+    static func palette(theme: AppearanceSettings.ThemeColor, dark: Bool) -> Palette {
+        theme == .moss ? moss(dark: dark) : derived(theme: theme, dark: dark)
+    }
 
     // MARK: - 颜色
 
-    /// 侧栏底色，深松绿。
-    static let sidebar = Color(srgb: 0x202D28)
-    /// 搜索框底色，比侧栏亮一档。
-    static let sidebarField = Color(srgb: 0x2B3A33)
-    /// 侧栏行间细线。
-    static let sidebarHair = Color(srgb: 0x2C3A34)
-    /// 选中行底色。
-    static let sidebarRowSelected = Color(srgb: 0x2E4038)
-    /// 选中行的竖线与勾。
-    static let sidebarBar = Color(srgb: 0xA8C6A0)
-    /// 侧栏主要文字。对侧栏底色 11.9∶1。
-    static let sidebarInk = Color(srgb: 0xE8EDE6)
-    /// 侧栏次要文字。对侧栏底色 5.8∶1。
-    static let sidebarInk2 = Color(srgb: 0x9BA8A0)
+    static var sidebar: Color { Color(nsColor: palette.sidebar) }
+    static var sidebarField: Color { Color(nsColor: palette.sidebarField) }
+    static var sidebarHair: Color { Color(nsColor: palette.sidebarHair) }
+    static var sidebarRowSelected: Color { Color(nsColor: palette.sidebarRowSelected) }
+    static var sidebarBar: Color { Color(nsColor: palette.sidebarBar) }
+    static var sidebarInk: Color { Color(nsColor: palette.sidebarInk) }
+    static var sidebarInk2: Color { Color(nsColor: palette.sidebarInk2) }
 
-    /// 正文纸面，暖白。
-    static let paper = Color(srgb: 0xFFFDF8)
-    static let paperNSColor = NSColor(srgbHex: 0xFFFDF8)
-    /// 右栏底色，浅灰暖色。
-    static let referencePanel = Color(srgb: 0xF4F3ED)
-    /// 标题下的薄分割线、右栏的分隔线。精修稿取色 `#E1E0D7`。
-    static let hair = Color(srgb: 0xE7E4DA)
-    static let panelHair = Color(srgb: 0xE1E0D7)
-    /// 正文区主要文字（标题、元数据）。
-    static let ink = Color(srgb: 0x1F221D)
-    static let ink2 = Color(srgb: 0x6B7063)
+    static var paper: Color { Color(nsColor: palette.paper) }
+    static var paperNSColor: NSColor { palette.paper }
+    static var referencePanel: Color { Color(nsColor: palette.panel) }
+    static var hair: Color { Color(nsColor: palette.hair) }
+    static var panelHair: Color { Color(nsColor: palette.panelHair) }
+    static var ink: Color { Color(nsColor: palette.ink) }
+    static var ink2: Color { Color(nsColor: palette.ink2) }
 
-    // MARK: - 右栏（精修稿 `02-查看连接.png` 取色）
+    static var panelInk: Color { Color(nsColor: palette.panelInk) }
+    static var panelInk2: Color { Color(nsColor: palette.panelInk2) }
+    static var panelAccent: Color { Color(nsColor: palette.panelAccent) }
+    static var panelQuoteBar: Color { Color(nsColor: palette.panelQuoteBar) }
+    static var panelHover: Color { Color(nsColor: palette.panelHover) }
 
-    /// 右栏条目与分组标题。对右栏底色 12.8∶1。
-    static let panelInk = Color(srgb: 0x252C29)
-    /// 右栏的次要文字：未选中页签、计数、提示、图标。对右栏底色 6.1∶1。
-    static let panelInk2 = Color(srgb: 0x555D56)
-    /// 右栏的强调色：选中页签、下划线、原文片段、引用的笔记。对右栏底色 6.95∶1。
-    static let panelAccent = Color(srgb: 0x325B45)
-    /// 原文片段左侧的竖线。对右栏底色 3.03∶1（识别「这是引用的原文」所需的图形，按 3∶1 取）。
-    static let panelQuoteBar = Color(srgb: 0x7C9184)
-    /// 大纲行的悬停底色。
-    static let panelHover = Color(srgb: 0xEBEAE3)
-}
+    // MARK: - 苔绿
 
-private extension Color {
-    init(srgb value: Int) {
-        self.init(
-            .sRGB,
-            red: Double((value >> 16) & 0xFF) / 255,
-            green: Double((value >> 8) & 0xFF) / 255,
-            blue: Double(value & 0xFF) / 255,
-            opacity: 1
+    /// 苔绿浅色：issue #100 精修稿的实测取色。
+    private static func moss(dark: Bool) -> Palette {
+        if dark {
+            // 概念稿第 9 页（深色窄窗）：纸面 #222720、右栏 #2D342B、强调 #A9D4B8。
+            return Palette(
+                sidebar: NSColor(srgbHex: 0x161D18),
+                sidebarField: NSColor(srgbHex: 0x212A23),
+                sidebarHair: NSColor(srgbHex: 0x27302A),
+                sidebarRowSelected: NSColor(srgbHex: 0x2A3A31),
+                sidebarBar: NSColor(srgbHex: 0xA9D4B8),
+                sidebarInk: NSColor(srgbHex: 0xE8EDE6),
+                sidebarInk2: NSColor(srgbHex: 0x9BA8A0),
+                paper: NSColor(srgbHex: 0x222720),
+                panel: NSColor(srgbHex: 0x2D342B),
+                hair: NSColor(srgbHex: 0x333B32),
+                panelHair: NSColor(srgbHex: 0x3A4238),
+                ink: NSColor(srgbHex: 0xE7E6DC),
+                ink2: NSColor(srgbHex: 0xA9AFA4),
+                panelInk: NSColor(srgbHex: 0xE7E6DC),
+                panelInk2: NSColor(srgbHex: 0xA9AFA4),
+                panelAccent: NSColor(srgbHex: 0xA9D4B8),
+                panelQuoteBar: NSColor(srgbHex: 0x8CA695),
+                panelHover: NSColor(srgbHex: 0x363E35)
+            )
+        }
+        return Palette(
+            sidebar: NSColor(srgbHex: 0x202D28),
+            sidebarField: NSColor(srgbHex: 0x2B3A33),
+            sidebarHair: NSColor(srgbHex: 0x2C3A34),
+            sidebarRowSelected: NSColor(srgbHex: 0x2E4038),
+            sidebarBar: NSColor(srgbHex: 0xA8C6A0),
+            sidebarInk: NSColor(srgbHex: 0xE8EDE6),
+            sidebarInk2: NSColor(srgbHex: 0x9BA8A0),
+            paper: NSColor(srgbHex: 0xFFFDF8),
+            panel: NSColor(srgbHex: 0xF4F3ED),
+            hair: NSColor(srgbHex: 0xE7E4DA),
+            panelHair: NSColor(srgbHex: 0xE1E0D7),
+            ink: NSColor(srgbHex: 0x1F221D),
+            ink2: NSColor(srgbHex: 0x6B7063),
+            panelInk: NSColor(srgbHex: 0x252C29),
+            panelInk2: NSColor(srgbHex: 0x555D56),
+            panelAccent: NSColor(srgbHex: 0x325B45),
+            panelQuoteBar: NSColor(srgbHex: 0x7C9184),
+            panelHover: NSColor(srgbHex: 0xEBEAE3)
         )
+    }
+
+    // MARK: - 其余主题
+
+    /// 非苔绿主题从 `Tokens` 的色板派生：导航取主题色压深，纸面与右栏取主题的纸 / 面板色，
+    /// 文字与描边取主题墨色与 hair。深浅两套都按所在底色重新混，不直接套苔绿的绿。
+    private static func derived(theme: AppearanceSettings.ThemeColor, dark: Bool) -> Palette {
+        let palette = theme.palette
+        let paper = palette.paper(dark)
+        let ink = palette.ink(dark)
+        let ink2 = palette.ink2(dark)
+        let ink3 = palette.ink3(dark)
+        let accent = palette.accent(dark)
+        let hair = palette.hair(dark)
+        let panel = dark ? palette.panel(dark) : palette.rail(dark)
+
+        // 导航：浅色把主题色压深，深色把主题的面板色再压深一档。两者都保证是深底。
+        let sidebar = dark
+            ? blended(palette.rail(dark), with: .black, fraction: 0.45)
+            : blended(accent, with: .black, fraction: 0.72)
+        let sidebarInk = dark ? ink : blended(.white, with: accent, fraction: 0.05)
+        return Palette(
+            sidebar: sidebar,
+            sidebarField: blended(sidebar, with: sidebarInk, fraction: 0.10),
+            sidebarHair: blended(sidebar, with: sidebarInk, fraction: 0.12),
+            sidebarRowSelected: blended(sidebar, with: accent, fraction: 0.30),
+            sidebarBar: dark ? accent : blended(accent, with: .white, fraction: 0.55),
+            sidebarInk: sidebarInk,
+            sidebarInk2: blended(sidebar, with: sidebarInk, fraction: 0.62),
+            paper: paper,
+            panel: panel,
+            hair: hair,
+            panelHair: blended(panel, with: ink, fraction: dark ? 0.10 : 0.07),
+            ink: ink,
+            ink2: ink2,
+            panelInk: ink,
+            panelInk2: ink2,
+            panelAccent: accent,
+            panelQuoteBar: ink3,
+            panelHover: blended(panel, with: ink, fraction: dark ? 0.08 : 0.05)
+        )
+    }
+
+    private static func blended(_ base: NSColor, with other: NSColor, fraction: CGFloat) -> NSColor {
+        base.blended(withFraction: fraction, of: other) ?? base
     }
 }
 
@@ -175,13 +281,13 @@ private extension NSColor {
 
 // MARK: - 窗口
 
-/// 精修版笔记主窗口：侧栏 | 正文 | 右栏。
+/// 新版主窗口：侧栏 | 正文列 | 右栏。四个模块共用这一套外壳。
 struct RefinedNoteWindow: View {
     @EnvironmentObject private var app: AppState
 
     /// 宽窗的右栏。默认收起（设计说明）。窄窗不看它，走 popover。
     @State private var showsReferencePanel = RefinedUI.startingPanel != nil
-    /// 窄窗的引用浮层。锚在标题下方的引用入口上。
+    /// 窄窗的详情浮层。锚在标题元数据行的右端。
     @State private var showsReferencePopover = false
     /// 大纲页签的跳转参数。宽窗固定栏与窄窗浮层共用一样东西：它们跳到同一个编辑器。
     @State private var outlineJump: EditorOutlineJump?
@@ -196,7 +302,7 @@ struct RefinedNoteWindow: View {
                 RefinedSidebar()
                     .frame(width: RefinedStyle.sidebarWidth)
             }
-            RefinedNoteColumn(
+            RefinedModuleColumn(
                 showsReferencePanel: $showsReferencePanel,
                 showsReferencePopover: $showsReferencePopover,
                 outlineJump: $outlineJump,
@@ -212,11 +318,6 @@ struct RefinedNoteWindow: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(RefinedStyle.paper)
-        // 这一版只有浅色配色（`RefinedStyle` 写死浅色），所以视图环境钉浅色。
-        // 侧栏自己再翻成深色环境（系统 `labelColor` 要做深底上的浅字）。
-        // 不动 `NSApp.appearance`：那是全局的，切走或退出时最容易漏还。不进这一版的外观由
-        // `RootView.usesRefinedNoteWindow` 挡住 —— 深色下根本不换根视图。
-        .environment(\.colorScheme, .light)
         // 右栏默认收起。菜单命令（⌘⌥A、⌘⇧Q）只改页签，不开面板；到这里收一次「打开」请求。
         .onChange(of: app.referencePanelRequests) { _, _ in
             openReferencePanel()
@@ -224,12 +325,13 @@ struct RefinedNoteWindow: View {
         .onChange(of: app.isNarrowWindow) { _, isNarrow in
             if !isNarrow { showsReferencePopover = false }
         }
-        // 换笔记：上一条的大纲跳转参数不能带到下一条（两条正文一模一样时会误用旧偏移）。
+        // 换笔记 / 换模块：上一条的大纲跳转参数不能带到下一条。
         .onChange(of: app.current?.id) { _, _ in
-            outlineJump = nil
-            #if DEBUG
-            RefinedDebugHooks.resetOutlineJump()
-            #endif
+            resetOutlineJump()
+        }
+        .onChange(of: app.nav.active) { _, _ in
+            showsReferencePopover = false
+            resetOutlineJump()
         }
         // 收起右栏 / 关掉浮层之后要能接着写：把键盘焦点交回正文（见 `RefinedEditorFocus`）。
         .onChange(of: isReferenceOpen) { _, open in
@@ -240,10 +342,19 @@ struct RefinedNoteWindow: View {
             // 窗口宽度要等 `SILVICS_WINDOW_SIZE` 真应用完才知道，所以延后一拍再决定开固定栏还是浮层。
             guard let tab = RefinedUI.startingPanel else { return }
             app.setAIPanel(tab)
-            try? await Task.sleep(nanoseconds: 600_000_000)
+            // `SILVICS_WINDOW_SIZE` 的第二次 resize 在 0.6 s 之后；等 1.1 s 让它落定再决定固定栏还是浮层，
+            // 不然窄窗会在宽窗的快照上开固定栏，然后两者都看不见。
+            try? await Task.sleep(nanoseconds: 1_100_000_000)
             openReferencePanel()
         }
         .toolbar { toolbar }
+    }
+
+    private func resetOutlineJump() {
+        outlineJump = nil
+        #if DEBUG
+        RefinedDebugHooks.resetOutlineJump()
+        #endif
     }
 
     /// 打开右栏：宽窗用固定栏，窄窗用浮层（同一份 `RefinedReferencePanel`）。
@@ -273,7 +384,7 @@ struct RefinedNoteWindow: View {
     // MARK: - 工具栏
 
     /// 工具栏沿用窗口的原生工具条（`.unifiedCompact`）：侧栏与前进后退在左，
-    /// 打开笔记居中，新建 / 更多 / 引用在右。每个按钮都走应用已有的动作。
+    /// 打开笔记居中，新建 / 更多 / 详情在右。每个按钮都走应用已有的动作。
     @ToolbarContentBuilder
     private var toolbar: some ToolbarContent {
         ToolbarItemGroup(placement: .navigation) {
@@ -315,16 +426,17 @@ struct RefinedNoteWindow: View {
             } label: {
                 Image(systemName: "square.and.pencil")
             }
-            .help("新建笔记 ⌘N")
-            .accessibilityLabel("新建笔记")
+            .help("\(app.newInActiveModuleTitle)（⌘N）")
+            .accessibilityLabel(app.newInActiveModuleTitle)
 
             Menu {
-                // 大纲从这个菜单搬到右栏的「大纲」页签（精修稿）。原窗口编辑区内的大纲
-                // 仍由它自己的开关控制，两套互不影响。
+                // 大纲从编辑区搬进右栏「大纲」页签。旧窗口编辑区内的大纲仍由它自己的开关
+                // 控制，两套互不影响。
                 Button("大纲") { openOutlineTab() }
+                    .disabled(app.current == nil)
                 Divider()
                 Button("重命名笔记…") { app.isShowingRenameSheet = true }
-                    .disabled(app.current == nil)
+                    .disabled(app.current?.noteType.titleEditable != true)
                 Button("编辑别名…") { app.isShowingAliasSheet = true }
                     .disabled(app.current == nil)
                 Button("整理未链接提及…") {
@@ -343,10 +455,10 @@ struct RefinedNoteWindow: View {
             Button {
                 toggleReferencePanel(app: app, showsPanel: $showsReferencePanel, showsPopover: $showsReferencePopover)
             } label: {
-                Label("引用", systemImage: isReferenceOpen ? "sidebar.trailing" : "sidebar.leading")
+                Label("详情", systemImage: isReferenceOpen ? "sidebar.trailing" : "sidebar.leading")
             }
-            .help(isReferenceOpen ? "收起引用面板" : "查看引用与连接")
-            .accessibilityLabel(isReferenceOpen ? "收起引用面板" : "查看引用与连接")
+            .help(isReferenceOpen ? "收起详情面板" : "查看详情与连接（剪藏为资料）")
+            .accessibilityLabel(isReferenceOpen ? "收起详情面板" : "查看详情与连接")
             .accessibilityIdentifier("refined-toggle-references")
         }
     }
@@ -380,7 +492,7 @@ struct RefinedNoteWindow: View {
     }
 }
 
-/// 引用入口的开关规则：工具栏按钮与标题下的引用入口共用这一份。
+/// 详情入口的开关规则：工具栏按钮与标题下的引用入口共用这一份。
 ///
 /// 收起时打开；打开在别的页签时切回「详情」；已经在「详情」时收起。
 /// 少了切页签这一步，用户上次开过 AI 时点「N 处引用」会看到 AI 面板，看不到引用。
@@ -462,16 +574,20 @@ enum RefinedEditorFocus {
 
 // MARK: - 侧栏
 
-/// 深松绿侧栏：模块菜单、范围与标签、搜索、笔记列表、新建。
+/// 深松绿侧栏：模块菜单、范围、搜索、模块列表、新建。
 ///
 /// 全部动作走 `AppState`：`selectModule` / `applyScope` / `select` / `newInActiveModule`，
-/// 与模块栏、列表栏同一套入口。
+/// 与模块栏、列表栏同一套入口。列表按键、分组折叠与行内待办跳转也沿用既有数据
+/// （`taskBoardGroups`、`todoOverview`、`journalEntries`、`visibleClips`）。
 private struct RefinedSidebar: View {
     @EnvironmentObject private var app: AppState
 
+    private var module: AppModule { app.nav.active }
+    private var isSearching: Bool {
+        !app.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
     var body: some View {
-        // 行只算一次：`visibleSummaries()` 每次调用都会查库，body 里连叫三次就是三遍。
-        let rows = app.visibleSummaries()
         VStack(alignment: .leading, spacing: 0) {
             moduleMenu
                 .padding(.horizontal, 16)
@@ -479,24 +595,31 @@ private struct RefinedSidebar: View {
                 .padding(.bottom, 14)
             searchField
                 .padding(.horizontal, 14)
-            scopeRow(searchHits: rows.count)
-                .padding(.horizontal, 16)
-                .padding(.top, 14)
-                .padding(.bottom, 6)
-            noteList(rows)
-            newNoteRow
+            if module == .tasks {
+                taskScopeTabs
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 8)
+            } else {
+                scopeRow(searchHits: searchHitCount)
+                    .padding(.horizontal, 16)
+                    .padding(.top, 14)
+                    .padding(.bottom, 6)
+            }
+            moduleList
+            if showsNewRow { newRow }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RefinedStyle.sidebar)
-        // 侧栏是深底，而主窗口整体钉在浅色（见 `RefinedNoteWindow`）。`Menu` 的标签
-        // 不走 `foregroundStyle`，用的是系统 `labelColor`：浅色外观下就是近黑，
-        // 深绿底上读不出来，范围计数也一样被藏掉。这一层只把系统色翻成深色外观。
+        // 侧栏是深底，而窗口其余部分跟随系统外观。`Menu` 的标签不走 `foregroundStyle`，
+        // 用的是系统 `labelColor`：浅色外观下就是近黑，深绿底上读不出来。这一层只把
+        // 系统色翻成深色外观；侧栏自己的文字色由 `RefinedStyle` 显式给。
         .environment(\.colorScheme, .dark)
     }
 
     // MARK: 模块
 
-    /// 模块切换收进这一条菜单（设计说明）。选中别的模块后主窗口回到现有四栏骨架。
+    /// 模块切换收进这一条菜单（设计说明）。换模块只换范围与列表，外壳不动。
     private var moduleMenu: some View {
         Menu {
             ForEach(AppModule.allCases) { module in
@@ -513,15 +636,15 @@ private struct RefinedSidebar: View {
         } label: {
             // 箭头由 `.borderlessButton` 自带的指示器画（在文字左侧，颜色跟随系统色），
             // 不再自画一个：两套箭头会并排出现。
-            Text(app.nav.active.title)
+            Text(module.title)
                 .font(.system(size: 19, weight: .semibold))
                 .foregroundStyle(RefinedStyle.sidebarInk)
                 .contentShape(Rectangle())
         }
         .menuStyle(.borderlessButton)
         .fixedSize()
-        .help("切换模块（当前\(app.nav.active.title)）")
-        .accessibilityLabel("切换模块，当前 \(app.nav.active.title)")
+        .help("切换模块（当前\(module.title)）")
+        .accessibilityLabel("切换模块，当前 \(module.title)")
     }
 
     // MARK: 搜索
@@ -541,12 +664,13 @@ private struct RefinedSidebar: View {
             .foregroundStyle(RefinedStyle.sidebarInk)
             .overlay(alignment: .leading) {
                 if app.searchQuery.isEmpty {
-                    Text("搜索笔记")
+                    Text("搜索\(module.title)")
                         .font(.system(size: 12.5))
                         .foregroundStyle(RefinedStyle.sidebarInk2)
                         .allowsHitTesting(false)
                 }
             }
+            .accessibilityLabel("搜索\(module.title)")
             .accessibilityIdentifier("refined-search")
 
             if !app.searchQuery.isEmpty {
@@ -574,39 +698,89 @@ private struct RefinedSidebar: View {
     private struct ScopeEntry {
         let title: String
         let count: Int
-        let scope: NoteScope
+        let scope: ModuleScope
     }
 
     private var scopeEntries: [ScopeEntry] {
-        [
-            ScopeEntry(title: "全部", count: app.noteCount, scope: .all),
-            ScopeEntry(title: "孤儿笔记", count: app.orphanCount, scope: .orphans),
-        ]
-    }
-
-    private var scopeCount: Int {
-        switch app.nav.noteScope {
-        case .all: return app.noteCount
-        case .orphans: return app.orphanCount
-        case .tag(let name): return app.tags.first { $0.name == name }?.count ?? 0
+        switch module {
+        case .notes:
+            return [
+                ScopeEntry(title: NoteScope.all.title, count: app.noteCount, scope: .note(.all)),
+                ScopeEntry(title: NoteScope.orphans.title, count: app.orphanCount, scope: .note(.orphans)),
+            ]
+        case .journal:
+            let today = JournalDate.today()
+            return [
+                ScopeEntry(
+                    title: JournalScope.today.title,
+                    count: app.journalEntries.contains { $0.date == today } ? 1 : 0,
+                    scope: .journal(.today)
+                ),
+                ScopeEntry(title: JournalScope.all.title, count: app.journalEntries.count, scope: .journal(.all)),
+                ScopeEntry(title: JournalScope.todos.title, count: app.todoOverview.count, scope: .journal(.todos)),
+                ScopeEntry(
+                    title: JournalScope.templates.title,
+                    count: app.journalTemplateCount,
+                    scope: .journal(.templates)
+                ),
+            ]
+        case .clips:
+            return [
+                ScopeEntry(title: ClipScope.unread.title, count: app.clipUnreadCount, scope: .clip(.unread)),
+                ScopeEntry(title: ClipScope.all.title, count: app.clipTotalCount, scope: .clip(.all)),
+                ScopeEntry(title: ClipScope.archived.title, count: app.clipArchivedCount, scope: .clip(.archived)),
+                ScopeEntry(title: ClipScope.pending.title, count: app.clipPendingCount, scope: .clip(.pending)),
+            ]
+        case .tasks:
+            // 待办的范围是列表栏顶部的三个页签（计划 §10.2），这里不再重复一遍。
+            return []
         }
     }
 
-    /// 范围菜单。标签允许省略（标签名可以很长），全文靠`.help`与旁白读全。
+    /// 当前范围的总量。标签范围不在 `scopeEntries` 里，单独从标签计数取；
+    /// 范围不属于当前模块（旧记忆）时按 0 显示，不编数字。
+    private var scopeTotal: Int {
+        switch app.nav.scope {
+        case .note(.tag(let name)):
+            return app.tags.first { $0.name == name }?.count ?? 0
+        case .clip(.tag(let name)):
+            return app.clipTags.first { $0.name == name }?.count ?? 0
+        default:
+            return scopeEntries.first { $0.scope == app.nav.scope }?.count ?? 0
+        }
+    }
+
+    private var tagEntries: [(name: String, count: Int)] {
+        switch module {
+        case .notes: return app.tags.map { ($0.name, $0.count) }
+        case .clips: return app.clipTags.map { ($0.name, $0.count) }
+        case .journal, .tasks: return []
+        }
+    }
+
+    private var searchHitCount: Int {
+        switch module {
+        case .notes, .journal: return app.visibleSummaries().count
+        case .clips: return app.visibleClips.count
+        case .tasks: return app.visibleSummaries().count
+        }
+    }
+
+    /// 范围菜单。标签允许省略（标签名可以很长），全文靠 `.help` 与旁白读全。
     private func scopeMenu(_ count: RefinedPanelFormat.ScopeCount) -> some View {
         Menu {
             ForEach(scopeEntries, id: \.title) { entry in
                 Button {
-                    app.applyScope(.note(entry.scope))
+                    app.applyScope(entry.scope)
                 } label: {
                     Text("\(entry.title)  \(entry.count)")
                 }
             }
-            if !app.tags.isEmpty {
+            if !tagEntries.isEmpty {
                 Divider()
-                ForEach(app.tags, id: \.name) { tag in
+                ForEach(tagEntries, id: \.name) { tag in
                     Button {
-                        app.applyScope(.note(.tag(tag.name)))
+                        app.applyScope(module == .clips ? .clip(.tag(tag.name)) : .note(.tag(tag.name)))
                     } label: {
                         Text("#\(tag.name)  \(tag.count)")
                     }
@@ -615,8 +789,6 @@ private struct RefinedSidebar: View {
         } label: {
             // 标签里的第二段文字（计数）在 `.borderlessButton` 的菜单标签里会被丢掉：
             // 计数放到菜单外，作为同一行的普通文字。
-            // 这里不给 `.fixedSize()`：标签名可以很长，定宽会把计数顶出侧栏；
-            // 让它拿剩余宽并省略，悬停/旁白读全文（`RefinedPanelFormat.scopeDescription`）。
             Text(app.nav.scope.title)
                 .font(.system(size: 12.5, weight: .medium))
                 .lineLimit(1)
@@ -630,21 +802,15 @@ private struct RefinedSidebar: View {
         .accessibilityLabel(RefinedPanelFormat.scopeDescription(title: app.nav.scope.title, count: count))
     }
 
-    /// 范围行：菜单 + 右侧计数。计数不进菜单标签（见 `scopeMenu`）。
-    ///
-    /// 计数占最右一格且位置固定：标签变长、搜索词变长都不会把它挤走。
-    /// 搜索时数字换成命中数（`RefinedPanelFormat.scopeCount`）——
-    /// 范围总量这时和列表对不上，读起来像「搜索没生效」。
+    /// 范围行：菜单 + 右侧固定一格的计数（搜索时换成命中数）。
     private func scopeRow(searchHits: Int) -> some View {
-        let isSearching = !app.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let count = RefinedPanelFormat.scopeCount(
-            scopeTotal: scopeCount,
+            scopeTotal: scopeTotal,
             searchHits: searchHits,
             isSearching: isSearching
         )
         return HStack(spacing: 8) {
             scopeMenu(count)
-                .layoutPriority(0)
             Text(count.text)
                 .font(.system(size: 11))
                 .monospacedDigit()
@@ -652,39 +818,92 @@ private struct RefinedSidebar: View {
                 .lineLimit(1)
                 .fixedSize()
                 .frame(minWidth: 44, alignment: .trailing)
-                .layoutPriority(1)
         }
     }
 
     // MARK: 列表
 
-    private func noteList(_ rows: [NoteSummary]) -> some View {
-        ScrollViewReader { proxy in
+    private struct SidebarRowItem: Identifiable {
+        let id: String
+        let title: String
+        let detail: String
+    }
+
+    /// 待办之外的三个模块：当前搜索 / 范围下要显示的行。
+    private var rowItems: [SidebarRowItem] {
+        switch module {
+        case .notes:
+            return app.visibleSummaries().map {
+                SidebarRowItem(id: $0.id, title: $0.title, detail: $0.snippet)
+            }
+        case .journal:
+            if isSearching {
+                return app.visibleSummaries().map {
+                    SidebarRowItem(
+                        id: $0.id,
+                        title: RefinedPanelFormat.journalSidebarTitle(day: $0.title),
+                        detail: $0.snippet.isEmpty ? "命中正文" : $0.snippet
+                    )
+                }
+            }
+            switch app.nav.journalScope {
+            case .today, .all:
+                let today = JournalDate.today()
+                let entries = app.nav.journalScope == .today
+                    ? app.journalEntries.filter { $0.date == today }
+                    : app.journalEntries
+                return entries.map {
+                    SidebarRowItem(
+                        id: $0.id,
+                        title: RefinedPanelFormat.journalSidebarTitle(day: $0.date),
+                        detail: RefinedPanelFormat.journalDetail(
+                            weekday: $0.weekday,
+                            openTodoCount: $0.openTodoCount
+                        )
+                    )
+                }
+            case .todos, .templates:
+                return []
+            }
+        case .clips:
+            return app.visibleClips.map {
+                SidebarRowItem(id: $0.id, title: $0.title, detail: ClipListFormat.detail(for: $0))
+            }
+        case .tasks:
+            return []
+        }
+    }
+
+    /// 上下键要走的 id：与屏幕上从上到下的行一致。
+    private var selectableIDs: [String] {
+        if module == .tasks {
+            if isSearching { return app.visibleSummaries().map(\.id) }
+            if app.nav.taskScope == .inline { return [] }
+            return app.taskBoardGroups.flatMap { $0.rows.map(\.id) }
+        }
+        return rowItems.map(\.id)
+    }
+
+    private func revealID() -> String? {
+        guard let id = app.selection, selectableIDs.contains(id) else { return nil }
+        return id
+    }
+
+    private var moduleList: some View {
+        // 行只算一次：`rowItems` 会按模块查库，body 里连叫几次就是几遍。
+        let rows = rowItems
+        return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    if rows.isEmpty {
-                        emptyRow
+                    if module == .tasks {
+                        taskRows
+                    } else if rows.isEmpty {
+                        hintRow(emptyListText)
                     } else {
-                        ForEach(rows) { note in
-                            Button {
-                                app.select(note.id)
-                            } label: {
-                                RefinedNoteRow(note: note, isSelected: note.id == app.selection)
-                            }
-                            .buttonStyle(.plain)
-                            .help(note.title)
-                            // 稳定 id：`ScrollViewReader` 按它把选中行滚进视口。
-                            .id(note.id)
-                            .contextMenu {
-                                Button("删除笔记", role: .destructive) {
-                                    app.deleteNote(id: note.id)
-                                }
-                            }
-                            if note.id != rows.last?.id {
-                                Rectangle()
-                                    .fill(RefinedStyle.sidebarHair)
-                                    .frame(height: 1)
-                                    .padding(.leading, 16)
+                        ForEach(rows) { row in
+                            itemRow(row)
+                            if row.id != rows.last?.id {
+                                rowDivider
                             }
                         }
                     }
@@ -693,38 +912,43 @@ private struct RefinedSidebar: View {
             }
             .frame(maxHeight: .infinity)
             // ↑↓ 在列表里挪选中（原生列表的键盘路径）。只有这一栏拿到键盘焦点时生效，
-            // 正文输入不受影响：这里只登记两个方向键，其余按键原样交下去。
+            // 正文输入不受影响：这里只登记两个方向键与待办的 ↩，其余按键原样交下去。
             .focusable()
             .onKeyPress(.upArrow) {
-                moveSelection(-1, rows: rows)
+                moveSelection(-1)
                 return .handled
             }
             .onKeyPress(.downArrow) {
-                moveSelection(1, rows: rows)
+                moveSelection(1)
                 return .handled
             }
-            .accessibilityLabel("笔记列表")
+            .onKeyPress(.return) {
+                guard module == .tasks, app.nav.taskScope != .inline else { return .ignored }
+                app.openSelectedTask()
+                return .handled
+            }
+            .accessibilityLabel("\(module.title)列表")
             // 启动、快速打开、外部选择、切范围/搜索之后都要把选中行带到视口里，
-            // 否则选中行停在列表底外，右栏在讲一篇看不见的笔记。
-            .onAppear { revealSelection(rows, proxy: proxy) }
-            .onChange(of: app.selection) { _, _ in revealSelection(rows, proxy: proxy) }
-            .onChange(of: rows.map(\.id)) { _, _ in revealSelection(rows, proxy: proxy) }
+            // 否则选中行停在列表底外，右栏在讲一条看不见的笔记。
+            .onAppear { revealSelection(proxy) }
+            .onChange(of: app.selection) { _, _ in revealSelection(proxy) }
+            .onChange(of: selectableIDs) { _, _ in revealSelection(proxy) }
         }
     }
 
     /// ↑↓ 移动选中。规则在 `RefinedSelection.step`（纯函数，有单测）。
-    private func moveSelection(_ delta: Int, rows: [NoteSummary]) {
-        guard let id = RefinedSelection.step(current: app.selection, ids: rows.map(\.id), delta: delta),
+    private func moveSelection(_ delta: Int) {
+        guard let id = RefinedSelection.step(current: app.selection, ids: selectableIDs, delta: delta),
               id != app.selection
         else { return }
         app.select(id)
     }
 
-    /// 把选中行滚到视口中部。目标被范围或搜索排除时不滚（保持用户当前的位置）。
-    private func revealSelection(_ rows: [NoteSummary], proxy: ScrollViewProxy) {
-        guard let id = app.selection, rows.contains(where: { $0.id == id }) else { return }
+    /// 把选中行滚到视口中部。目标不在列表里时不滚（保持用户当前的位置）。
+    private func revealSelection(_ proxy: ScrollViewProxy) {
+        guard let id = revealID() else { return }
         // 行是懒建的：刚启动/刚切范围这一拍还没铺开，`scrollTo` 会落空。
-        // 先投一帧，再补几次晚一点的（列表异步刷新时的兵底）。
+        // 先投一帧，再补几次晚一点的。
         for delay in [0.0, 0.15, 0.45, 0.9] {
             DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
                 proxy.scrollTo(id, anchor: .center)
@@ -732,8 +956,178 @@ private struct RefinedSidebar: View {
         }
     }
 
-    private var emptyRow: some View {
-        Text(emptyListText)
+    private func itemRow(_ row: SidebarRowItem) -> some View {
+        Button {
+            app.select(row.id)
+        } label: {
+            RefinedListRow(title: row.title, detail: row.detail, isSelected: row.id == app.selection)
+        }
+        .buttonStyle(.plain)
+        .help(row.title)
+        .id(row.id)
+        .contextMenu {
+            switch module {
+            case .notes:
+                Button("删除笔记", role: .destructive) { app.deleteNote(id: row.id) }
+            case .journal:
+                Button("删除日记", role: .destructive) { app.deleteNote(id: row.id) }
+            case .clips:
+                clipMenu(row.id)
+            case .tasks:
+                Button("删除待办", role: .destructive) { app.deleteNote(id: row.id) }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func clipMenu(_ id: String) -> some View {
+        if let clip = app.clipSummaries.first(where: { $0.id == id }) {
+            Button(clip.status == .archived ? "取消归档" : "归档") {
+                app.setClipStatus(id: id, status: clip.status == .archived ? .read : .archived)
+            }
+        }
+        Button("删除剪藏", role: .destructive) { app.deleteClip(id: id) }
+    }
+
+    // MARK: 待办列表
+
+    /// 待办列表：按状态分组；「行内待办」范围用日记待办行。
+    ///
+    /// 完成与已取消默认折叠（计划 §10.2），折叠后只留组标题与条数。
+    /// 搜索时回到逐条命中，分组不再出现（与旧列表栏同一套规则）。
+    @ViewBuilder
+    private var taskRows: some View {
+        if isSearching {
+            let hits = app.visibleSummaries()
+            if hits.isEmpty {
+                hintRow(emptyListText)
+            } else {
+                ForEach(hits) { hit in
+                    taskSearchRow(hit)
+                    if hit.id != hits.last?.id { rowDivider }
+                }
+            }
+        } else if app.nav.taskScope == .inline {
+            if app.todoOverview.isEmpty {
+                hintRow(emptyListText)
+            } else {
+                ForEach(app.todoOverview) { todo in
+                    inlineTodoRow(todo)
+                    if todo.id != app.todoOverview.last?.id { rowDivider }
+                }
+            }
+        } else if app.taskBoardGroups.isEmpty {
+            hintRow(emptyListText)
+        } else {
+            ForEach(app.taskBoardGroups) { group in
+                taskGroupHeader(group)
+                if !app.isTaskGroupCollapsed(group.status) {
+                    ForEach(group.rows) { row in
+                        taskRow(row)
+                        if row.id != group.rows.last?.id { rowDivider }
+                    }
+                }
+            }
+        }
+    }
+
+    private func taskSearchRow(_ hit: NoteSummary) -> some View {
+        Button {
+            app.select(hit.id)
+        } label: {
+            RefinedListRow(title: hit.title, detail: hit.snippet, isSelected: hit.id == app.selection)
+        }
+        .buttonStyle(.plain)
+        .help(hit.title)
+        .id(hit.id)
+        .contextMenu {
+            Button("删除待办", role: .destructive) { app.deleteNote(id: hit.id) }
+        }
+    }
+
+    private func taskRow(_ row: TaskBoardRow) -> some View {
+        Button {
+            app.select(row.id)
+        } label: {
+            RefinedListRow(
+                title: row.title,
+                detail: TaskBoard.detail(for: row),
+                isSelected: row.id == app.selection
+            )
+        }
+        .buttonStyle(.plain)
+        .help(row.title)
+        .id(row.id)
+        .contextMenu {
+            Button("删除待办", role: .destructive) { app.deleteNote(id: row.id) }
+        }
+    }
+
+    /// 行内待办行：点击仍跳到最近出现的那天（与旧列表栏同一条路径）。
+    private func inlineTodoRow(_ todo: JournalTodo) -> some View {
+        Button {
+            app.jumpToTodo(todo)
+        } label: {
+            RefinedListRow(title: todo.text, detail: todo.detail, isSelected: false)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(todo.text)
+        .accessibilityValue(todo.detail)
+        .help("跳到 \(todo.lastDate) 的日记")
+    }
+
+    private func taskGroupHeader(_ group: TaskBoard.Group) -> some View {
+        let collapsed = app.isTaskGroupCollapsed(group.status)
+        return Group {
+            if group.status.isFinished {
+                // 只有完成与已取消可折叠（计划 §10.2）：按钮，键盘与旁白都能识别。
+                Button {
+                    app.toggleTaskGroup(group.status)
+                } label: {
+                    groupHeaderContent(group, collapsed: collapsed)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("\(group.title) \(group.rows.count) 条")
+                .accessibilityHint(collapsed ? "展开这一组" : "收起这一组")
+                .help("\(collapsed ? "展开" : "收起")「\(group.title)」")
+            } else {
+                groupHeaderContent(group, collapsed: false)
+            }
+        }
+    }
+
+    private func groupHeaderContent(_ group: TaskBoard.Group, collapsed: Bool) -> some View {
+        HStack(spacing: 5) {
+            if group.status.isFinished {
+                Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .frame(width: 8)
+                    .accessibilityHidden(true)
+            }
+            Text(group.title)
+            Spacer(minLength: 6)
+            Text("\(group.rows.count)")
+                .monospacedDigit()
+                .font(.system(size: 10))
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(RefinedStyle.sidebarInk2)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+
+    private var rowDivider: some View {
+        Rectangle()
+            .fill(RefinedStyle.sidebarHair)
+            .frame(height: 1)
+            .padding(.leading, 16)
+    }
+
+    private func hintRow(_ text: String) -> some View {
+        Text(text)
             .font(.system(size: 12))
             .foregroundStyle(RefinedStyle.sidebarInk2)
             .fixedSize(horizontal: false, vertical: true)
@@ -743,64 +1137,155 @@ private struct RefinedSidebar: View {
     }
 
     private var emptyListText: String {
-        if !app.searchQuery.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "没有命中"
+        if isSearching { return "没有命中" }
+        switch module {
+        case .notes:
+            if case .tag = app.nav.noteScope, app.noteCount > 0 { return "这个标签下没有笔记" }
+            return app.noteCount == 0 ? "还没有笔记。按 ⌘N 开始。" : "这个范围里没有笔记"
+        case .journal:
+            switch app.nav.journalScope {
+            case .todos: return "待办总览在中栏显示"
+            case .templates: return "模板在中栏显示"
+            case .today, .all:
+                return app.journalEntries.isEmpty
+                    ? "还没有日记。按 ⌘⇧J 打开今天，或按 ⇧⌘D 补记某天。"
+                    : "今天还没有日记。⌘⇧J 建一篇，⇧⌘D 补记别的日子。"
+            }
+        case .clips:
+            if app.clipTotalCount == 0 { return "还没有剪藏。按 ⌘⇧V 收一篇。" }
+            if case .pending = app.nav.clipScope { return "没有待整理的剪藏。" }
+            return "这个范围里没有剪藏"
+        case .tasks:
+            return app.nav.taskScope == .inline
+                ? "日记里还没有行内待办。写 `- [ ] 条目` 就会出现在这里。"
+                : "没有待办"
         }
-        if case .tag = app.nav.noteScope, app.noteCount > 0 {
-            return "这个标签下没有笔记"
+    }
+
+    // MARK: 范围页签（待办）
+
+    /// 待办的范围页签（计划 §10.2）：未完成、全部、行内待办。
+    ///
+    /// 选中态用底色 + 字重 + 旁白选中语义，不只靠颜色。
+    private var taskScopeTabs: some View {
+        HStack(spacing: 3) {
+            ForEach([TaskScope.open, .all, .inline], id: \.self) { scope in
+                let selected = app.nav.taskScope == scope
+                Button {
+                    app.applyScope(.task(scope))
+                } label: {
+                    Text(scope.title)
+                        .font(.system(size: 11, weight: selected ? .semibold : .medium))
+                        .foregroundStyle(selected ? RefinedStyle.sidebarInk : RefinedStyle.sidebarInk2)
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 5)
+                        .background(
+                            RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
+                                .fill(selected ? RefinedStyle.sidebarRowSelected : Color.clear)
+                        )
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .help(scope.title)
+                .accessibilityIdentifier("refined-task-scope-\(scope.title)")
+            }
         }
-        return app.noteCount == 0 ? "还没有笔记。按 ⌘N 开始。" : "这个范围里没有笔记"
     }
 
     // MARK: 新建
 
-    private var newNoteRow: some View {
+    /// 日记的待办总览与模板占满中栏，底层没有列表，不摆新建行（与旧列表栏同一条规则）。
+    private var showsNewRow: Bool {
+        if module == .journal {
+            switch app.nav.journalScope {
+            case .todos, .templates: return false
+            case .today, .all: return true
+            }
+        }
+        return true
+    }
+
+    private var newItemTitle: String {
+        switch module {
+        case .notes: return "新建笔记"
+        case .journal: return "今天的日记"
+        case .clips: return "新建剪藏"
+        case .tasks: return "新建待办"
+        }
+    }
+
+    /// 列表底部的固定新建入口。与 `⌘N` 走同一个入口，按模块分流。
+    ///
+    /// 日记模块在右端多一个日历按钮（补记）：它只负责打开面板，不碰新建那条路径。
+    private var newRow: some View {
         VStack(spacing: 0) {
             Rectangle()
                 .fill(RefinedStyle.sidebarHair)
                 .frame(height: 1)
-            Button {
-                app.newInActiveModule()
-            } label: {
-                HStack(spacing: 6) {
-                    Image(systemName: "plus")
-                        .font(.system(size: 10, weight: .semibold))
-                    Text("新建笔记")
-                        .font(.system(size: 12))
-                    Spacer(minLength: 0)
+            HStack(spacing: 0) {
+                Button {
+                    app.newInActiveModule()
+                } label: {
+                    HStack(spacing: 6) {
+                        Image(systemName: "plus")
+                            .font(.system(size: 10, weight: .semibold))
+                        Text(newItemTitle)
+                            .font(.system(size: 12))
+                        Spacer(minLength: 0)
+                    }
+                    .foregroundStyle(RefinedStyle.sidebarInk2)
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .contentShape(Rectangle())
                 }
-                .foregroundStyle(RefinedStyle.sidebarInk2)
-                .padding(.horizontal, 16)
-                .padding(.vertical, 10)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .help("\(newItemTitle)（⌘N）")
+                .accessibilityIdentifier("refined-new-item")
+
+                if module == .journal {
+                    Button {
+                        app.openBackdateSheet()
+                    } label: {
+                        Image(systemName: "calendar.badge.clock")
+                            .font(.system(size: 11))
+                            .foregroundStyle(RefinedStyle.sidebarInk2)
+                            .padding(.leading, 2)
+                            .padding(.trailing, 14)
+                            .padding(.vertical, 10)
+                            .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("补记日记")
+                    .help("补记日记（⇧⌘D）")
+                    .accessibilityIdentifier("refined-backdate")
+                }
             }
-            .buttonStyle(.plain)
-            .help("新建笔记 ⌘N")
-            .accessibilityIdentifier("refined-new-note")
         }
     }
 }
 
-/// 侧栏的一行：标题最多两行、正文片段一行；选中行有底色、左缘竖线与勾。
+/// 侧栏的一行：标题最多两行、副信息一行；选中行有底色、左缘竖线与勾。
 ///
 /// 三处留白互相牵制，改一个要看另两个：竖线右缘 `6 + 3`、文字左缘 `16`（与其余行同一份
 /// 内缩，切换选中时标题不左右跳）、勾选位恒占宽（不占宽的勾会把正文宽度挤窄，长标题在
 /// 点中/取消的那一刻换行）。底色内缩 6 让竖线贴住底色左缘，上下各留 2 与行间细线分开。
-private struct RefinedNoteRow: View {
-    let note: NoteSummary
+private struct RefinedListRow: View {
+    let title: String
+    let detail: String
     let isSelected: Bool
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(note.title)
+                Text(title)
                     .font(Tokens.serif(14, isSelected ? .semibold : .regular))
                     .foregroundStyle(RefinedStyle.sidebarInk)
                     .lineLimit(2)
                     .multilineTextAlignment(.leading)
                     .fixedSize(horizontal: false, vertical: true)
-                if !note.snippet.isEmpty {
-                    Text(note.snippet)
+                if !detail.isEmpty {
+                    Text(detail)
                         .font(.system(size: 11))
                         .foregroundStyle(RefinedStyle.sidebarInk2)
                         .lineLimit(1)
@@ -843,11 +1328,11 @@ private struct RefinedNoteRow: View {
 
 // MARK: - 正文列
 
-/// 正文列：大标题 + 常用元数据 + 引用入口，下面接现有编辑器。
+/// 正文列：大标题 + 模块元数据，下面接现有编辑器（或日记的辅助页）。
 ///
 /// 标题块与正文同宽同位：两边都读 `EditorColumnLayout` 这一份列几何（列宽上限、居中后的
-/// 两侧留白、宽表撑开都在里面）。切右栏 / 开浮层只改可用宽，列宽仍取 34 em 上限，正文不重排。
-private struct RefinedNoteColumn: View {
+/// 两侧留白、宽表撑开都在里面）。切右栏 / 开浮层只改可用宽，列宽仍取外观设置的上限，正文不重排。
+private struct RefinedModuleColumn: View {
     @EnvironmentObject private var app: AppState
     @Binding var showsReferencePanel: Bool
     @Binding var showsReferencePopover: Bool
@@ -860,9 +1345,16 @@ private struct RefinedNoteColumn: View {
     /// 还没报上来之前先用容器宽，首帧差不出一个像素。
     @State private var editorViewport: CGFloat = 0
 
+    private var module: AppModule { app.nav.active }
+
     var body: some View {
         VStack(spacing: 0) {
-            if let note = app.current {
+            if module == .journal, app.nav.journalScope == .todos {
+                // 待办总览占满中栏（既有页面，不改它的入口与数据）。
+                TodoOverviewView()
+            } else if module == .journal, app.nav.journalScope == .templates {
+                JournalTemplateView()
+            } else if let note = app.current {
                 GeometryReader { proxy in
                     let viewport = editorViewport > 1 ? editorViewport : proxy.size.width
                     VStack(spacing: 0) {
@@ -877,7 +1369,16 @@ private struct RefinedNoteColumn: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        .background(RefinedStyle.paper)
+        .background(usesAuxiliaryPage ? Tokens.paper : RefinedStyle.paper)
+    }
+
+    /// 日记的待办总览与模板是既有页面，底色取 `Tokens`；其余情况用这一版的纸色。
+    private var usesAuxiliaryPage: Bool {
+        guard module == .journal else { return false }
+        switch app.nav.journalScope {
+        case .todos, .templates: return true
+        case .today, .all: return false
+        }
     }
 
     // MARK: 标题与元数据
@@ -909,26 +1410,37 @@ private struct RefinedNoteColumn: View {
         )
     }
 
+    /// 大标题：日记按日期排版，其余用笔记标题。
+    private func displayTitle(_ note: Note) -> String {
+        note.type == NoteTypes.journalID ? RefinedPanelFormat.journalTitle(day: note.title) : note.title
+    }
+
+    private func titleText(_ note: Note) -> some View {
+        Text(displayTitle(note))
+            .font(Tokens.serif(RefinedStyle.titleSize, .semibold))
+            .foregroundStyle(RefinedStyle.ink)
+            .multilineTextAlignment(.leading)
+            .lineSpacing(5)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
     private func titleBlock(_ note: Note, viewport: CGFloat) -> some View {
         let inset = columnGeometry(note, viewport: viewport).contentInset
         return VStack(alignment: .leading, spacing: 10) {
-            Button {
-                app.isShowingRenameSheet = true
-            } label: {
-                Text(note.title)
-                    .font(Tokens.serif(RefinedStyle.titleSize, .semibold))
-                    .foregroundStyle(RefinedStyle.ink)
-                    .multilineTextAlignment(.leading)
-                    .lineSpacing(5)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .contentShape(Rectangle())
+            if note.noteType.titleEditable {
+                Button {
+                    app.isShowingRenameSheet = true
+                } label: {
+                    titleText(note).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("重命名…")
+                .accessibilityLabel("标题：\(displayTitle(note))")
+                .accessibilityHint("重命名")
+            } else {
+                titleText(note).accessibilityAddTraits(.isHeader)
             }
-            .buttonStyle(.plain)
-            .disabled(!note.noteType.titleEditable)
-            .help(note.noteType.titleEditable ? "重命名笔记…" : "日记的标题就是日期，不能改。")
-            .accessibilityLabel("标题：\(note.title)")
-            .accessibilityHint("重命名")
 
             metadataRow(note)
         }
@@ -939,23 +1451,160 @@ private struct RefinedNoteColumn: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// 元数据行按模块选：笔记看成熟度与标签，日记看星期与未完成，待办看状态与到期，
+    /// 剪藏看来源与原文 / 编辑正文。右侧统一放这一模块的常用动作。
     private func metadataRow(_ note: Note) -> some View {
         HStack(spacing: 8) {
-            statusMenu(note)
-            if let tag = firstTag(of: note) {
-                Text("·")
-                    .foregroundStyle(RefinedStyle.ink2)
-                Text("#\(tag)")
-                    .foregroundStyle(RefinedStyle.ink2)
-                    .lineLimit(1)
+            switch note.type {
+            case NoteTypes.journalID:
+                journalMeta(note)
+            case NoteTypes.taskID:
+                taskMeta(note)
+            case NoteTypes.clipID:
+                clipMeta(note)
+            default:
+                noteMeta(note)
             }
             Spacer(minLength: 8)
-            referenceEntry
+            trailingActions(note)
         }
         .font(.system(size: 12.5))
+        // 窄窗浮层锚在元数据行右端：四个模块的标题块都有这一行，浮层不必各挂一次。
+        .overlay(alignment: .trailing) {
+            Color.clear
+                .frame(width: 1, height: 16)
+                .popover(isPresented: $showsReferencePopover, arrowEdge: .bottom) {
+                    // 窄窗浮层与宽窗固定栏是同一个面板（概念稿第 9 页）。
+                    // 大纲在这里点完要关掉浮层：不关的话落点在浮层背后，看不见跳到了哪里。
+                    RefinedReferencePanel(onJumpHeading: { heading in onOutlineJump(heading) })
+                        .frame(width: RefinedStyle.popoverSize.width, height: RefinedStyle.popoverSize.height)
+                }
+        }
     }
 
-    /// 成熟度。与 `EditorPane` 头部的状态菜单同一个动作。
+    // MARK: 各模块的元数据
+
+    @ViewBuilder
+    private func noteMeta(_ note: Note) -> some View {
+        statusMenu(note)
+        if let tag = firstTag(of: note) {
+            Text("·")
+                .foregroundStyle(RefinedStyle.ink2)
+            Text("#\(tag)")
+                .foregroundStyle(RefinedStyle.ink2)
+                .lineLimit(1)
+        }
+    }
+
+    @ViewBuilder
+    private func journalMeta(_ note: Note) -> some View {
+        if let entry = journalEntry(note) {
+            Text(entry.weekday)
+                .foregroundStyle(RefinedStyle.ink2)
+            if entry.openTodoCount > 0 {
+                Text("\(entry.openTodoCount) 项未完成")
+                    .foregroundStyle(RefinedStyle.ink2)
+                    .monospacedDigit()
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func taskMeta(_ note: Note) -> some View {
+        TaskStatusMenu(note: note)
+        TaskDueControl(note: note)
+        if let finished = TaskDate.finishedLabel(status: note.taskStatus, done: note.taskDone) {
+            Text(finished)
+                .foregroundStyle(RefinedStyle.ink2)
+                .accessibilityIdentifier("task-finished-at")
+        }
+    }
+
+    @ViewBuilder
+    private func clipMeta(_ note: Note) -> some View {
+        let meta = note.metaFields
+        let source = RefinedPanelFormat.clipSource(
+            site: meta[ClipFields.site] ?? "",
+            author: meta[ClipFields.author] ?? "",
+            published: meta[ClipFields.published] ?? ""
+        )
+        if !source.isEmpty {
+            Text(source)
+                .foregroundStyle(RefinedStyle.ink2)
+                .lineLimit(1)
+                .help(source)
+        }
+    }
+
+    /// 笔记本 / 待办共用：查看引用与连接。
+    private var referenceEntry: some View {
+        Button {
+            toggleReferencePanel(app: app, showsPanel: $showsReferencePanel, showsPopover: $showsReferencePopover)
+        } label: {
+            HStack(spacing: 5) {
+                Image(systemName: "link")
+                    .font(.system(size: 11))
+                Text("\(app.backlinks.count) 处引用")
+                    .monospacedDigit()
+            }
+            .foregroundStyle(RefinedStyle.ink2)
+            .padding(.horizontal, 9)
+            .padding(.vertical, 5)
+            .background(
+                RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
+                    .fill(isReferenceOpen ? RefinedStyle.panelHover : Color.clear)
+            )
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("查看引用与连接")
+        .accessibilityLabel("\(app.backlinks.count) 处引用")
+        .accessibilityIdentifier("refined-reference-entry")
+    }
+
+    /// 剪藏的常用动作：打开原文、切换正文编辑态（沿用 `ClipReaderView` 的同一套会话）。
+    @ViewBuilder
+    private func clipActions(_ note: Note) -> some View {
+        let url = note.metaFields[ClipFields.url] ?? ""
+        if !url.isEmpty, let link = URL(string: url) {
+            Link(destination: link) {
+                Label("原文", systemImage: "arrow.up.right.square")
+                    .foregroundStyle(RefinedStyle.ink2)
+            }
+            .buttonStyle(.plain)
+            .help("在浏览器里打开原文")
+        }
+        Button {
+            if app.isEditingClipBody {
+                app.endClipBodyEdit()
+            } else {
+                app.beginClipBodyEdit()
+            }
+        } label: {
+            Label(
+                app.isEditingClipBody ? "完成编辑" : "编辑正文",
+                systemImage: app.isEditingClipBody ? "checkmark" : "pencil"
+            )
+            .foregroundStyle(RefinedStyle.ink2)
+        }
+        .buttonStyle(.plain)
+        .help("剪藏正文默认只读。修正抽取错误时才需要打开编辑。")
+        .accessibilityIdentifier("refined-clip-edit")
+    }
+
+    @ViewBuilder
+    private func trailingActions(_ note: Note) -> some View {
+        switch note.type {
+        case NoteTypes.clipID:
+            clipActions(note)
+        case NoteTypes.journalID:
+            JournalTitleActions()
+        default:
+            referenceEntry
+        }
+    }
+
+    /// 成熟度。与旧窗口头部的状态菜单同一个动作。
     private func statusMenu(_ note: Note) -> some View {
         Menu {
             ForEach(NoteStatus.allCases, id: \.self) { status in
@@ -991,38 +1640,6 @@ private struct RefinedNoteColumn: View {
         return names.first
     }
 
-    /// 引用入口。宽窗开右栏，窄窗开原生 popover（`Esc` 与焦点由 NSPopover 自己处理）。
-    private var referenceEntry: some View {
-        Button {
-            toggleReferencePanel(app: app, showsPanel: $showsReferencePanel, showsPopover: $showsReferencePopover)
-        } label: {
-            HStack(spacing: 5) {
-                Image(systemName: "link")
-                    .font(.system(size: 11))
-                Text("\(app.backlinks.count) 处引用")
-                    .monospacedDigit()
-            }
-            .foregroundStyle(RefinedStyle.ink2)
-            .padding(.horizontal, 9)
-            .padding(.vertical, 5)
-            .background(
-                RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
-                    .fill(isReferenceOpen ? Tokens.selectedFill : Color.clear)
-            )
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .help("查看引用与连接")
-        .accessibilityLabel("\(app.backlinks.count) 处引用")
-        .accessibilityIdentifier("refined-reference-entry")
-        .popover(isPresented: $showsReferencePopover, arrowEdge: .bottom) {
-            // 窄窗浮层与宽窗固定栏是同一个面板（精修稿 `04-窄窗查看连接.png`）。
-            // 大纲在这里点完要关掉浮层：不关的话落点在浮层背后，看不见跳到了哪里。
-            RefinedReferencePanel(onJumpHeading: { heading in onOutlineJump(heading) })
-                .frame(width: RefinedStyle.popoverSize.width, height: RefinedStyle.popoverSize.height)
-        }
-    }
-
     private var isReferenceOpen: Bool {
         showsReferencePopover || (showsReferencePanel && !app.isNarrowWindow)
     }
@@ -1043,17 +1660,22 @@ private struct RefinedNoteColumn: View {
     @ViewBuilder
     private func editor(for note: Note) -> some View {
         if note.type == NoteTypes.clipID {
-            // 剪藏阅读页自带大纲栏；精修稿只用于笔记模块，剪藏不进这一条（列表 `inMainList = false`）。
-            ClipReaderView(note: note, isOutlineVisible: false)
-                .id(note.id)
+            // 剪藏正文只读，编辑态由 `AppState` 的会话控制（issue #62）。来源行与原文动作
+            // 已经搬到标题块，阅读视图这里只留正文。
+            ClipReaderView(
+                note: note,
+                showsSourceBar: false,
+                paperColor: RefinedStyle.paperNSColor,
+                onViewportWidthChange: { width in editorViewport = width }
+            )
+            .id(note.id)
         } else {
             noteEditor(for: note)
                 .id(note.id)
         }
     }
 
-    /// 不用 `OutlinedEditorView`：精修稿的大纲在右栏页签里，编辑区内不再留 156 pt 的侧栏
-    /// （精修稿 `02-查看连接.png` 的正文列宽就靠这一点保持）。
+    /// 不用 `OutlinedEditorView`：这一版的大纲在右栏页签里，编辑区内不再留 156 pt 的侧栏。
     private func noteEditor(for note: Note) -> NoteEditorView {
         var editor = EditorPaneFactory.noteEditor(app: app, note: note, paperColor: RefinedStyle.paperNSColor)
         editor.outlineJump = outlineJump
@@ -1061,15 +1683,45 @@ private struct RefinedNoteColumn: View {
         return editor
     }
 
+    private func journalEntry(_ note: Note) -> JournalEntry? {
+        app.journalEntries.first { $0.id == note.id }
+    }
+
+    // MARK: 空态
+
     private var emptyState: some View {
         VStack(spacing: 12) {
-            Image(systemName: "note.text")
+            Image(systemName: emptySymbol)
                 .font(.system(size: 36, weight: .light))
                 .foregroundStyle(RefinedStyle.ink2.opacity(0.5))
-            Text(app.noteCount == 0 ? "还没有笔记。按 ⌘N 开始。" : "选一条笔记")
+            Text(emptyText)
                 .font(.system(size: 13))
                 .foregroundStyle(RefinedStyle.ink2)
+                .multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var emptySymbol: String {
+        switch module {
+        case .notes: return "note.text"
+        case .journal: return "calendar"
+        case .clips: return "bookmark"
+        case .tasks: return "checklist"
+        }
+    }
+
+    /// 与旧窗口中栏同一套说法：按模块说清楚下一个动作。
+    private var emptyText: String {
+        switch module {
+        case .notes:
+            return app.noteCount == 0 ? "还没有笔记。按 ⌘N 开始。" : "选一条笔记"
+        case .journal:
+            return "选一篇日记，⌘⇧J 打开今天，⇧⌘D 补记某天"
+        case .clips:
+            return "选一篇剪藏，或按 ⌘⇧V 收一篇"
+        case .tasks:
+            return "选一条待办，或按 ⌘N 新建"
+        }
     }
 }

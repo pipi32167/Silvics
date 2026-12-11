@@ -49,6 +49,9 @@ struct AIChatPanelView: View {
     @State private var isShowingEvidenceField = false
     @FocusState private var isComposerFocused: Bool
 
+    /// 失败提示的滚动锚点。
+    private static let errorAnchor = "ai-error"
+
     var body: some View {
         VStack(spacing: 0) {
             if !app.aiVisibleMessages.isEmpty || app.aiBadLineCount > 0 {
@@ -130,7 +133,7 @@ struct AIChatPanelView: View {
                         bubble(message).id(message.id)
                     }
                     if let error = app.aiError {
-                        errorBanner(error)
+                        errorBanner(error).id(Self.errorAnchor)
                     }
                     if !app.aiToolSteps.isEmpty {
                         AgentToolStepsView(steps: app.aiToolSteps)
@@ -147,6 +150,17 @@ struct AIChatPanelView: View {
             }
             .onChange(of: app.aiIsSending) { _, sending in
                 if sending { scrollToBottom(proxy) }
+            }
+            // 失败提示接在会话末尾：跳到底部，「重试」才看得到。
+            .onChange(of: app.aiError) { _, error in
+                guard error != nil else { return }
+                withAnimation(.easeOut(duration: 0.15)) {
+                    proxy.scrollTo(Self.errorAnchor, anchor: .bottom)
+                }
+            }
+            .onAppear {
+                guard app.aiError != nil else { return }
+                proxy.scrollTo(Self.errorAnchor, anchor: .bottom)
             }
         }
     }
@@ -336,8 +350,12 @@ struct AIChatPanelView: View {
 
     // MARK: - 输入区
 
+    /// 输入区：引用与材料在上，输入框居中，动作行在框内，框外只剩一行状态与快捷键。
+    ///
+    /// 动作行跟输入框放进同一个描边框：矮面板里底部提示条压住框外那一行时，
+    /// 「提示词 / 网页材料 / 发送」仍在框内可点，不会与提示条叠在一起。
     private var composer: some View {
-        VStack(alignment: .leading, spacing: 7) {
+        VStack(alignment: .leading, spacing: 6) {
             if let quote = app.aiQuote {
                 activeQuoteCard(quote)
             }
@@ -348,24 +366,31 @@ struct AIChatPanelView: View {
                 providerHint
             }
 
-            promptMenu
+            composerBox
+            composerFooter
 
+            if isShowingEvidenceField {
+                evidenceField
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.top, 7)
+        .padding(.bottom, 8)
+    }
+
+    private var composerBox: some View {
+        VStack(alignment: .leading, spacing: 5) {
             TextEditor(text: $app.aiInput)
                 .focused($isComposerFocused)
                 .background(AIComposerKeyMonitor(isFocused: isComposerFocused, send: app.sendAIQuestion))
                 .font(PanelFont.text())
                 .scrollContentBackground(.hidden)
                 .frame(height: 64)
-                .padding(5)
-                .background(Tokens.rail, in: RoundedRectangle(cornerRadius: Tokens.Radius.row))
-                .overlay {
-                    RoundedRectangle(cornerRadius: Tokens.Radius.row)
-                        .strokeBorder(isComposerFocused ? Tokens.accent : Tokens.hair, lineWidth: isComposerFocused ? 2 : 1)
-                        .allowsHitTesting(false)
-                }
                 .accessibilityIdentifier("ai-input")
 
             HStack(spacing: 6) {
+                promptMenu
+
                 Button {
                     isShowingEvidenceField.toggle()
                 } label: {
@@ -386,22 +411,57 @@ struct AIChatPanelView: View {
                 if app.aiIsSending {
                     Button("停止") { app.cancelAIRequest() }
                         .font(PanelFont.control())
+                        .controlSize(.small)
                 } else {
                     Button("发送") { app.sendAIQuestion() }
-                        .font(PanelFont.control())
+                        .font(PanelFont.control(.semibold))
+                        .controlSize(.small)
+                        .formPrimaryAction()
                         .help("发送 ⌘↩")
                         .disabled(!app.aiCanSend)
                         .accessibilityIdentifier("ai-send")
                 }
             }
-
-            if isShowingEvidenceField {
-                evidenceField
-            }
         }
-        .padding(.horizontal, 10)
-        .padding(.top, 7)
-        .padding(.bottom, 12)
+        .padding(6)
+        .background(Tokens.rail, in: RoundedRectangle(cornerRadius: Tokens.Radius.row))
+        .overlay {
+            RoundedRectangle(cornerRadius: Tokens.Radius.row)
+                .strokeBorder(isComposerFocused ? Tokens.accent : Tokens.hair, lineWidth: isComposerFocused ? 2 : 1)
+                .allowsHitTesting(false)
+        }
+    }
+
+    /// 框外一行：这一轮会带上的正文与联网状态，加发送键提示。文字可换行，不会挤掉动作。
+    private var composerFooter: some View {
+        HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+            Text(contextSummary)
+                .lineLimit(2)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 0)
+            Text("⌘↩ 发送")
+                .fixedSize()
+        }
+        .font(PanelFont.meta())
+        .foregroundStyle(Tokens.ink2)
+    }
+
+    /// 这一轮会带什么。读的都是现有设置，只用于说明，不参与请求。
+    private var contextSummary: String {
+        var parts: [String] = []
+        if app.aiQuote != nil { parts.append("引用 1 段") }
+        if !app.aiEvidences.isEmpty { parts.append("网页材料 \(app.aiEvidences.count) 份") }
+        if app.aiSettings.bodyLimit == 0 {
+            parts.append("正文未纳入")
+        } else if app.current == nil {
+            parts.append("全局提问")
+        } else if app.current?.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true {
+            parts.append("正文为空")
+        } else {
+            parts.append("正文已纳入")
+        }
+        parts.append(app.webSearchSettings.enabled ? "联网开启" : "联网关闭")
+        return parts.joined(separator: " · ")
     }
 
     /// 引用卡片的标题行：`引用 · 标题`，长选区再跟一句「已截断到 N 字」。
