@@ -46,7 +46,7 @@ struct JournalTemplateView: View {
         }
         .padding(18)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-        // 与同栏的 `TodoOverviewView` 一致：中栏自己画纸色底，否则取证与截图里是透明的。
+        // 中栏自己画纸色底，否则取证与截图里是透明的（与日记其他辅助页同一条规则）。
         .background(Tokens.paper)
         .onAppear {
             reloadChoices()

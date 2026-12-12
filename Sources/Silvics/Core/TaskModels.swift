@@ -44,11 +44,12 @@ enum TaskStatus: String, Codable, CaseIterable, Sendable {
     /// emoji 自带颜色，不必为状态新增语义色（计划 §5）。六个值互不相同，浅色下一眼可分。
     /// 正文里只有 `backlog` / `work_in_progress` / `test` / `cancel` 四种画 emoji：
     /// `todo` 画空框、`done` 画勾选，与行内待办的复选框同一套图形（issue #97）。
+    /// `work_in_progress` 的图形原本是 `🔄`，issue #102 第 7 条换成 `🚧`；标签仍是「进行中」。
     var emoji: String {
         switch self {
         case .backlog: return "⏳"
         case .todo: return "⬜"
-        case .workInProgress: return "🔄"
+        case .workInProgress: return "🚧"
         case .test: return "🧪"
         case .done: return "✅"
         case .cancel: return "❌"

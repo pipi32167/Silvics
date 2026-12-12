@@ -83,6 +83,17 @@ enum NavigationSettings {
 }
 
 extension NavigationSettings.Snapshot {
+    /// 旧版日记范围「待办总览」的落盘值。
+    ///
+    /// 那一栏已经下线（issue #102 第 6 条）：它看的就是日记正文里的 `- [ ]` 行，
+    /// 现在归待办模块的「行内待办」范围。
+    static let legacyJournalTodosScope = "journal:todos"
+
+    /// 这份快照里存着已经下线的「待办总览」范围。
+    var hasLegacyJournalTodosScope: Bool {
+        modules[AppModule.journal.rawValue]?.scope == Self.legacyJournalTodosScope
+    }
+
     /// 当前界面状态。
     init(_ nav: NavigationState) {
         active = nav.active.rawValue
@@ -126,6 +137,13 @@ extension NavigationSettings.Snapshot {
         state.tasks = restore(modules[AppModule.tasks.rawValue], fallback: fallback.tasks) { scope in
             guard case .task(let value) = scope else { return nil }
             return value
+        }
+        // 旧版停在日记的「待办总览」：当时看的就是日记里的行内待办，现在归待办模块的
+        // 「行内待办」范围（issue #102 第 6 条）。跟着换过去，别退回「今天」让用户以为数据没了。
+        // 只是记着这个范围、但当时停在别的模块时不动当前模块：用户没在看它。
+        if hasLegacyJournalTodosScope, state.active == .journal {
+            state.active = .tasks
+            state.tasks.scope = .inline
         }
     }
 

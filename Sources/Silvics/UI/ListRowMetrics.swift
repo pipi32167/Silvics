@@ -98,7 +98,7 @@ enum ListRowGlyph: Equatable {
 /// 列表行正文：图标 + 标题 + 副信息 + 选中勾。
 ///
 /// 模块列表、待办列表共用。行高按 `listTitleWidth` 算足；没有这个宽度（快速打开、
-/// 待办总览这类不在 `List` 里的地方）就按内容自然排，只保一个最小行高。
+/// 日记模板页这类不在 `List` 里的地方）就按内容自然排，只保一个最小行高。
 struct ListRowBody: View {
     let glyph: ListRowGlyph
     /// 图标颜色。emoji 自带颜色，只对 `.symbol` 生效。

@@ -300,7 +300,7 @@ private struct ListPaneResizeHandle: View {
 // MARK: - 中栏
 
 /// 中栏按模块切换：笔记与日记用编辑器，剪藏用只读阅读视图，
-/// 日记的「待办总览」「模板」占满中栏，不再弹 sheet。
+/// 日记的「模板」占满中栏，不再弹 sheet。
 private struct ContentPane: View {
     @EnvironmentObject private var app: AppState
 
@@ -312,8 +312,6 @@ private struct ContentPane: View {
             EditorPane()
         case .journal:
             switch app.nav.journalScope {
-            case .todos:
-                TodoOverviewView()
             case .templates:
                 JournalTemplateView()
             case .today, .all:

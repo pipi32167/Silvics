@@ -1,0 +1,44 @@
+=== initial ===
+[Silvics] selftest=issue102-paste-link seed=false window=2
+[paste-link] initial 粘贴前选区={50, 0} 字数=101
+[paste-link] initial 粘贴后选区={51, 0} 片段=贴地址，先得到一对空方括号[](https://example.com/spaced-repetition)，标题随后补。⏎丙：
+[paste-link] initial 收尾 片段=贴地址，先得到一对空方括号[](https://example.com/spaced-repetition)，标题随后补。⏎丙： canUndo=true
+[Silvics] captured /tmp/silvics102i8/shots2/initial-paste-link-initial.png (1440x900)
+=== titled ===
+[Silvics] selftest=issue102-paste-link seed=false window=2
+[paste-link] titled 粘贴前选区={50, 0} 字数=101
+[paste-link] titled 粘贴后选区={51, 0} 片段=贴地址，先得到一对空方括号[](https://example.com/spaced-repetition)，标题随后补。⏎丙：
+[paste-link] titled 收尾 片段=隔重复：为什么分散练习更有效](https://example.com/spaced-repetition)，标题随后补。⏎丙： canUndo=true
+[Silvics] captured /tmp/silvics102i8/shots2/titled-paste-link-titled.png (1440x900)
+=== missing ===
+[Silvics] selftest=issue102-paste-link seed=false window=2
+[paste-link] missing 粘贴前选区={50, 0} 字数=101
+[paste-link] missing 粘贴后选区={51, 0} 片段=贴地址，先得到一对空方括号[](https://example.com/spaced-repetition)，标题随后补。⏎丙：
+[paste-link] missing 收尾 片段=贴地址，先得到一对空方括号[](https://example.com/spaced-repetition)，标题随后补。⏎丙： canUndo=true
+[Silvics] captured /tmp/silvics102i8/shots2/missing-paste-link-missing.png (1440x900)
+=== selected ===
+[Silvics] selftest=issue102-paste-link seed=false window=2
+[paste-link] selected 粘贴前选区={4, 2} 字数=101
+[paste-link] selected 粘贴后选区={47, 0} 片段=ed-repetition)」选中再粘贴地址，选中文字变成链接标题。⏎乙：不选中任何东西粘贴地址，先得到一对空方括号，标题随后补
+[paste-link] selected 收尾 片段=ed-repetition)」选中再粘贴地址，选中文字变成链接标题。⏎乙：不选中任何东西粘贴地址，先得到一对空方括号，标题随后补 canUndo=true
+[Silvics] captured /tmp/silvics102i8/shots2/selected-paste-link-selected.png (1440x900)
+=== override ===
+[Silvics] selftest=issue102-paste-link seed=false window=2
+[paste-link] override 粘贴前选区={50, 0} 字数=101
+[paste-link] override 粘贴后选区={51, 0} 片段=贴地址，先得到一对空方括号[](https://example.com/spaced-repetition)，标题随后补。⏎丙：
+[paste-link] override 手打标题后 片段=先得到一对空方括号[手写标题](https://example.com/spaced-repetition)，标题随后补。⏎丙：
+[paste-link] override 收尾 片段=先得到一对空方括号[手写标题](https://example.com/spaced-repetition)，标题随后补。⏎丙： canUndo=true
+[Silvics] captured /tmp/silvics102i8/shots2/override-paste-link-override.png (1440x900)
+=== undo ===
+[Silvics] selftest=issue102-paste-link seed=false window=2
+[paste-link] undo 粘贴前选区={50, 0} 字数=101
+[paste-link] undo 粘贴后选区={51, 0} 片段=贴地址，先得到一对空方括号[](https://example.com/spaced-repetition)，标题随后补。⏎丙：
+[paste-link] undo ⌘Z 后 正文恢复=true canUndo=false
+[paste-link] undo 收尾 片段=粘贴地址，先得到一对空方括号，标题随后补。⏎丙：围栏代码块里的粘贴原样落进去：⏎```swift⏎let url = ""⏎`` canUndo=false
+[Silvics] captured /tmp/silvics102i8/shots2/undo-paste-link-undo.png (1440x900)
+=== code ===
+[Silvics] selftest=issue102-paste-link seed=false window=2
+[paste-link] code 粘贴前选区={96, 0} 字数=101
+[paste-link] code 粘贴后选区={133, 0} 片段=ced-repetition"⏎```
+[paste-link] code 收尾 片段=ced-repetition"⏎``` canUndo=true
+[Silvics] captured /tmp/silvics102i8/shots2/code-paste-link-code.png (1440x900)

@@ -232,7 +232,6 @@ struct ModuleNavView: View {
             return [
                 ScopeRow(title: "今天", symbol: "sun.max", count: todayCount, scope: .journal(.today)),
                 ScopeRow(title: "全部日记", symbol: "calendar", count: app.journalEntries.count, scope: .journal(.all)),
-                ScopeRow(title: "待办总览", symbol: "checklist", count: app.journalOpenTodoCount, scope: .journal(.todos)),
                 ScopeRow(title: "模板", symbol: "doc.text", count: app.journalTemplateCount, scope: .journal(.templates)),
             ]
         case .clips:
@@ -306,7 +305,7 @@ enum ModuleNavRowMetrics {
     static let countChrome: CGFloat = 16
     /// 计数与快捷键之间 6 pt，`⌘1` 约 12 pt。
     static let shortcutChrome: CGFloat = 18
-    /// 标题至少要留的宽度：四字范围名（孤儿笔记 / 全部日记 / 待办总览）实测 46 pt。
+    /// 标题至少要留的宽度：四字范围名（孤儿笔记 / 全部日记）实测 46 pt。
     static let minimumTitleWidth: CGFloat = 46
 
     static func style(listWidth: CGFloat) -> RowStyle {

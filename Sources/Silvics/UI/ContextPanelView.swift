@@ -95,12 +95,7 @@ struct ContextPanelView: View {
     private var detailsBody: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
-                if app.nav.active == .journal, app.nav.journalScope == .todos {
-                    Text("待办总览占满中栏，右栏留空。")
-                        .font(PanelFont.text())
-                        .foregroundStyle(.secondary)
-                        .padding(.top, 20)
-                } else if app.nav.active == .journal, app.nav.journalScope == .templates {
+                if app.nav.active == .journal, app.nav.journalScope == .templates {
                     Text("模板是配置页，右栏留空。")
                         .font(PanelFont.text())
                         .foregroundStyle(.secondary)
@@ -564,7 +559,7 @@ struct ContextPanelView: View {
     private var emptyHint: String {
         switch app.nav.active {
         case .journal:
-            return app.nav.journalScope == .todos ? "待办总览占满中栏，右栏留空。" : "选一篇日记查看当天的连接"
+            return "选一篇日记查看当天的连接"
         case .clips:
             return "选一篇剪藏查看来源与被引用"
         case .notes:

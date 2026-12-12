@@ -16,12 +16,15 @@ enum ChatClient {
 
     // MARK: - 请求拼装（可单测，不发网络）
 
+    /// - Parameter stream: 要增量（`stream: true` / `:streamGenerateContent`）。
+    ///   默认 false：问答、冲突合并、剪藏、探测这几条用非流式，报文一个字节都不能变。
     static func request(
         config: ProviderConfig,
         key: String,
         messages: [ChatMessage],
         maxTokens: Int = 800,
-        temperature: Double = 0
+        temperature: Double = 0,
+        stream: Bool = false
     ) -> Result<ProbeRequest, ProviderProbeError> {
         guard let base = config.normalizedBaseURL else { return .failure(.badURL) }
         guard !config.chatModel.isEmpty else { return .failure(.missingModel) }
@@ -31,12 +34,13 @@ enum ChatClient {
             guard let url = URL(string: base.absoluteString + "/chat/completions") else {
                 return .failure(.badURL)
             }
-            let body: [String: Any] = [
+            var body: [String: Any] = [
                 "model": config.chatModel,
                 "messages": messages.map { ["role": $0.role, "content": $0.content] },
                 "max_tokens": maxTokens,
                 "temperature": temperature,
             ]
+            if stream { body["stream"] = true }
             guard let data = try? JSONSerialization.data(withJSONObject: body) else {
                 return .failure(.encoding)
             }
@@ -56,6 +60,7 @@ enum ChatClient {
                 "messages": conversation,
             ]
             if let system { body["system"] = system }
+            if stream { body["stream"] = true }
             guard let data = try? JSONSerialization.data(withJSONObject: body) else {
                 return .failure(.encoding)
             }
@@ -68,8 +73,12 @@ enum ChatClient {
 
         case .gemini:
             let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? key
-            var raw = base.absoluteString + "/v1beta/models/\(config.chatModel):generateContent"
-            if !key.isEmpty { raw += "?key=\(encodedKey)" }
+            // 流式用 `:streamGenerateContent` + `alt=sse`：不指定 alt 时 Gemini 回的是一个
+            // JSON 数组而不是 SSE 帧，解析器认不出边界，增量也就到不了界面。
+            var raw = base.absoluteString + "/v1beta/models/\(config.chatModel):"
+                + (stream ? "streamGenerateContent" : "generateContent")
+            if stream { raw += "?alt=sse" }
+            if !key.isEmpty { raw += (stream ? "&key=" : "?key=") + encodedKey }
             guard let url = URL(string: raw) else { return .failure(.badURL) }
             let contents = messages.filter { $0.role != "system" }.map { message in
                 [
@@ -122,13 +131,15 @@ enum ChatClient {
 
     /// 带工具定义的一轮对话。与 `request` 分开：后者的报文形状是问答/冲突合并/剪藏
     /// 在用的那份，加了 `tools` 就是另一件事。
+    /// - Parameter stream: 同 `request`。带工具的这一轮默认也是非流式（后台复盘在用）。
     static func agentRequest(
         config: ProviderConfig,
         key: String,
         messages: [AgentChatMessage],
         tools: [AgentToolDefinition] = [],
         maxTokens: Int = 1200,
-        temperature: Double = 0
+        temperature: Double = 0,
+        stream: Bool = false
     ) -> Result<ProbeRequest, ProviderProbeError> {
         guard let base = config.normalizedBaseURL else { return .failure(.badURL) }
         guard !config.chatModel.isEmpty else { return .failure(.missingModel) }
@@ -156,6 +167,7 @@ enum ChatClient {
                     ]
                 }
             }
+            if stream { body["stream"] = true }
             var headers = ["Content-Type": "application/json"]
             if !key.isEmpty { headers["Authorization"] = "Bearer \(key)" }
             return encode(body, url: url, headers: headers)
@@ -180,6 +192,7 @@ enum ChatClient {
                     ]
                 }
             }
+            if stream { body["stream"] = true }
             var headers = [
                 "anthropic-version": "2023-06-01",
                 "Content-Type": "application/json",
@@ -189,8 +202,10 @@ enum ChatClient {
 
         case .gemini:
             let encodedKey = key.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? key
-            var raw = base.absoluteString + "/v1beta/models/\(config.chatModel):generateContent"
-            if !key.isEmpty { raw += "?key=\(encodedKey)" }
+            var raw = base.absoluteString + "/v1beta/models/\(config.chatModel):"
+                + (stream ? "streamGenerateContent" : "generateContent")
+            if stream { raw += "?alt=sse" }
+            if !key.isEmpty { raw += (stream ? "&key=" : "?key=") + encodedKey }
             guard let url = URL(string: raw) else { return .failure(.badURL) }
             var body: [String: Any] = [
                 "contents": geminiContents(messages),
@@ -525,6 +540,150 @@ enum ChatClient {
             }
             return .success(turn)
         }
+    }
+
+    // MARK: - 流式发送（issue #102 第 3 条）
+
+    /// 普通问答的流式版本。每段正文经 `onText` 交出去，最终仍返回全文。
+    ///
+    /// 报文与 `complete` 只差 `stream: true`：问答这一路不能因为要动态输出就换一种形状。
+    static func completeStreaming(
+        config: ProviderConfig,
+        key: String,
+        messages: [ChatMessage],
+        maxTokens: Int = 800,
+        temperature: Double = 0,
+        transport: ChatStreamTransport = .urlSession,
+        onText: @escaping (String) -> Void
+    ) async -> Result<String, LLMError> {
+        let built: ProbeRequest
+        switch request(
+            config: config, key: key, messages: messages,
+            maxTokens: maxTokens, temperature: temperature, stream: true
+        ) {
+        case .success(let value): built = value
+        case .failure(let error): return .failure(LLMError(message: error.message))
+        }
+
+        let result = await stream(built, kind: config.kind, transport: transport) { event in
+            if case .text(let piece) = event { onText(piece) }
+        }
+        switch result {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let turn):
+            guard !turn.content.isEmpty else { return .failure(LLMError(message: "模型没有返回正文")) }
+            return .success(turn.content)
+        }
+    }
+
+    /// 带工具的流式一轮对话。增量经 `onEvent` 交出去，最终仍返回一轮完整回复。
+    ///
+    /// 工具参数可能分十几帧到达，所以「要调工具」与「调用收全」是两件事：
+    /// `onEvent` 只报 `toolCallDetected`，完整的 `AgentToolCall` 在收尾后随结果一起给出。
+    static func completeAgentStreaming(
+        config: ProviderConfig,
+        key: String,
+        messages: [AgentChatMessage],
+        tools: [AgentToolDefinition] = [],
+        maxTokens: Int = 1200,
+        temperature: Double = 0,
+        transport: ChatStreamTransport = .urlSession,
+        onEvent: @escaping (ChatStreamEvent) -> Void
+    ) async -> Result<AgentTurnResponse, LLMError> {
+        let built: ProbeRequest
+        switch agentRequest(
+            config: config, key: key, messages: messages, tools: tools,
+            maxTokens: maxTokens, temperature: temperature, stream: true
+        ) {
+        case .success(let value): built = value
+        case .failure(let error): return .failure(LLMError(message: error.message))
+        }
+
+        let result = await stream(built, kind: config.kind, transport: transport, onEvent: onEvent)
+        switch result {
+        case .failure(let error):
+            return .failure(error)
+        case .success(let turn):
+            guard !turn.content.isEmpty || !turn.toolCalls.isEmpty else {
+                return .failure(LLMError(message: "模型没有返回正文"))
+            }
+            return .success(turn)
+        }
+    }
+
+    /// 一边收字节一边解析，增量当场交出去（不攒到结尾）。
+    ///
+    /// 取消、超时、HTTP 错误的报错口径与 `send` 一致：界面上的失败原因不能因为
+    /// 走了流式就换一句话。
+    private static func stream(
+        _ built: ProbeRequest,
+        kind: ProviderKind,
+        transport: ChatStreamTransport,
+        onEvent: @escaping (ChatStreamEvent) -> Void
+    ) async -> Result<AgentTurnResponse, LLMError> {
+        let status: Int
+        let chunks: AsyncThrowingStream<Data, Error>
+        do {
+            (status, chunks) = try await transport.open(built)
+        } catch let error as LLMError {
+            return .failure(error)
+        } catch let error as URLError where error.code == .timedOut {
+            return .failure(LLMError(message: "模型响应超时"))
+        } catch let error as URLError where error.code == .cancelled {
+            return .failure(LLMError(message: AgentLoop.cancelledMessage))
+        } catch {
+            if Task.isCancelled { return .failure(LLMError(message: AgentLoop.cancelledMessage)) }
+            return .failure(LLMError(message: "请求失败：\(error.localizedDescription)"))
+        }
+
+        guard (200..<300).contains(status) else {
+            let snippet = await collectText(chunks, limit: 600)
+            return .failure(LLMError(
+                message: "\(ProviderProbe.explain(status: status))：\(ProviderProbe.errorMessage(from: snippet))"
+            ))
+        }
+
+        var parser = ChatStreamParser(kind: kind)
+        do {
+            for try await chunk in chunks {
+                for event in parser.consume(chunk) { onEvent(event) }
+            }
+        } catch let error as URLError where error.code == .timedOut {
+            return .failure(LLMError(message: "模型响应超时"))
+        } catch let error as URLError where error.code == .cancelled {
+            return .failure(LLMError(message: AgentLoop.cancelledMessage))
+        } catch {
+            if Task.isCancelled || error is CancellationError {
+                return .failure(LLMError(message: AgentLoop.cancelledMessage))
+            }
+            return .failure(LLMError(message: "请求失败：\(error.localizedDescription)"))
+        }
+
+        // 停止时 `AsyncBytes` 可能只是把流结束掉（迭代正常退出），不再抛错：
+        // 这一处补上取消的判定，半截正文不会被当成回答。
+        if Task.isCancelled { return .failure(LLMError(message: AgentLoop.cancelledMessage)) }
+
+        if let message = parser.errorMessage { return .failure(LLMError(message: message)) }
+        guard let turn = parser.finish() else { return .failure(LLMError(message: "模型没有返回正文")) }
+        return .success(turn)
+    }
+
+    /// 把非 2xx 的正文读出来拼一句原因（与 `send` 的 `prefix(600)` 同一口径）。
+    private static func collectText(
+        _ chunks: AsyncThrowingStream<Data, Error>,
+        limit: Int
+    ) async -> String {
+        var text = ""
+        do {
+            for try await chunk in chunks {
+                text += String(decoding: chunk, as: UTF8.self)
+                if text.utf8.count >= limit { break }
+            }
+        } catch {
+            // 读不到正文就按已有片段报：状态码那一句已经是主要信息。
+        }
+        return String(text.prefix(limit))
     }
 
     /// 发出去并做 HTTP 状态检查。`complete` 与 `completeAgent` 共用，报错口径一致。

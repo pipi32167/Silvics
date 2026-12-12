@@ -90,11 +90,10 @@ struct RefinedReferencePanel: View {
         }
     }
 
-    /// 日记的待办总览与模板占满中栏：详情与大纲没有可讲的对象，给一句说明。
+    /// 日记的模板占满中栏：详情与大纲没有可讲的对象，给一句说明。
     private var journalAuxiliaryHint: String? {
         guard app.nav.active == .journal else { return nil }
         switch app.nav.journalScope {
-        case .todos: return "待办总览占满中栏，右栏留空。"
         case .templates: return "模板是配置页，右栏留空。"
         case .today, .all: return nil
         }

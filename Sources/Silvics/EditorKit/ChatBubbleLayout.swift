@@ -12,6 +12,21 @@ enum ChatBubbleLayout {
     /// 气泡内边距。四边同值：上下比左右窄时，气泡看起来像被压扁的横条。
     static let padding: CGFloat = 12
 
+    /// 长回答折叠预览最多露几行（issue #102 第 4 条）。
+    ///
+    /// 用户定的默认值是 8 行。这里只有「几行」，高度不按字号算：真实高度由
+    /// `NoteEditorView` 排完正文后按第 8 个行片段量出来（`EditorContentMeasurement`），
+    /// 这样标题、段距、代码块与长段落的折行都算在同一个「可见行」里。
+    static let previewLineLimit = 8
+
+    /// 完整正文是否真的高出预览。
+    ///
+    /// 按量出来的高度比，不按字符数：同一段 200 字在宽栏里 6 行、窄栏里 12 行。
+    /// 留 0.5 pt 余量吸收抗锯齿与取整误差；正好 8 行不算溢出，也就不出「展开」。
+    static func exceedsPreview(fullHeight: CGFloat, previewHeight: CGFloat) -> Bool {
+        fullHeight > previewHeight + 0.5
+    }
+
     /// 气泡里真正交给渲染器的正文：去掉首尾的空行。
     ///
     /// 模型输出常在开头、结尾多留空行，在只读气泡里这些空行只换来上下各一段空白。

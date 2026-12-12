@@ -717,7 +717,6 @@ private struct RefinedSidebar: View {
                     scope: .journal(.today)
                 ),
                 ScopeEntry(title: JournalScope.all.title, count: app.journalEntries.count, scope: .journal(.all)),
-                ScopeEntry(title: JournalScope.todos.title, count: app.todoOverview.count, scope: .journal(.todos)),
                 ScopeEntry(
                     title: JournalScope.templates.title,
                     count: app.journalTemplateCount,
@@ -862,7 +861,7 @@ private struct RefinedSidebar: View {
                         )
                     )
                 }
-            case .todos, .templates:
+            case .templates:
                 return []
             }
         case .clips:
@@ -1144,7 +1143,6 @@ private struct RefinedSidebar: View {
             return app.noteCount == 0 ? "还没有笔记。按 ⌘N 开始。" : "这个范围里没有笔记"
         case .journal:
             switch app.nav.journalScope {
-            case .todos: return "待办总览在中栏显示"
             case .templates: return "模板在中栏显示"
             case .today, .all:
                 return app.journalEntries.isEmpty
@@ -1195,11 +1193,11 @@ private struct RefinedSidebar: View {
 
     // MARK: 新建
 
-    /// 日记的待办总览与模板占满中栏，底层没有列表，不摆新建行（与旧列表栏同一条规则）。
+    /// 日记的模板占满中栏，底层没有列表，不摆新建行（与旧列表栏同一条规则）。
     private var showsNewRow: Bool {
         if module == .journal {
             switch app.nav.journalScope {
-            case .todos, .templates: return false
+            case .templates: return false
             case .today, .all: return true
             }
         }
@@ -1349,10 +1347,7 @@ private struct RefinedModuleColumn: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if module == .journal, app.nav.journalScope == .todos {
-                // 待办总览占满中栏（既有页面，不改它的入口与数据）。
-                TodoOverviewView()
-            } else if module == .journal, app.nav.journalScope == .templates {
+            if module == .journal, app.nav.journalScope == .templates {
                 JournalTemplateView()
             } else if let note = app.current {
                 GeometryReader { proxy in
@@ -1372,11 +1367,11 @@ private struct RefinedModuleColumn: View {
         .background(usesAuxiliaryPage ? Tokens.paper : RefinedStyle.paper)
     }
 
-    /// 日记的待办总览与模板是既有页面，底色取 `Tokens`；其余情况用这一版的纸色。
+    /// 日记的模板是既有页面，底色取 `Tokens`；其余情况用这一版的纸色。
     private var usesAuxiliaryPage: Bool {
         guard module == .journal else { return false }
         switch app.nav.journalScope {
-        case .todos, .templates: return true
+        case .templates: return true
         case .today, .all: return false
         }
     }

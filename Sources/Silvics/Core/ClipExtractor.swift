@@ -41,8 +41,7 @@ enum ClipExtractor {
 
     static func extract(html raw: String) -> Article {
         var article = Article()
-        article.title = metaContent(in: raw, key: "og:title")
-            ?? firstMatch(in: raw, pattern: "(?is)<title[^>]*>(.*?)</title>").map(cleanText) ?? ""
+        article.title = pageTitle(in: raw) ?? ""
         article.site = metaContent(in: raw, key: "og:site_name")
             ?? metaContent(in: raw, key: "application-name") ?? ""
         article.author = metaContent(in: raw, key: "article:author")
@@ -68,6 +67,18 @@ enum ClipExtractor {
     /// 只有正文的简化入口。
     static func text(fromHTML raw: String) -> String {
         extract(html: raw).body
+    }
+
+    /// 只取网页标题：`og:title` 优先，其次 `<title>`。
+    ///
+    /// 与 `extract` 里的标题同一条规则，没有「正文像不像文章」的兜底 ——
+    /// 粘贴链接补标题只要标题（issue #102 第 8 条），为它跑一遍正文抽取不值得。
+    static func pageTitle(in raw: String) -> String? {
+        let title = metaContent(in: raw, key: "og:title")
+            ?? firstMatch(in: raw, pattern: "(?is)<title[^>]*>(.*?)</title>").map(cleanText)
+        guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !title.isEmpty else { return nil }
+        return title
     }
 
     // MARK: - 渲染

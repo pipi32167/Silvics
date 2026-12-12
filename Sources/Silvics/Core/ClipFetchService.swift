@@ -155,6 +155,107 @@ enum ClipFetchService {
         }
     }
 
+    /// 只取网页标题（粘贴链接补标题用，issue #102 第 8 条）。
+    ///
+    /// 比 `fetch` 收窄：只要 HTML，任何失败一律 `nil`，用户就留着空方括号自己填。
+    /// 标题抽取走 `ClipExtractor.pageTitle(in:)`，不跑正文抽取。
+    ///
+    /// **上限必须真的钉断传输**：边收边判，`</head>` 到且拿到标题就停（标题都在 head 里），
+    /// 读满 `maxBytes` 还没停就放弃。`data(for:)` 先收完整段再比长度只能限制内存，不限制下载量。
+    static func fetchPageTitle(
+        raw: String,
+        timeout: Int = 10,
+        session: URLSession = .shared
+    ) async -> String? {
+        let built: URLRequest
+        switch request(for: raw, timeout: timeout) {
+        case .success(let value): built = value
+        case .failure: return nil
+        }
+
+        do {
+            let (bytes, response) = try await session.bytes(for: built)
+            guard let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  let target = http.url ?? built.url else { return nil }
+            let contentType = (http.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+            // 响应头 / 扩展名能看出是 PDF 就不读了；魔数要等收到字节再看。
+            guard !isPDF(data: Data(), contentType: contentType, url: target) else { return nil }
+
+            var reader = PageTitleReader()
+            var buffer = Data()
+            buffer.reserveCapacity(PageTitleReader.chunkSize)
+            for try await byte in bytes {
+                buffer.append(byte)
+                guard buffer.count >= PageTitleReader.chunkSize else { continue }
+                let decision = reader.consume(buffer, contentType: contentType, url: target, limit: maxBytes)
+                buffer.removeAll(keepingCapacity: true)
+                switch decision {
+                case .keepReading: break
+                case .tooLarge: return nil
+                case .headEnded(let title): if let title { return title }
+                }
+            }
+            if !buffer.isEmpty {
+                switch reader.consume(buffer, contentType: contentType, url: target, limit: maxBytes) {
+                case .keepReading, .headEnded(nil): break
+                case .tooLarge: return nil
+                case .headEnded(let title): return title
+                }
+            }
+            return reader.title(contentType: contentType, url: target)
+        } catch {
+            return nil
+        }
+    }
+
+    /// 边收边判的标题探针。
+    ///
+    /// 两个停止条件都在收字节的过程中判：`</head>` 已出现、或已收字节超过 `limit`。
+    /// 上限只多收最后不足 `chunkSize` 的那一段。
+    struct PageTitleReader {
+        enum Decision: Equatable {
+            case keepReading
+            /// 已收字节超过 `limit`（按「太大」处理，与 `fetch` 一致）。
+            case tooLarge
+            /// `</head>` 已出现在已收的字节里：head 读完了。
+            /// 自带那一段里的标题（没有就 `nil`）；`nil` 时标题可能在违规页面的 body 里，继续读。
+            case headEnded(title: String?)
+        }
+
+        /// 网络循环攒这么多字节判一次。
+        static let chunkSize = 2048
+        private static let headEnd = Data("</head>".utf8)
+
+        private(set) var data = Data()
+        private var scannedThrough = 0
+        private var sawHeadEnd = false
+
+        mutating func consume(_ chunk: Data, contentType: String, url: URL, limit: Int) -> Decision {
+            guard !chunk.isEmpty else { return .keepReading }
+            data.append(chunk)
+            guard data.count <= limit else { return .tooLarge }
+            guard !sawHeadEnd else { return .keepReading }
+            // 只扫新来的这一段（带 `</head>` 长度 - 1 的重叠），不每次重扫全文。
+            let from = max(0, scannedThrough - (Self.headEnd.count - 1))
+            scannedThrough = data.count
+            let window = from..<data.count
+            guard data.range(of: Self.headEnd, options: [], in: window) != nil else { return .keepReading }
+            sawHeadEnd = true
+            return .headEnded(title: title(contentType: contentType, url: url))
+        }
+
+        /// 已收字节（上限内）解析出的标题。不是 HTML / 没标签一律 `nil`。
+        func title(contentType: String, url: URL) -> String? {
+            guard !data.isEmpty,
+                  !ClipFetchService.isPDF(data: data, contentType: contentType, url: url) else { return nil }
+            let html = ClipExtractor.decode(data, contentType: contentType)
+            // 二进制 / 纯文本没有标签可找，先挡掉再跑正则。
+            guard html.contains("<") else { return nil }
+            return ClipExtractor.pageTitle(in: html)
+        }
+    }
+
     /// 判是不是 PDF。魔数最可靠；其次响应头；最后是「octet-stream 或没报 + 地址以 .pdf 结尾」。
     static func isPDF(data: Data, contentType: String, url: URL) -> Bool {
         if data.starts(with: Array("%PDF-".utf8)) { return true }

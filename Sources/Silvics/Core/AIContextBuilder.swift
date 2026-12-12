@@ -17,6 +17,11 @@ struct AIContextRequest: Equatable {
     var agentMemory: String = ""
     /// Agent 的技能索引（`AgentKnowledgeStore.skillsSummary`）。空串表示不注入。
     var agentSkillsSummary: String = ""
+    /// 用户在输入框里用 `/skill:<slug>` 点名的技能（全文）。
+    ///
+    /// 应用自己从 `agent/skills/` 读出来，不靠模型决定要不要 `read_skill`；
+    /// 命令词本身留在提问里，用户看到的原话不被改写。
+    var agentCommandSkills: [AgentSkill] = []
 }
 
 /// 把上下文拼成 `[ChatMessage]`。全部是纯函数，单测不碰网络。
@@ -140,10 +145,34 @@ enum AIContextBuilder {
         return lines.joined(separator: "\n")
     }
 
+    /// 技能正文上限。与网页材料共用 6000 字：技能是模型写的长文，
+    /// 一次点名几篇就可能超出一轮提示词的正常大小，超出按头尾截断并标出省略。
+    static let commandSkillLimit = AISettings.evidenceLimit
+
+    /// 用户点名的技能全文。写成「按这些说明执行」，与技能索引里「需要细节时去读」区分开：
+    /// 这里是应用已经读出来、这一轮就要照着做的指令。
+    static func commandSkillsBlock(_ request: AIContextRequest) -> String {
+        guard !request.agentCommandSkills.isEmpty else { return "" }
+        var blocks: [String] = []
+        for skill in request.agentCommandSkills {
+            let body = truncateEvidence(skill.body, limit: commandSkillLimit)
+            guard !body.isEmpty else { continue }
+            blocks.append("""
+            技能《\(skill.name)》（\(skill.slug)）：
+            <<<
+            \(body)
+            >>>
+            """)
+        }
+        guard !blocks.isEmpty else { return "" }
+        return (["用户这轮用 /skill: 点名了这些技能（下面是应用读出的全文，按这些说明执行）："] + blocks)
+            .joined(separator: "\n")
+    }
+
     /// 拼成最终请求。系统消息带上下文，历史照原样，最后一条是本轮提问。
     static func build(_ request: AIContextRequest) -> [ChatMessage] {
         let system = request.systemPrompt.trimmingCharacters(in: .whitespacesAndNewlines)
-        let systemText = [system, contextBlock(request), agentBlock(request)]
+        let systemText = [system, contextBlock(request), agentBlock(request), commandSkillsBlock(request)]
             .filter { !$0.isEmpty }
             .joined(separator: "\n\n")
 

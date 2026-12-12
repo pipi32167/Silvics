@@ -203,6 +203,10 @@ final class EditorTextView: NSTextView {
     /// `⌘K`：把选区包成 Markdown 链接。返回 true 表示已处理。
     var onInsertMarkdownLink: (() -> Bool)?
 
+    /// `⌘V` / 菜单「粘贴」：剪贴板是单条地址时先试转 Markdown 链接（issue #102 第 8 条）。
+    /// 返回 true 表示已处理；false 交回 `super.paste`（代码、地址档、整段文本都走原生粘贴）。
+    var onPasteLink: (() -> Bool)?
+
     /// Tab / Shift+Tab：行级缩进 / 反缩进（issue #66）。返回 false 表示没处理，交回 AppKit。
     var onIndentLine: ((IndentCommand.Action) -> Bool)?
 
@@ -2901,6 +2905,15 @@ final class EditorTextView: NSTextView {
     /// - 空条目回车：把前缀删掉、停在空行，等于退出列表。
     ///
     /// 代码块里不续（否则把代码行当成列表项）。缩进照搬，多级缩进因此能一直写下去。
+    /// `⌘V` 与菜单「粘贴」都落到 `paste:`：剪贴板是单条 http(s) 地址时先试转 Markdown 链接。
+    ///
+    /// 转不了（代码里、已有链接的地址档里、整段粘的正文、只读……）就原样交给 `super.paste`，
+    /// 不吞掉任何一次正常粘贴。
+    override func paste(_ sender: Any?) {
+        if !hasMarkedText(), !isComposingText, onPasteLink?() == true { return }
+        super.paste(sender)
+    }
+
     override func insertNewline(_ sender: Any?) {
         if continueListOnNewline() { return }
         super.insertNewline(sender)
@@ -3159,6 +3172,33 @@ struct EditorViewportRestore: Equatable {
     var caret: Int
 }
 
+// MARK: - 气泡折叠预览
+
+/// 一次正文排完后的两个高度（issue #102 第 4 条）。
+///
+/// 单位是 pt，含正文容器的上下 inset。`previewHeight` 是前 `previewLineLimit`
+/// 个行片段的底边，不是「8 × 行高」：标题更大、段距更松时，露出来的仍然正好是
+/// 8 个渲染行，不会把第 8 行切掉半截。
+struct EditorContentMeasurement: Equatable {
+    var width: CGFloat
+    var fullHeight: CGFloat
+    var previewHeight: CGFloat
+}
+
+/// 气泡折叠预览用的滚动视图：高度被裁到前几行时，滚轮不能被内层滚动吃掉。
+///
+/// 气泡处在外层面板滚动视图里；内层还有一段看不见的正文（完整排版，只是被裁掉）。
+/// 不拦的话，鼠标停在气泡上滚，滚的是气泡里的隐藏正文，面板反而不动，像卡住了。
+/// 拦下来交给下一层响应者，滚轮照常滚面板。
+final class EditorPreviewScrollView: NSScrollView {
+    var blocksVerticalWheel = false
+
+    override func scrollWheel(with event: NSEvent) {
+        guard blocksVerticalWheel else { return super.scrollWheel(with: event) }
+        nextResponder?.scrollWheel(with: event)
+    }
+}
+
 // MARK: - SwiftUI 桥
 
 struct NoteEditorView: NSViewRepresentable {
@@ -3223,6 +3263,16 @@ struct NoteEditorView: NSViewRepresentable {
     var paperColor: NSColor? = nil
     /// 高度跟着正文走。给 SwiftUI 的 `sizeThatFits` 用，气泡里不需要内层滚动（issue #50）。
     var autoHeight: Bool = false
+    /// 折叠预览最多露几行（issue #102 第 4 条）。nil = 不折叠，按完整正文返回高度。
+    ///
+    /// 正文始终完整排、完整传给渲染器；这里只决定 SwiftUI 拿到的高度，不截字符串。
+    var previewLineLimit: Int? = nil
+    /// 用户把预览展开了：仍按 `previewLineLimit` 量两个高度（宽度/字号变了要重算
+    /// 「还溢不溢出」），但返回完整高度。
+    var previewExpanded: Bool = false
+    /// 量完正文后的高度回报。只在 `previewLineLimit` 有值时叫，供界面决定要不要出
+    /// 「展开」；同一帧里多次布局只报最后一次。
+    var onMeasuredContent: ((EditorContentMeasurement) -> Void)? = nil
     /// 选区停下来后回报选中的文字（防抖见 `QuoteSelection`）。
     ///
     /// 参数是 `nil` 就是「选区没了」：点别处、按方向键让选区塌陷都算（issue #66）。
@@ -3267,10 +3317,11 @@ struct NoteEditorView: NSViewRepresentable {
         #if DEBUG
         Self.makeCount += 1
         #endif
-        let scrollView = NSScrollView()
+        let scrollView = EditorPreviewScrollView()
         scrollView.hasVerticalScroller = !compact && !autoHeight
         scrollView.hasHorizontalScroller = false
         scrollView.autohidesScrollers = true
+        scrollView.verticalScrollElasticity = autoHeight ? .none : .automatic
         let paper = paperColor ?? .textBackgroundColor
         scrollView.drawsBackground = !compact
         scrollView.backgroundColor = paper
@@ -3379,12 +3430,33 @@ struct NoteEditorView: NSViewRepresentable {
     /// 气泡高度：按给定宽度把正文排完，返回实际高度（issue #50）。
     ///
     /// 只在 `autoHeight` 时生效；编辑器本体不走这条路（它是滚动视图，自己撑满）。
+    /// 有 `previewLineLimit` 时完整正文照样排完（要量两个高度、判断溢不溢出），
+    /// 只是没展开就只把前 N 行的高度交给 SwiftUI（issue #102 第 4 条）。
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
         guard autoHeight, let textView = nsView.documentView as? NSTextView else { return nil }
         let width = proposal.width ?? nsView.bounds.width
         guard width > 1 else { return nil }
         context.coordinator.parent = self
-        let height = context.coordinator.measuredHeight(of: textView, width: width)
+        let heights = context.coordinator.measuredHeights(
+            of: textView, width: width, previewLineLimit: previewLineLimit
+        )
+        let clamped = previewLineLimit != nil && !previewExpanded
+            && ChatBubbleLayout.exceedsPreview(
+                fullHeight: heights.full, previewHeight: heights.preview
+            )
+        if let previewLineLimit {
+            context.coordinator.publishMeasurement(
+                EditorContentMeasurement(
+                    width: width,
+                    fullHeight: heights.full,
+                    previewHeight: heights.preview
+                ),
+                previewLineLimit: previewLineLimit,
+                collapsed: clamped,
+                scrollView: nsView as? EditorPreviewScrollView
+            )
+        }
+        let height = clamped ? heights.preview : heights.full
         return CGSize(width: width, height: max(1, height))
     }
 
@@ -3441,6 +3513,7 @@ struct NoteEditorView: NSViewRepresentable {
         private(set) var restyleCount = 0
         /// 正在执行撤销/重做：此时正文变化不再记成新操作。
         private var isApplyingUndo = false
+
         /// 本次正文变化是不是用户键入。
         ///
         /// 命令链路（手改任务行的方括号 = 一次状态命令，§6.4 第 5 条）只解释用户编辑：
@@ -3519,6 +3592,8 @@ struct NoteEditorView: NSViewRepresentable {
 
         /// 上一次回报给外部的正文，用于避免回环。
         fileprivate var lastPublishedText: String = ""
+        /// 折叠预览的测量代次（issue #102 第 4 条）。同一帧多次布局只报最后一次。
+        private var measurementGeneration = 0
         /// 上一次重排时记下的外部输入（issue #94）。与 `parent.styleSnapshot` 比，变了就重排。
         private var lastStyle = EditorStyleSnapshot()
 
@@ -3540,22 +3615,65 @@ struct NoteEditorView: NSViewRepresentable {
         /// 用 TextKit 2 的 `enumerateTextSegments` 取所有行片段的底边，
         /// 而不是 `usedRect`（TextKit 2 下那个值不可靠）。
         func measuredHeight(of textView: NSTextView, width: CGFloat) -> CGFloat {
+            measuredHeights(of: textView, width: width, previewLineLimit: nil).full
+        }
+
+        /// 完整正文高度，以及只露前 N 行时的高度（issue #102 第 4 条）。
+        ///
+        /// `preview` 取第 N 个行片段的底边：8 行就正好在第 8 行结尾裁，不会把第 8 行
+        /// 切成半截。行片段少于 N 时两值相等；空正文只算上下 inset。
+        func measuredHeights(
+            of textView: NSTextView,
+            width: CGFloat,
+            previewLineLimit: Int?
+        ) -> (full: CGFloat, preview: CGFloat) {
             guard let manager = textView.textLayoutManager,
                   let container = textView.textContainer,
-                  let storage = textView.textStorage else { return 0 }
+                  let storage = textView.textStorage else { return (0, 0) }
             let inset = textView.textContainerInset
             let padding = container.lineFragmentPadding
             let usable = max(1, width - inset.width * 2 - padding * 2)
             container.containerSize = NSSize(width: usable, height: .greatestFiniteMagnitude)
             container.widthTracksTextView = false
             manager.ensureLayout(for: manager.documentRange)
-            guard storage.length > 0 else { return inset.height * 2 }
-            var bottom: CGFloat = 0
+            guard storage.length > 0 else {
+                let height = inset.height * 2
+                return (height, height)
+            }
+            // 同一行可能报多个片段（表格、附加属性）；按底边去重，免得把一行数成两行。
+            var lineBottoms: [CGFloat] = []
             manager.enumerateTextSegments(in: manager.documentRange, type: .standard, options: []) { _, frame, _, _ in
-                bottom = max(bottom, frame.maxY)
+                if let last = lineBottoms.last, abs(last - frame.maxY) <= 0.5 { return true }
+                lineBottoms.append(frame.maxY)
                 return true
             }
-            return bottom + inset.height * 2 + 1
+            let full = (lineBottoms.last ?? 0) + inset.height * 2 + 1
+            guard let limit = previewLineLimit, limit > 0, lineBottoms.count > limit else {
+                return (full, full)
+            }
+            let preview = lineBottoms[limit - 1] + inset.height * 2 + 1
+            return (full, preview)
+        }
+
+        /// 把这一帧量到的高度与「是否裁着」报给 SwiftUI，并锁上内层滚轮。
+        ///
+        /// 回报排到下一轮，避免在布局途中改 `@State`；代次保证只报最新一份，
+        /// 宽度或字号在同一帧又变过一次时，旧的那份不会把「要不要展开」带偏。
+        func publishMeasurement(
+            _ measurement: EditorContentMeasurement,
+            previewLineLimit: Int,
+            collapsed: Bool,
+            scrollView: EditorPreviewScrollView?
+        ) {
+            scrollView?.blocksVerticalWheel = collapsed
+            measurementGeneration += 1
+            let generation = measurementGeneration
+            DispatchQueue.main.async { [weak self] in
+                guard let self, generation == self.measurementGeneration,
+                      self.parent.previewLineLimit == previewLineLimit,
+                      let report = self.parent.onMeasuredContent else { return }
+                report(measurement)
+            }
         }
 
         /// 外部改了正文（DB 侧改写），同步记录避免被当成用户输入再存一次。
@@ -3720,6 +3838,7 @@ struct NoteEditorView: NSViewRepresentable {
 
         /// 视图被销毁（切换笔记、窗口关闭）时收掉浮层，断开代理。
         func teardown() {
+            cancelPasteTitle()
             completion.hide()
             idleCommitWork?.cancel()
             idleCommitWork = nil
@@ -3749,6 +3868,7 @@ struct NoteEditorView: NSViewRepresentable {
             textView.onUndo = { [weak self] in self?.performUndo() ?? false }
             textView.onRedo = { [weak self] in self?.performRedo() ?? false }
             textView.onInsertMarkdownLink = { [weak self] in self?.insertMarkdownLink() ?? false }
+            textView.onPasteLink = { [weak self] in self?.pasteWebLink() ?? false }
             textView.canUndoAction = { [weak self] in self?.canUndo ?? false }
             textView.canRedoAction = { [weak self] in self?.canRedo ?? false }
             textView.onToggleSourceMode = { [weak self, weak textView] in
@@ -3886,6 +4006,8 @@ struct NoteEditorView: NSViewRepresentable {
 
         /// 重置撤销状态。外部整体替换正文时连栈一起清。
         private func resetUndoState(text: String, clearStack: Bool = true) {
+            // 外部整体替换 / 换笔记：晚到的粘贴标题不许写到新正文上（issue #102 第 8 条）。
+            cancelPasteTitle()
             if clearStack { undoStack.removeAll() }
             pendingEdit = nil
             lastKnownText = text
@@ -3899,6 +4021,10 @@ struct NoteEditorView: NSViewRepresentable {
         /// `shouldChangeText` 回调：记下改动前光标与这次插入的文字。
         func willChangeText(caret: NSRange, inserted: String?) {
             guard !isApplyingUndo, parent.editable else { return }
+            // 用户动过正文（在任何位置）：那次粘贴的标题不再补（「没有中间编辑」才算同一步）。
+            if !isApplyingPasteTitle { cancelPasteTitle() }
+            // 粘贴转换与它自己的补标题各自收尾，不参与「打字」的撤销切分。
+            if isApplyingPasteEdit || isApplyingPasteTitle { return }
             isUserTypedEdit = true
             caretBeforeChange = caret.location
             insertedTail = String((inserted ?? "").suffix(4))
@@ -3913,7 +4039,7 @@ struct NoteEditorView: NSViewRepresentable {
 
         /// 一次正文改动之后：更新本次操作、按规则决定是否收尾。由 `textDidChange` 调。
         private func noteEdit(text: String) {
-            guard !isApplyingUndo, parent.editable else { return }
+            guard !isApplyingUndo, !isApplyingPasteEdit, !isApplyingPasteTitle, parent.editable else { return }
             if pendingEdit == nil {
                 pendingEdit = PendingEdit(
                     before: lastKnownText,
@@ -3973,6 +4099,8 @@ struct NoteEditorView: NSViewRepresentable {
 
         /// `⌘Z`。先收掉正在打的这一段，再退一步。
         func performUndo() -> Bool {
+            // 撤销过就不再追晚到的标题（用户已经回到粘贴之前的正文）。
+            cancelPasteTitle()
             commitPendingEdit()
             guard let textView, let step = undoStack.takeUndo() else { return false }
             apply(text: step.before, caret: step.caretBefore, to: textView)
@@ -3981,6 +4109,7 @@ struct NoteEditorView: NSViewRepresentable {
 
         /// `⌘⇧Z`。
         func performRedo() -> Bool {
+            cancelPasteTitle()
             commitPendingEdit()
             guard let textView, let step = undoStack.takeRedo() else { return false }
             apply(text: step.after, caret: step.caretAfter, to: textView)
@@ -4033,6 +4162,192 @@ struct NoteEditorView: NSViewRepresentable {
             // 一次插入 = 一步撤销（issue #35）。
             commitPendingEdit(named: "插入链接")
             return true
+        }
+
+        // MARK: 粘贴链接（issue #102 第 8 条）
+
+        /// 抓网页标题的入口。`nil` 表示不抓（单测直接调 `applyPastedPageTitle` 验状态机）。
+        var pageTitle: ((String) async -> String?)? = { url in
+            await ClipFetchService.fetchPageTitle(raw: url)
+        }
+
+        /// 等标题回来时认哪些东西：那一次粘贴的撤销步、改完的正文、空标题槽。
+        /// 任何一项对不上就不写（手改 / 撤销 / 换笔记 / 外部替换都算）。
+        private struct PendingPasteTitle {
+            /// 每一次粘贴的编号。连粘两次时，前一次晚到的标题不许写进后一次的空槽。
+            var id: UUID
+            var textAfter: String
+            var step: EditorUndoStep
+            var titleSlot: NSRange
+            var expectedLink: String
+            /// 粘贴时这一篇的正文版本号。换笔记 / 外部改写后版本号会变，晚到的标题就不写了。
+            var documentRevision: Int
+        }
+        private var pendingPasteTitle: PendingPasteTitle?
+        private var pasteTitleTask: Task<Void, Never>?
+        /// 正在写「粘贴链接」这一次整体替换：不参与「打字」的撤销切分。
+        private var isApplyingPasteEdit = false
+        /// 正在异步补标题：不取消自己那次粘贴的 token，也不记成新操作。
+        private var isApplyingPasteTitle = false
+
+        /// `⌘V` / 菜单「粘贴」：剪贴板是一条 http(s) 地址时转成 Markdown 链接。
+        ///
+        /// 返回 false 时调用方走 `super.paste`：代码里、已有链接的任何位置（标签 / 地址档 /
+        /// 图片说明 / 自动链接）、整段复制的正文 / 多行 / 已经是 Markdown 链接的文本都退回原生粘贴。
+        @discardableResult
+        func pasteWebLink() -> Bool {
+            guard parent.editable, let textView,
+                  !textView.hasMarkedText(), !textView.isComposingText else { return false }
+            let text = textView.string
+            // 已有链接的区间要解析器给：标签里、`]` 与 `(` 之间粘贴会套出坏链接。
+            let spans = MarkdownStyler.analyze(text)
+            guard let conversion = PasteLinkConverter.conversion(
+                      clipboard: clipboardText(),
+                      text: text,
+                      selection: textView.selectedRange(),
+                      codeBlocks: textView.codeBlockRanges,
+                      inlineCodes: textView.inlineCodeRanges,
+                      linkRanges: spans.markdownLinks + spans.images
+                  ) else { return false }
+            return applyPasteConversion(conversion)
+        }
+
+        /// 写回一次粘贴转换，并把它记成单独一步撤销。
+        ///
+        /// 「打字」那一段先收尾：粘贴不跟前面的键入合成一步（与 ⌘K 一致）。
+        private func applyPasteConversion(_ conversion: PasteLinkConverter.Conversion) -> Bool {
+            guard let textView else { return false }
+            commitPendingEdit()
+            let edit = conversion.edit
+            let before = textView.string
+            let caretBefore = textView.selectedRange().location
+            isApplyingPasteEdit = true
+            guard textView.shouldChangeText(in: edit.range, replacementString: edit.replacement) else {
+                isApplyingPasteEdit = false
+                return false
+            }
+            textView.textStorage?.replaceCharacters(in: edit.range, with: edit.replacement)
+            textView.didChangeText()
+            textView.setSelectedRange(edit.selection)
+            isApplyingPasteEdit = false
+            recordPasteEdit(name: "粘贴链接", before: before, caretBefore: caretBefore, caretAfter: edit.selection.location)
+            if let empty = conversion.emptyTitle {
+                startPasteTitleFetch(
+                    url: conversion.url,
+                    titleSlot: empty.titleSlot,
+                    expectedLink: edit.replacement
+                )
+            }
+            return true
+        }
+
+        /// 整体替换自己记一步，不走 `UndoPolicy` 的「打字」切分。
+        private func recordPasteEdit(name: String, before: String, caretBefore: Int, caretAfter: Int) {
+            idleCommitWork?.cancel()
+            idleCommitWork = nil
+            pendingEdit = nil
+            charactersSinceBreak = 0
+            guard let textView else { return }
+            let after = textView.string
+            lastKnownText = after
+            lastChangeLength = (after as NSString).length
+            lastEditParagraph = paragraphRange(at: caretAfter)
+            undoStack.record(EditorUndoStep(
+                before: before, after: after, caretBefore: caretBefore, caretAfter: caretAfter, name: name
+            ))
+        }
+
+        /// 空标题时抓一次网页标题。抓不到就留着空方括号，不改正文。
+        private func startPasteTitleFetch(url: String, titleSlot: NSRange, expectedLink: String) {
+            cancelPasteTitle()
+            guard let textView, let step = undoStack.lastUndoStep else { return }
+            let id = UUID()
+            pendingPasteTitle = PendingPasteTitle(
+                id: id,
+                textAfter: textView.string,
+                step: step,
+                titleSlot: titleSlot,
+                expectedLink: expectedLink,
+                documentRevision: parent.textRevision
+            )
+            // 没有抓取入口（单测）时 token 照样立好，由 `applyPastedPageTitle` 直接驱动状态机。
+            guard let pageTitle else { return }
+            pasteTitleTask = Task { [weak self] in
+                guard let self else { return }
+                let title = await pageTitle(url)
+                guard !Task.isCancelled else { return }
+                await MainActor.run {
+                    _ = self.applyPastedPageTitle(title ?? "", id: id)
+                }
+            }
+        }
+
+        /// 标题回来之后能不能写。不能写就丢掉，绝不改别的笔记 / 别的位置。
+        ///
+        /// 六道闸：
+        /// 1. 那次粘贴的 token 还在（没被手改 / 撤销 / 外部替换取消）；
+        /// 2. 正文还是粘贴完那一份（没被别处改过、没撤销）；
+        /// 3. 粘贴那一步还是撤销栈顶（没被后面的编辑盖住）；
+        /// 4. `[]` 还是空的（用户没自己填）；
+        /// 5. 整条 `[](地址)` 一字未动（没被删 / 改 / 换链接）；
+        /// 6. 不在组字、不是只读。
+        ///
+        /// 写进去并进粘贴那一步：一次 ⌘Z 连标题一起退（见 `EditorUndoStack.amendLast`）。
+        func applyPastedPageTitle(_ title: String) -> Bool {
+            guard let id = pendingPasteTitle?.id else { return false }
+            return applyPastedPageTitle(title, id: id)
+        }
+
+        private func applyPastedPageTitle(_ title: String, id: UUID) -> Bool {
+            guard let pending = pendingPasteTitle, pending.id == id else { return false }
+            cancelPasteTitle()
+            guard parent.editable, let textView,
+                  !textView.hasMarkedText(), !textView.isComposingText,
+                  parent.textRevision == pending.documentRevision,
+                  textView.string == pending.textAfter,
+                  undoStack.lastUndoStep == pending.step else { return false }
+            let label = PasteLinkConverter.titleLabel(from: title)
+            guard !label.isEmpty else { return false }
+            let ns = textView.string as NSString
+            let slot = pending.titleSlot
+            let linkRange = NSRange(
+                location: slot.location - 1, length: (pending.expectedLink as NSString).length
+            )
+            guard slot.location >= 1, slot.location + slot.length <= ns.length,
+                  linkRange.location + linkRange.length <= ns.length,
+                  ns.substring(with: slot).isEmpty,
+                  ns.substring(with: linkRange) == pending.expectedLink else { return false }
+
+            let caretBefore = textView.selectedRange().location
+            isApplyingPasteTitle = true
+            guard textView.shouldChangeText(in: slot, replacementString: label) else {
+                isApplyingPasteTitle = false
+                return false
+            }
+            textView.textStorage?.replaceCharacters(in: slot, with: label)
+            textView.didChangeText()
+            let inserted = (label as NSString).length
+            var caret = caretBefore
+            if caretBefore > slot.location {
+                caret += inserted
+            } else if caretBefore == slot.location {
+                caret = slot.location + inserted
+            }
+            caret = min(max(0, caret), (textView.string as NSString).length)
+            textView.setSelectedRange(NSRange(location: caret, length: 0))
+            isApplyingPasteTitle = false
+            undoStack.amendLast(after: textView.string, caretAfter: caret)
+            lastKnownText = textView.string
+            lastChangeLength = (textView.string as NSString).length
+            lastEditParagraph = paragraphRange(at: caret)
+            return true
+        }
+
+        /// 晚到的标题不再等、也不再生效。手改、撤销、换笔记、外部替换都走这里。
+        private func cancelPasteTitle() {
+            pasteTitleTask?.cancel()
+            pasteTitleTask = nil
+            pendingPasteTitle = nil
         }
 
         /// Tab / Shift+Tab：行级缩进 / 反缩进（issue #66）。

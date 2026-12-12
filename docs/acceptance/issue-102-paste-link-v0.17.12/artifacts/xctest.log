@@ -1,0 +1,50 @@
+# 最终源码状态（2026-12-12 00:0x）
+Test Case '-[SilvicsTests.ClipFetchPageTitleTests testFallsBackToTitleTagAndCleansEntities]' passed (0.005 seconds).
+Test Case '-[SilvicsTests.ClipFetchPageTitleTests testHTTPErrorAndOversizeAndTransportFailureAllReturnNil]' passed (0.003 seconds).
+Test Case '-[SilvicsTests.ClipFetchPageTitleTests testNoTitleReturnsNil]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.ClipFetchPageTitleTests testOGTitleWinsOverTitleTag]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.ClipFetchPageTitleTests testPDFIsNotTreatedAsHTML]' passed (0.002 seconds).
+	 Executed 5 tests, with 0 failures (0 unexpected) in 0.011 (0.013) seconds
+Test Case '-[SilvicsTests.EditorUndoStackAmendTests testAmendLastIsNoOpWhenNothingChanged]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.EditorUndoStackAmendTests testAmendLastRewritesOnlyTheAfterText]' passed (0.000 seconds).
+	 Executed 2 tests, with 0 failures (0 unexpected) in 0.001 (0.001) seconds
+Test Case '-[SilvicsTests.Issue58LinkInsertTests testClipboardWithoutWebAddressCountsAsEmpty]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.Issue58LinkInsertTests testCommandKIgnoresShiftCombination]' passed (0.023 seconds).
+Test Case '-[SilvicsTests.Issue58LinkInsertTests testCommandKThroughKeyDownWrapsSelectionAndUndoesInOneStep]' passed (0.012 seconds).
+Test Case '-[SilvicsTests.Issue58LinkInsertTests testCommandKWithoutSelectionPutsCaretInsideBrackets]' passed (0.007 seconds).
+Test Case '-[SilvicsTests.Issue58LinkInsertTests testNoSelectionInsertsEmptyTitleAndPutsCaretInsideBrackets]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.Issue58LinkInsertTests testOutOfBoundsSelectionIsRejected]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.Issue58LinkInsertTests testSelectionWithoutURLKeepsCaretInsideParentheses]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.Issue58LinkInsertTests testSelectionWithURLWrapsAndKeepsSelectionOnText]' passed (0.000 seconds).
+	 Executed 8 tests, with 0 failures (0 unexpected) in 0.045 (0.047) seconds
+Test Case '-[SilvicsTests.PasteLinkConverterTests testCaretInsideExistingLinkDestinationIsNotConverted]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testCaretInsideFencedCodeOrInlineCodeIsNotConverted]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testChineseAndEmojiSelectionKeepsUTF16Ranges]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testDestinationParenthesesAreEscapedAndStylerFindsTheLink]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testInvalidOrHostlessAddressesAreRejected]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testLabelBracketsAndBackslashAreEscaped]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testLinkDestinationRangeIsEscapeAndParenthesisAware]' passed (0.001 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testMarkdownLookalikeOrMultilineSelectionIsNotConverted]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testMixedMultilineOrMarkdownClipboardIsNotConverted]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testNoSelectionInsertsEmptyTitleAndPutsCaretInsideBrackets]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testOutOfBoundsSelectionIsRejected]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testSelectionUsesSelectedTextAsTitleAndPutsCaretAfterLink]' passed (0.000 seconds).
+Test Case '-[SilvicsTests.PasteLinkConverterTests testTitleLabelCollapsesWhitespaceAndEscapesBrackets]' passed (0.000 seconds).
+	 Executed 13 tests, with 0 failures (0 unexpected) in 0.007 (0.009) seconds
+Test Case '-[SilvicsTests.PasteLinkEditorTests testAsyncFetchFillsTheLabel]' passed (0.095 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testCodeContextFallsBackToNativePaste]' passed (0.014 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testLaterTypingKeepsItsOwnUndoStepAfterTitleWasMerged]' passed (0.011 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testManualEditInLabelBlocksTheLateTitle]' passed (0.009 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testMissingTitleLeavesTheLabelBlank]' passed (0.006 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testPageTitleFillsEmptyLabelAndPastePlusTitleIsOneUndoStep]' passed (0.008 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testPasteActionConvertsEmptyLabelAndUndoesInOneStep]' passed (0.007 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testPasteWithSelectionWrapsSelectedText]' passed (0.007 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testTitleFillsWhileCaretIsElsewhereAndKeepsCaretOffset]' passed (0.007 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testTitleIsDroppedAfterExternalReplace]' passed (0.007 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testTitleIsDroppedAfterUndo]' passed (0.008 seconds).
+Test Case '-[SilvicsTests.PasteLinkEditorTests testTitleIsDroppedWhenTheDocumentVersionChangesEvenWithSameText]' passed (0.007 seconds).
+	 Executed 12 tests, with 0 failures (0 unexpected) in 0.185 (0.188) seconds
+	 Executed 40 tests, with 0 failures (0 unexpected) in 0.250 (0.260) seconds
+	 Executed 40 tests, with 0 failures (0 unexpected) in 0.250 (0.260) seconds
+** TEST SUCCEEDED **
+# 同一次改动里跑过的相关集合（151 项，含 ⌘K / 撤销 / 剪藏 / EditorKit）见 /tmp/paste-link-final-tests.log

@@ -77,9 +77,9 @@ extension GRDBNoteRepository {
             .sorted { $0.date > $1.date }
     }
 
-    /// 待办总览：跨全部日记聚合未完成项，同一条目取最近一天的状态。
+    /// 行内待办：跨全部日记聚合未完成项，同一条目取最近一天的状态。
     ///
-    /// 只服务「行内待办」范围：任务行不出现（任务有自己的列表，见计划 §7）。
+    /// 只服务待办模块的「行内待办」范围：任务行不出现（任务有自己的列表，见计划 §7）。
     func todoOverview() throws -> [JournalTodo] {
         let (journals, table) = try db.reader.read { conn -> ([Note], TaskRowTable) in
             let journals = try Note.filter(Column("type") == NoteTypes.journalID).fetchAll(conn)

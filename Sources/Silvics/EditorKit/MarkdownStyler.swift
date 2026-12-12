@@ -195,11 +195,13 @@ enum MarkdownStyler {
             guard let range = nsRange(heading.range) else { continue }
             let content = headingContentRange(heading, inlineRange: inlineRange) ?? range
             let underline = setextUnderlineRange(heading: range, content: content, in: ns)
-            // issue #71：列表行 + 纯短划线的下划线不是标题。整条丢掉 —— 标题、下划线、
-            // 大纲三样一起，否则上一行照旧按 H2 排字、下划线行照旧折殱并露成可见色。
-            if let underline, isIndentedEmptyListItem(
-                content: content, underline: underline, in: ns, listLineStarts: listLineStarts()
-            ) {
+            // issue #71 / #91 / #102：列表行 + 纯短划线的下划线不是标题。整条丢掉 —— 标题、
+            // 下划线、大纲三样一起，否则上一行照旧按 H2 排字、下划线行照旧折殱并露成可见色。
+            // 两条判据并列，都能单独判定，短的先试（不必扫全文的列表行）。
+            if let underline, isEmptyListMarkerLine(underline: underline, in: ns)
+                || isIndentedEmptyListItem(
+                    content: content, underline: underline, in: ns, listLineStarts: listLineStarts()
+                ) {
                 continue
             }
             spans.headings.append((heading.level, content))
@@ -303,6 +305,48 @@ enum MarkdownStyler {
             return nil
         }
         return NSRange(location: runStart, length: runEnd - runStart)
+    }
+
+    /// 下划线行本身就是一个空列表行时，它不是 Setext 下划线（issue #102）。
+    ///
+    /// 场景：正文是 `技术细节包含但不限于\n- `。CommonMark 规定「首行为空的列表项不能打断段落」，
+    /// 于是那一行没被读成列表，cmark 退一步把它当成上一段的 Setext 下划线 → 上一行按 H2 排字
+    /// （16.5 → 23.1 pt）、大纲里多一个二级标题、那行的 `- ` 又被当成下划线折殱。
+    /// 用户在 `- ` 后面敲一个字（`- 12`），列表立刻能打断段落，上一行掉回正文 —— 同一份正文
+    /// 只差一个字，字号就跳。
+    ///
+    /// 判据（与 `setextUnderlineRange` 同口径）：容器前缀（缩进 / `> `）之后整行只剩
+    /// **一个 `-` 加至少一个空白**，也就是逐行扫描认得的空列表项（S28：`-` 后必须有空白才是列表）。
+    /// 挖得很窄：
+    /// - 只认**一个**短划线：`甲\n--`、`甲\n---` 仍是真 Setext；
+    /// - `-` 后面必须有空白：`甲\n-` 的裸短划线（S29 说它不是列表）仍是真 Setext；
+    /// - 只认 `-`：`*` / `+` / `1.` 不是 Setext 下划线字符，cmark 本来就不会读成标题。
+    private static func isEmptyListMarkerLine(underline: NSRange, in ns: NSString) -> Bool {
+        guard underline.length == 1, NSMaxRange(underline) <= ns.length else { return false }
+        guard ns.character(at: underline.location) == UInt16(UInt8(ascii: "-")) else { return false }
+
+        let line = ns.lineRange(for: underline)
+        var lineEnd = line.location + line.length
+        // 行尾的换行（LF / CRLF）不算行内内容。
+        while lineEnd > underline.location {
+            let ch = ns.character(at: lineEnd - 1)
+            guard ch == 0x0A || ch == 0x0D else { break }
+            lineEnd -= 1
+        }
+
+        // 短划线之后：至少一个空白，整行其余什么都没有。
+        guard lineEnd > NSMaxRange(underline) else { return false }
+        for position in NSMaxRange(underline)..<lineEnd {
+            let ch = ns.character(at: position)
+            guard ch == 0x20 || ch == 0x09 else { return false }
+        }
+
+        // 短划线之前：只有容器前缀（缩进、`> `）。
+        for position in line.location..<underline.location {
+            let ch = ns.character(at: position)
+            guard ch == 0x20 || ch == 0x09 || ch == UInt16(UInt8(ascii: ">")) else { return false }
+        }
+        return true
     }
 
     /// 列表行的下一行只有 1–3 个短划线时，那是一个缩进后的空列表项，不是 Setext 下划线（issue #71）。

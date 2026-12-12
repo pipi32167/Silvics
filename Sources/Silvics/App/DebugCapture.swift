@@ -18,6 +18,13 @@ import SwiftUI
 /// - `SILVICS_NOTICE_LEVEL=success|info|warning|error`：`SILVICS_SHOW=status-notice` 时摆哪一级的提示（这一场景不自动消失）。
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
+/// - `SILVICS_STREAM_STATE=begin|mid|final|stop|fail|switch`：`SILVICS_SHOW=issue102-stream` 摆哪一态（issue #102 第 3 条）。
+/// - `SILVICS_LONG_REPLY_STATE=short|collapsed|expanded`：`SILVICS_SHOW=issue102-long` 摆哪一态（issue #102 第 4 条）。
+/// - `SILVICS_SKILL_STATE=opened|filtered|selected|inserted|nomatch|send`：`SILVICS_SHOW=issue102-skills` 摆哪一态（issue #102 第 5 条）。
+/// - `SILVICS_PASTE_STATE=initial|titled|missing|selected|override|undo|code`：`SILVICS_SHOW=issue102-paste-link` 摆哪一态（issue #102 第 8 条）。
+///   补标题走进程内的标题桩，不真实抓网页。
+/// - `SILVICS_SKILL_LOG=<路径>`：第 5 条 `send` 态把实际发出去的请求写到哪（默认 /tmp/reports/issue102-skills/request.log）。
+/// - `SILVICS_AI_PANEL_SCROLL=bottom`：截图前把右栏会话列表滚到底（展开态要看到「收起」）。
 /// - `SILVICS_TASK_TEMPLATE=<名字>`：新建待办面板默认选中的任务模板（`NewNoteSheet` 里读，截图用）。
 /// - `SILVICS_TASK_STRESS=<条数>`：造 N 条状态轮转的压力数据（`SILVICS_SHOW=tasks` 时生效）。
 /// - `SILVICS_TASK_LONG=1`：压力数据的第一条换成 60 个汉字的超长标题。
@@ -63,6 +70,7 @@ enum DebugCapture {
         "new-task-panel", "new-task-from-row", "new-task-from-row-result",
         "tasks-inline", "issue71-demo", "wide-table-demo", "space-demo",
         "wrapped-table-demo", "issue91-demo", "issue94-demo", "issue97-demo",
+        "issue102-demo", "issue102-stream", "issue102-long", "issue102-skills", "issue102-paste-link",
         "ai-agent-demo", "ai-agent-settings",
         // 这个场景本身不写 vault 与库（只开设置窗、只读网络），但验收取证一律在沙箱里跑：
         // 把它也登记进同一道闸，白名单才不用逐行判「写不写」——issue #70 就是漏了这次判断。
@@ -332,7 +340,38 @@ enum DebugCapture {
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.8) { app.clearStatus() }
         }
 
+        // `SILVICS_AI_PANEL_SCROLL=bottom`：右栏的会话列表滚到底。
+        // 展开态的回答比一屏高，「收起」在最底下；不滚过去截图里就只剩半截正文。
+        if environment["SILVICS_AI_PANEL_SCROLL"] == "bottom" {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.4) {
+                scrollAIConversationListToBottom()
+            }
+        }
+
         applySettingsScrollProbe()
+    }
+
+    /// 仅取证：把右栏那块会话列表滚到底。按「在最右侧且文档比视口高」找，
+    /// 不点具体视图层级（SwiftUI 的 ScrollView 在 AppKit 里没有稳定类名）。
+    @MainActor
+    private static func scrollAIConversationListToBottom() {
+        guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+              let content = window.contentView else { return }
+        var scrollViews: [NSScrollView] = []
+        func walk(_ view: NSView) {
+            if let scroll = view as? NSScrollView { scrollViews.append(scroll) }
+            view.subviews.forEach(walk)
+        }
+        walk(content)
+        for scroll in scrollViews {
+            let inWindow = scroll.convert(scroll.bounds, to: nil)
+            guard inWindow.maxX > window.frame.width - 360 else { continue }
+            let documentHeight = scroll.documentView?.bounds.height ?? 0
+            let viewportHeight = scroll.contentView.bounds.height
+            guard documentHeight > viewportHeight + 1 else { continue }
+            scroll.contentView.scroll(to: NSPoint(x: 0, y: documentHeight - viewportHeight))
+            scroll.reflectScrolledClipView(scroll.contentView)
+        }
     }
 
     /// `SILVICS_SHOW` 的实际动作。抽出来是为了让离屏通道能整块跳过 sheet 类面板。
@@ -345,7 +384,7 @@ enum DebugCapture {
             case "mentions", "mentions-preview":
                 app.refreshMentionGroups()
                 app.isShowingMentionsSheet = true
-            // 待办模块（issue #70 第 5a 步）。`todos` / `todo-overview` 是旧入口名，改拍新模块。
+            // 待办模块（issue #70 第 5a 步）。
             case "tasks":
                 // 压力数据与基础演示数据二选一：两套都播会让首屏落在基础演示的组里，
                 // 超长标题与压力行都排不到第一屏。
@@ -399,6 +438,8 @@ enum DebugCapture {
                 } else {
                     print("[Silvics] 任务模板演示：待办没建出来")
                 }
+            // 旧入口名（issue #102 第 6 条）：日记的「待办总览」那一栏已下线，
+            // 它看的就是日记里的行内待办，所以这两个名字改拍待办模块。
             case "todos", "todo-overview": app.openTaskBoard()
             case "todo-jump":
                 // 取证用：打开行内待办范围并按文本跳转，走的是列表里点击的同一路径。
@@ -422,7 +463,10 @@ enum DebugCapture {
             case "clips-all": app.selectModule(.clips); app.applyScope(.clip(.all))
             case "clips-archived": app.selectModule(.clips); app.applyScope(.clip(.archived))
             case "clips-pending": app.selectModule(.clips); app.applyScope(.clip(.pending))
-            case "journal-todos", "journal-todo": app.selectModule(.journal); app.applyScope(.journal(.todos))
+            case "journal-todos", "journal-todo":
+                // 旧入口名（issue #102 第 6 条）：落到待办模块的行内待办，不再回日记模块。
+                app.openTaskBoard()
+                app.applyScope(.task(.inline))
             // issue #70 §6.3：日记里的七种行（行内待办 ×2 / 已完成 / 进行中 / 测试中 / 未完成带备注 / 悬空）。
             case "journal-task-row": seedJournalTaskRowDemo(app)
             case "journal-templates-nav": app.selectModule(.journal); app.applyScope(.journal(.templates))
@@ -441,6 +485,11 @@ enum DebugCapture {
             case "issue71-demo": seedIssue71Demo(app)
             case "space-demo": seedSpaceDemo(app)
             case "issue91-demo": seedIssue91Demo(app)
+            case "issue102-demo": seedIssue102Demo(app)
+            case "issue102-stream": seedIssue102StreamDemo(app)
+            case "issue102-long": seedIssue102LongReplyDemo(app)
+            case "issue102-skills": seedIssue102SkillCommandDemo(app)
+            case "issue102-paste-link": seedIssue102PasteLinkDemo(app)
             case "issue94-demo": seedIssue94Demo(app)
             case "issue97-demo": seedIssue97Demo(app)
             case "link-demo": seedLinkDemo(app)
@@ -514,11 +563,12 @@ enum DebugCapture {
             case "ai-sending":
                 seedAIConversation(app)
                 app.setAIPanel(.ai)
-                app.aiIsSending = true
+                // 空草稿 + 发送中的那一行 = 「刚开始等第一个字」的样子。
+                app.aiStream = AIStreamDraft(sessionID: app.aiSessionID)
             case "ai-error":
                 seedAIConversation(app)
                 app.setAIPanel(.ai)
-                app.aiError = "模型响应超时"
+                app.setAIError("模型响应超时")
             case "ai-evidence":
                 app.setAIPanel(.ai)
                 app.aiEvidences = [
@@ -530,7 +580,7 @@ enum DebugCapture {
                 ]
             case "ai-no-provider":
                 app.setAIPanel(.ai)
-                app.aiError = "还没有可用的对话模型：未选择服务商"
+                app.setAIError("还没有可用的对话模型：未选择服务商")
             case "settings-ai":
                 SettingsWindowController.show(app: app, tab: .ai)
             // 网页检索那一节在 AI 页的中段，靠 `SILVICS_SETTINGS_SIZE` 撑高窗口、
@@ -954,8 +1004,9 @@ enum DebugCapture {
         _ = try? app.aiStore.save(conversation, noteID: demoID)
         app.reloadAIConversation()
 
-        // 上一轮的三步：两次读成功，一次按猜测的技能名去读、没读到。
-        app.aiToolSteps = [
+        // 这一轮提问（`agent-demo-1`）的三步：两次读成功，一次按猜测的技能名去读、没读到。
+        // 卡片挂在提问与回答之间，取证才看得到顺序（issue #102 第 2 项）。
+        app.aiToolStepsRound = AIToolStepsRound(anchorID: "agent-demo-1", steps: [
             AgentToolResult(
                 toolCallID: "call-1", name: AgentToolName.searchNotes,
                 content: "命中 3 篇：间隔重复与检索练习 / 遗忘曲线 / 稀疏重复优于集中突击"
@@ -968,7 +1019,7 @@ enum DebugCapture {
                 toolCallID: "call-3", name: AgentToolName.readSkill,
                 content: "没有技能 weekly-review", isError: true
             ),
-        ]
+        ])
     }
 
     /// 仅取证：备好「上一篇日记 + 今天日记」，供 `SILVICS_JOURNAL_MERGE` 演示按段融合。
@@ -1223,6 +1274,12 @@ enum DebugCapture {
     /// 复现不出来 —— 复现的关键正是「`- 白天` + `  - `」相邻，被读成 Setext 标题。
     private static let issue91EmptyChildBody = "## 日记\n- 白天\n  - \n  - 继续优化 DreamRealm，主要\n- 晚上回去出租屋重启了网络，又好了，网络时好时坏的。"
 
+    /// issue #102 第 1 条的演示正文：普通段落 + 一行空的无序列表标记，后面跟一段真 Setext 标题做对照。
+    ///
+    /// 两行之间**没有空行**。有空行就是两个块，`- ` 不会成为上一段的下划线，复现不出来。
+    /// 末尾的 `真标题\n---` 是同一屏里的对照：真 Setext 仍要按 H2 排字，改动不能把它带走。
+    private static let issue102DemoBody = "技术细节包含但不限于\n- \n\n真标题\n---\n"
+
     /// issue #94 的演示笔记与目标标题。
     ///
     /// 正文照 issue 截图：几行已经存在的引用（绿色实线）+ 最后一行还没建的引用（灰色虚线）。
@@ -1311,6 +1368,474 @@ enum DebugCapture {
             }
             if switching { switchAwayAndBack(created: created, awayAfter: 0.4, backAfter: 0.7) }
         }
+    }
+
+    /// 仅取证：`SILVICS_SHOW=issue102-demo` 建 issue #102 第 1 条的演示笔记。
+    ///
+    /// 配 `SILVICS_SELFTEST=issue102` 用：插入点先落在空列表行末尾（用户报的原样状态），
+    /// 再真按键敲 `12`，两次都拍图。
+    @MainActor
+    private static func seedIssue102Demo(_ app: AppState) {
+        let title = "空列表行演示"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(issue102DemoBody)
+            app.flushPendingSave()
+        } else if let note = app.createNote(title: title) {
+            app.bodyDidChange(issue102DemoBody)
+            app.flushPendingSave()
+            app.select(note.id)
+        } else {
+            print("[Silvics] issue #102 演示笔记没有建出来")
+            return
+        }
+
+        // `SILVICS_SELECT` 跑得比建笔记早，建完再选一次（同 `seedIssue91Demo`）。
+        if let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT"],
+           let match = app.summaries.first(where: { $0.title.contains(keyword) }) {
+            app.selectModule(.notes)
+            app.applyScope(.note(.all))
+            app.select(match.id)
+        }
+    }
+
+    /// 仅取证：`SILVICS_SHOW=issue102-stream` 摆 issue #102 第 3 条（动态输出）的各态。
+    ///
+    /// 一份会话、一条提问，按 `SILVICS_STREAM_STATE` 停在其中一拍：
+    /// - `begin`：刚开始等第一个字（空草稿 + 「正在生成」）；
+    /// - `mid`：已经流出半段，三步工具排在文字上面；
+    /// - `final`：收尾落库，工具在上、回答在下；
+    /// - `stop`：点过停止（问题与工具都还在，没有半截回答、没有失败条）；
+    /// - `fail`：失败 + 「重试」；
+    /// - `switch`：这一篇在生成，人已经切到《跑步记录》——那一篇什么都不该露出来。
+    ///
+    /// 全部直接摆状态，不联网：图上的每一个字都是这份 fixture 里写死的。
+    @MainActor
+    private static func seedIssue102StreamDemo(_ app: AppState) {
+        let state = ProcessInfo.processInfo.environment["SILVICS_STREAM_STATE"] ?? "mid"
+        let title = "间隔重复与检索练习"
+        let body = """
+        间隔不是日历上的固定天数，而是「想起来有点费力」的那个时刻。
+
+        先按 1 天、3 天、7 天三档排，之后按回忆难度拉开：
+        - 太轻松说明间隔偏短
+        - 完全想不起来说明间隔太长，退回上一档重来
+        """
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+        } else if let note = app.createNote(title: title) {
+            app.select(note.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+        } else {
+            print("[Silvics] issue #102 动态输出演示笔记没有建出来")
+            return
+        }
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+        guard let demoID = app.summaries.first(where: { $0.title == title })?.id ?? app.current?.id else {
+            return
+        }
+        app.select(demoID)
+
+        let base = AIMessage.now() - 20_000
+        var conversation: [AIMessage] = [
+            AIMessage(
+                id: "stream-q", at: base, role: AIMessage.roleUser,
+                content: "我这几篇讲间隔重复的笔记能合成一条结论吗？"
+            ),
+        ]
+        if state == "final" {
+            conversation.append(
+                AIMessage(
+                    id: "stream-a", at: base + 9_000, role: AIMessage.roleAssistant,
+                    content: """
+                    能，三篇说的是同一件事：**间隔的收益来自每次重新检索，而不是复习次数**。
+
+                    - 排法：先按 1 / 3 / 7 天三档，再按回忆难度拉开
+                    - 判据：想起来有点费力但仍想得起，太轻松说明间隔偏短
+                    - 集中复习的收益停在当时的熟悉感上
+                    """,
+                    model: "deepseek-chat"
+                )
+            )
+        }
+        _ = try? app.aiStore.save(conversation, noteID: demoID)
+        app.reloadAIConversation()
+
+        // 这一轮的步骤挂在提问后面：截图里要能看到「工具在文字上面」（第 2 项 + 第 3 项）。
+        let steps: [AgentToolResult] = state == "begin" || state == "stop" ? [] : [
+            AgentToolResult(
+                toolCallID: "call-1", name: AgentToolName.searchNotes,
+                content: "命中 3 篇：间隔重复与检索练习 / 遗忘曲线 / 稀疏重复优于集中突击"
+            ),
+            AgentToolResult(
+                toolCallID: "call-2", name: AgentToolName.readNote,
+                content: "《间隔重复与检索练习》1320 字，第 2 段给了 1 / 3 / 7 三档"
+            ),
+            AgentToolResult(
+                toolCallID: "call-3", name: AgentToolName.listSkills,
+                content: "2 个技能：概念笔记总结、每周复盘"
+            ),
+        ]
+        app.aiToolStepsRound = AIToolStepsRound(anchorID: "stream-q", steps: steps)
+
+        // 流到一半的正文：故意停在半句上，一眼能看出「还在写」。
+        let midway = """
+        能，三篇说的是同一件事：**间隔的收益来自每次重新检索，而不是复习次数**。
+
+        - 排法：先按 1 / 3 / 7 天三档，再按回忆
+        """
+        // 拍照前把窗口叫到前台。窗口不是 key 时左侧导航栏的材质渲染成一片黑，
+        // 截图会被读成「界面坏了」，而这不是这条要验的事。
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first(where: { $0.contentView != nil })?.makeKeyAndOrderFront(nil)
+
+        switch state {
+        case "begin":
+            app.aiStream = AIStreamDraft(sessionID: demoID)
+        case "mid":
+            app.aiStream = AIStreamDraft(sessionID: demoID, text: midway)
+        case "fail":
+            app.setAIError("模型响应超时", sessionID: demoID)
+        case "switch":
+            seedIssue102StreamOtherNote(app)
+            // 切走之后这一篇仍在生成：草稿与步骤都还在，只是不显示在《跑步记录》那一页。
+            app.aiStream = AIStreamDraft(sessionID: demoID, text: midway)
+        default:
+            break
+        }
+        app.setAIPanel(.ai)
+    }
+
+    /// `SILVICS_STREAM_STATE=switch` 的另一篇：人已经在这里，右栏只该有这一篇的会话。
+    @MainActor
+    private static func seedIssue102StreamOtherNote(_ app: AppState) {
+        let title = "跑步记录"
+        let body = "内道 2k × 4，组休 2 分钟。最后一组跑完心率还在 170。"
+        let noteID: String
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+            noteID = existing.id
+        } else if let created = app.createNote(title: title) {
+            noteID = created.id
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+            app.select(created.id)
+        } else {
+            return
+        }
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+        app.select(noteID)
+
+        let base = AIMessage.now() - 90_000
+        _ = try? app.aiStore.save([
+            AIMessage(id: "run-q", at: base, role: AIMessage.roleUser, content: "帮我按周整理这份跑步记录。"),
+            AIMessage(
+                id: "run-a", at: base + 2_000, role: AIMessage.roleAssistant,
+                content: "这周 4 组内道 2k，组休都在 2 分钟。最后一组结束心率 170，比上周高 5 次，先别加量。",
+                model: "deepseek-chat"
+            ),
+        ], noteID: noteID)
+        app.reloadAIConversation()
+    }
+
+    /// 仅取证：`SILVICS_SHOW=issue102-long` 摆 issue #102 第 4 条（长输出收起 / 展开）。
+    ///
+    /// 长回答里同时放长段落、小标题、列表、引用、代码块、表格与 `[[ ]]`：折叠只裁高度，
+    /// 这些块要照常渲染。`SILVICS_LONG_REPLY_STATE`：
+    /// - `short`：两行回答，一个「展开」都不该出；
+    /// - `collapsed`（默认）：收起，露出前 8 行与「展开」；
+    /// - `expanded`：手动展开后的完整正文与「收起」。
+    /// 窄栏用同一个场景，启动时再加 `SILVICS_WINDOW_SIZE=900x600`。
+    @MainActor
+    private static func seedIssue102LongReplyDemo(_ app: AppState) {
+        let state = ProcessInfo.processInfo.environment["SILVICS_LONG_REPLY_STATE"] ?? "collapsed"
+        let title = "长回答演示"
+        let body = "这一篇只用来放一条长回答，正文不参与布局判断。"
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+        } else if let created = app.createNote(title: title) {
+            app.select(created.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+        } else {
+            print("[Silvics] issue #102 长回答演示笔记没有建出来")
+            return
+        }
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+        guard let demoID = app.summaries.first(where: { $0.title == title })?.id ?? app.current?.id else {
+            return
+        }
+
+        let longAnswer = """
+        结论：**先把「检索」当成复习，再把间隔当成日程**。三篇笔记说的是同一件事，只是各自从不同角度切入。
+
+        ### 为什么关键是检索
+        间隔的收益不来自「又看了一遍」，而来自每次都要把它从记忆里拉出来。只要拉得动，间隔就可以继续拉长；拉不动就退回上一档。这条判断比固定日历可靠，因为它量的是你当下的记忆强度，不是一个平均值。
+
+        具体排法可以照下面这三步走：
+
+        1. 先按 1 天、3 天、7 天排三档，不急着加更多档位
+        2. 每次复习时问自己：想起来有点费力，但还是想得起来吗
+        3. 太轻松就跳一档，完全想不起来就退回上一档，并在当天补一次
+
+        > 把「复习次数」换成「成功检索次数」，记录表的大部分列都可以删掉。
+
+        排期函数只做一件事：根据上次的结果给下一次定日期。
+
+        ```swift
+        func nextInterval(previous: Int, recalled: Bool) -> Int {
+            recalled ? min(previous * 2, 30) : max(previous / 2, 1)
+        }
+        ```
+
+        | 情况 | 下一次 | 记录什么 |
+        | --- | --- | --- |
+        | 轻松想起 | 往后跳一档 | 只记日期 |
+        | 有点费力 | 保持当前档位 | 记下犹豫的地方 |
+        | 完全想不起 | 退回上一档 | 记下缺的那条线索 |
+
+        最后一条来自 [[间隔重复与检索练习]]：不要把「今天复习完了」当成完成，
+        只有真的把它从记忆里拉出来了，这一次才算数。
+        """
+
+        let shortAnswer = """
+        可以合成一条结论：**间隔的收益来自每次重新检索，而不是复习次数**。
+        先把 1 / 3 / 7 天三档跑顺，再按回忆难度拉开。
+        """
+
+        let base = AIMessage.now() - 30_000
+        var conversation: [AIMessage] = [
+            AIMessage(
+                id: "long-q", at: base, role: AIMessage.roleUser,
+                content: "这几篇能合成一条结论吗？"
+            ),
+        ]
+        conversation.append(
+            AIMessage(
+                id: "long-a", at: base + 9_000, role: AIMessage.roleAssistant,
+                content: state == "short" ? shortAnswer : longAnswer,
+                model: "deepseek-chat"
+            )
+        )
+        _ = try? app.aiStore.save(conversation, noteID: demoID)
+        // 展开态要在第一次读会话前摆好：视图一出现就是完整正文，列表的「滚到最新一条」
+        // 才会把末尾的「收起」也带进画面（`loadAIConversation` 只丢掉对不上的 id）。
+        if state == "expanded" {
+            app.aiExpandedMessages = ["long-a"]
+        }
+        app.reloadAIConversation()
+
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first(where: { $0.contentView != nil })?.makeKeyAndOrderFront(nil)
+        app.setAIPanel(.ai)
+    }
+
+    /// 仅取证：`SILVICS_SHOW=issue102-skills` 摆 issue #102 第 5 条（输入框 `/` 选技能）。
+    ///
+    /// 四篇已启用技能 + 一篇停用（不能进候选）+ 一条超长名字/说明（行内截断取证）。
+    /// `SILVICS_SKILL_STATE`：
+    /// - `opened`（默认）：只打了 `/`，四篇都列出来；
+    /// - `filtered`：`/skill:复盘`，按显示名筛到一篇；
+    /// - `selected`：`/skill:` 后按两次↓，第三条高亮；
+    /// - `inserted`：同上，但按 Return 选中——草稿里只剩规范写法，候选收起；
+    /// - `nomatch`：`/skill:量子`，没有命中，提示 Return 换行；
+    /// - `send`：草稿里已经写好规范命令词，走真发送链路（假模型通道），
+    ///   把实际请求写到 `SILVICS_SKILL_LOG`，证明技能全文真的进了系统消息。
+    ///
+    /// 只碰沙箱 vault；`send` 态关掉后台复盘，免得假通道之后又去真调模型。
+    @MainActor
+    private static func seedIssue102SkillCommandDemo(_ app: AppState) {
+        let state = ProcessInfo.processInfo.environment["SILVICS_SKILL_STATE"] ?? "opened"
+        let title = "间隔重复与检索练习"
+        let body = """
+        间隔不是日历上的固定天数，而是「想起来有点费力」的那个时刻。
+
+        先按 1 天、3 天、7 天三档排，之后按回忆难度拉开。
+        """
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+        } else if let note = app.createNote(title: title) {
+            app.select(note.id)
+            app.bodyDidChange(body)
+            app.flushPendingSave()
+        } else {
+            print("[Silvics] issue #102 skill 演示笔记没有建出来")
+            return
+        }
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+        guard let demoID = app.summaries.first(where: { $0.title == title })?.id ?? app.current?.id else {
+            return
+        }
+        app.select(demoID)
+        seedIssue102SkillCommandSkills(app)
+
+        app.aiSettings.agentEnabled = true
+        app.aiSettings.agentAutoReview = false
+        app.aiProviderOverride = (
+            config: ProviderConfig(
+                name: "magpie", kind: .openAICompatible,
+                baseURL: "http://127.0.0.1:3425/v1",
+                chatModel: "auto/deepseek-v4.1-flash", requiresKey: false
+            ),
+            key: ""
+        )
+
+        let draft: String
+        switch state {
+        case "filtered": draft = "/skill:复盘"
+        case "selected", "inserted": draft = "/skill:"
+        case "nomatch": draft = "/skill:量子"
+        case "send": draft = "/skill:concept-note-summary 把这篇笔记压成三行摘要，保留双链。"
+        default: draft = "/"
+        }
+        app.aiInput = draft
+        app.refreshAICommandCandidates(caret: (draft as NSString).length)
+        if state == "selected" {
+            app.moveAICommandSelection(2)
+        }
+        if state == "inserted" {
+            app.moveAICommandSelection(2)
+            _ = app.commitAICommand()
+        }
+        print("[skills-demo] state=\(state) draft=\(draft) 候选=\(app.aiCommandCandidates.map(\.id)) canSend=\(app.aiCanSend) provider=\(app.aiProvider != nil)")
+        fflush(stdout)
+
+        NSApp.activate(ignoringOtherApps: true)
+        NSApp.windows.first(where: { $0.contentView != nil })?.makeKeyAndOrderFront(nil)
+        // 再晚一拍：窗口刚建出来时激活会被别的 App 抢回去，非 key 窗口里的发送键
+        // 会画成灰的（禁用色），截图容易被读成「不能发」。
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+            NSApp.activate(ignoringOtherApps: true)
+            NSApp.windows.first(where: { $0.contentView != nil })?.makeKeyAndOrderFront(nil)
+        }
+        app.setAIPanel(.ai)
+
+        guard state == "send" else { return }
+        let logPath = ProcessInfo.processInfo.environment["SILVICS_SKILL_LOG"]
+            ?? "/tmp/reports/issue102-skills/request.log"
+        let answer = "已按《概念笔记总结》的三条做法压成三行，双链保留在第三行。"
+        let stream = ChatStreamTransport { built in
+            writeSkillCommandRequestLog(built.body, question: draft, to: logPath)
+            let (chunks, continuation) = AsyncThrowingStream<Data, Error>.makeStream()
+            let frame = "data: " + #"{"choices":[{"index":0,"delta":{"content":"\#(answer)"},"finish_reason":null}]}"# + "\n\n"
+            continuation.yield(Data(frame.utf8))
+            continuation.yield(Data("data: [DONE]\n\n".utf8))
+            continuation.finish()
+            return (200, chunks)
+        }
+        app.aiStreamTransport = stream
+        app.sendAIQuestion()
+    }
+
+    /// issue #102 第 5 条的演示技能。最后一条超长：名字一行放不下，行里截断、悬停看全文。
+    /// 停用那条落文件但不进候选（`enabled: false`）。
+    @MainActor
+    private static func seedIssue102SkillCommandSkills(_ app: AppState) {
+        let store = app.agentKnowledgeStore
+        let now = AIMessage.now()
+        let skills: [(slug: String, name: String, description: String, body: String, enabled: Bool)] = [
+            (
+                "concept-note-summary", "概念笔记总结",
+                "把一篇概念笔记压成三行摘要，保留双链",
+                """
+                ## 触发条件
+                用户问「这篇讲什么」或要求总结概念笔记时用。
+
+                ## 做法
+                1. 先读全文，找出主张、证据、边界三块
+                2. 一条一行，不超过三行
+                3. 原文里的双链原样保留，不改成纯文本
+                """,
+                true
+            ),
+            (
+                "weekly-review", "每周复盘",
+                "把一周日记里的未完成待办整理成下周计划",
+                """
+                ## 做法
+                1. 读最近 7 天日记
+                2. 未打勾的待办按段落归类
+                3. 输出下周 5 条以内的计划
+                """,
+                true
+            ),
+            (
+                "spaced-repetition-plan", "间隔复习排期",
+                "按回忆难度把下一篇复习排到 1 / 3 / 7 天档位上",
+                """
+                ## 做法
+                1. 先按 1 / 3 / 7 天三档排
+                2. 太轻松就跳一档，完全想不起来就退回上一档
+                """,
+                true
+            ),
+            (
+                "reading-notes-to-concept-cards-with-evidence",
+                "把读书笔记压成概念卡片并标出可复用的论证结构",
+                "读一篇读书笔记，抽出概念卡片与它们之间的论证关系，标出哪些论证能直接搬到别的主题上",
+                """
+                ## 做法
+                1. 一篇读书笔记只抽 3–5 张卡片
+                2. 每张卡片写一句主张与一条证据
+                3. 论证结构单独列在最后
+                """,
+                true
+            ),
+            (
+                "journal-weekly-review-dormant", "每周复盘（旧）",
+                "停用的旧版本，不能出现在候选里",
+                "这一条只用来确认停用技能不进候选。",
+                false
+            ),
+        ]
+        for (index, skill) in skills.enumerated() {
+            _ = try? store.upsertSkill(
+                slug: skill.slug,
+                name: skill.name,
+                description: skill.description,
+                body: skill.body,
+                enabled: skill.enabled,
+                reason: "issue #102 第 5 条取证",
+                at: now - Int64(index * 1_000)
+            )
+        }
+        app.reloadAgentKnowledge()
+    }
+
+    /// `send` 态把真实请求落到日志：只留系统消息与本轮提问，够判「技能全文进去了」。
+    private static func writeSkillCommandRequestLog(_ body: Data, question: String, to path: String) {
+        var text = "# issue #102 第 5 条 · 实际发出去的请求\n\n"
+        text += "本轮提问（用户草稿）：\(question)\n\n"
+        if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any],
+           let messages = json["messages"] as? [[String: Any]] {
+            for message in messages {
+                let role = message["role"] as? String ?? "?"
+                let content = message["content"] as? String ?? ""
+                text += "## role=\(role)\n\(content)\n\n"
+            }
+        } else {
+            text += "请求正文不是 JSON（\(body.count) 字节）\n"
+        }
+        let url = URL(fileURLWithPath: path)
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        try? Data(text.utf8).write(to: url)
+        print("[skills-demo] 请求已写入 \(path)")
+        fflush(stdout)
     }
 
     /// 仅取证：`SILVICS_SHOW=issue91-demo` 建 issue #91 的演示笔记。
@@ -1434,6 +1959,38 @@ enum DebugCapture {
         }
         app.bodyDidChange(body)
         app.flushPendingSave()
+    }
+
+    /// 仅取证：`SILVICS_SHOW=issue102-paste-link` 建一篇「粘贴链接演示」（issue #102 第 8 条）。
+    ///
+    /// 三行各对一个落点：选中文字 / 空插入点 / 围栏代码块。自检按内容找锚点，
+    /// 不写死偏移（改一个字不用改脚本）。标题补全由 `runPasteLinkSelfTest` 里换成进程内桩，
+    /// 取证进程不发真实网络请求。
+    @MainActor
+    private static func seedIssue102PasteLinkDemo(_ app: AppState) {
+        let title = "粘贴链接演示"
+        let body = """
+        甲：把「间隔」选中再粘贴地址，选中文字变成链接标题。
+        乙：不选中任何东西粘贴地址，先得到一对空方括号，标题随后补。
+        丙：围栏代码块里的粘贴原样落进去：
+        ```swift
+        let url = ""
+        ```
+        """
+        if let existing = app.summaries.first(where: { $0.title == title }) {
+            app.select(existing.id)
+        } else if let note = app.createNote(title: title) {
+            app.select(note.id)
+        }
+        app.bodyDidChange(body)
+        app.flushPendingSave()
+        app.selectModule(.notes)
+        app.applyScope(.note(.all))
+        // `SILVICS_SELECT` 跑得比建笔记早（同 `seedLinkDemo`），建完再选一次。
+        if let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT"],
+           let match = app.summaries.first(where: { $0.title.contains(keyword) }) {
+            app.select(match.id)
+        }
     }
 
     /// 图片演示正文：远程 URL 与本地路径（C2 落盘后的形态）并排放。
@@ -1975,9 +2532,14 @@ enum DebugCapture {
     ///
     /// 一条带到期与正文的未完成待办（正文里有行内待办与双链，能看出与笔记同一个编辑器），
     /// 一条已完成的；另在今天的日记里写一行指向第一条，右栏「被引用」才有内容。
+    /// 第一条的状态默认是「待办」，`SILVICS_TASK_STATUS=work_in_progress` 之类可换。
     @MainActor
     private static func seedTaskDetailDemo(_ app: AppState) {
-        guard var note = try? app.repo.createTask(title: "确认 PG 版本", status: .todo) else { return }
+        // 详情顶部状态控件要拍哪个状态由 `SILVICS_TASK_STATUS` 指定（跑默认值 `.todo`）：
+        // 「完成于」只在终态出现，其余四个状态要拍它们的图形与菜单时也走这一份夹具。
+        let status = ProcessInfo.processInfo.environment["SILVICS_TASK_STATUS"]
+            .flatMap(TaskStatus.init(rawValue:)) ?? .todo
+        guard var note = try? app.repo.createTask(title: "确认 PG 版本", status: status) else { return }
         note.mergeMetaFields([TaskFields.due: "2026-12-06"])
         note.body = """
         ## 背景
@@ -2587,6 +3149,8 @@ enum DebugCapture {
         case "issue71-tab": runIssue71TabSelfTest(app)
         case "issue71-history": runIssue71HistorySelfTest(app)
         case "issue91": runIssue91SelfTest(app)
+        case "issue102": runIssue102SelfTest(app)
+        case "issue102-paste-link": runPasteLinkSelfTest(app)
         case "space-delete": runSpaceDeleteSelfTest(app)
         case "issue97-ime": runIssue97IMESelfTest(app)
         default: return
@@ -3000,6 +3564,92 @@ enum DebugCapture {
             log("判定=\(ok ? "通过" : "不通过")（正文字号 \(String(format: "%.2f", bodySize))）")
             app.bodyDidChange(editor.string)
             app.flushPendingSave()
+        }
+    }
+
+    /// `SILVICS_SELFTEST=issue102`：复现 issue #102 第 1 条「普通段落 + 空列表行，上一行按 H2 排字」。
+    ///
+    /// 配 `SILVICS_SHOW=issue102-demo` 启动（正文：`技术细节包含但不限于` + 一行 `- `，
+    /// 后面跟一段真 Setext `真标题` 做对照）。三步：
+    /// 1. 插入点落到空列表行末尾（用户报的原样状态）→ 拍 `-before`；
+    /// 2. 真按键敲 `1` `2`（走 `keyDown` → `insertText`，与用户敲字同一条链路）→ 拍 `-after`；
+    /// 3. 两次都打第一行的字号 / 段高 / 标题区间 / 大纲。
+    ///
+    /// 判据：两次第一行都是正文字号且段高不变；标题区间里只有后面那段真 Setext。
+    @MainActor
+    private static func runIssue102SelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) {
+            print("[issue102] \(line)")
+            fflush(stdout)
+        }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!) else {
+                log("找不到编辑区")
+                return
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            log("笔记=\(app.current?.title ?? "nil") 正文=\(editor.string.debugDescription)")
+
+            /// 第一行的字号 / 段高，加整篇的标题区间、下划线、大纲。段高走 TextKit 2 的线段。
+            @MainActor func probe(_ label: String) -> (size: CGFloat, height: CGFloat) {
+                let ns = editor.string as NSString
+                let spans = MarkdownStyler.analyze(editor.string, lineScan: MarkdownStyler.scan(editor.string))
+                let firstLine = paragraph(0, in: ns)
+                var size: CGFloat = -1
+                if let index = lastVisibleIndex(of: firstLine, in: ns) {
+                    size = (editor.textStorage?.attribute(.font, at: index, effectiveRange: nil) as? NSFont)?
+                        .pointSize ?? -1
+                }
+                var height: CGFloat = -1
+                if let manager = editor.textLayoutManager,
+                   let start = manager.location(manager.documentRange.location, offsetBy: firstLine.location),
+                   let end = manager.location(start, offsetBy: firstLine.length),
+                   let range = NSTextRange(location: start, end: end) {
+                    manager.ensureLayout(for: range)
+                    _ = manager.enumerateTextSegments(in: range, type: .standard, options: []) { _, frame, _, _ in
+                        height = frame.height
+                        return false
+                    }
+                }
+                let headingList = spans.headings
+                    .map { "\($0.level)@\($0.range.location)" }
+                    .joined(separator: ",")
+                log("\(label) 标题=[\(headingList)] 下划线=\(spans.setextUnderlines.count)"
+                    + " 大纲=[\(spans.outline.map(\.title).joined(separator: ","))]"
+                    + " 第一行字号=\(String(format: "%.2f", size))"
+                    + " 第一行段高=\(String(format: "%.2f", height))")
+                return (size, height)
+            }
+
+            // 插入点：空列表行（第 2 段）的正文起点，也就是 `- ` 之后。
+            let ns = editor.string as NSString
+            let emptyRow = paragraph(1, in: ns)
+            let caret = bodyStart(ofLineAt: emptyRow.location, in: editor.string)
+            await placeCaret(in: editor, at: caret, then: window)
+            let before = probe("键入前")
+            capture("before")
+
+            press(SyntheticKey(keyCode: 18, characters: "1"), in: editor)
+            await settle(editor)
+            press(SyntheticKey(keyCode: 19, characters: "2"), in: editor)
+            await settle(editor)
+            let after = probe("键入后")
+            capture("after")
+
+            let bodySize = Theme.bodySize
+            let ok = abs(before.size - bodySize) < 0.01
+                && abs(after.size - bodySize) < 0.01
+                && abs(before.height - after.height) < 0.5
+            log("判定=\(ok ? "通过" : "不通过")（正文字号 \(String(format: "%.2f", bodySize))）")
+            app.bodyDidChange(editor.string)
+            app.flushPendingSave()
+            if ProcessInfo.processInfo.environment["SILVICS_QUIT_AFTER_SELFTEST"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+            }
         }
     }
 
@@ -4299,6 +4949,133 @@ enum DebugCapture {
             }
             try? await Task.sleep(nanoseconds: 120_000_000)
             capture("link-\(tag)")
+        }
+    }
+
+    /// `SILVICS_SELFTEST=issue102-paste-link`：粘贴单条网址 → Markdown 链接（issue #102 第 8 条）。
+    ///
+    /// 七态各出一张图（`<SILVICS_CAPTURE 前缀>-<状态>.png`）：
+    /// - `initial`：刚粘贴完，空方括号 + 光标在括号之间；标题桩故意慢，截「还没补」；
+    /// - `titled`：标题回来，方括号填上；
+    /// - `missing`：网页没有标题 / 抓取失败，方括号留空；
+    /// - `selected`：有选区，选中文字当标题，光标在整条链接末尾；
+    /// - `override`：粘贴后先手打标题，晚到的标题不许盖；
+    /// - `undo`：标题补完按一次 ⌘Z，正文回到粘贴之前；
+    /// - `code`：围栏代码块里粘贴原样落进去（转换让路给原生粘贴）。
+    ///
+    /// 标题一律走进程内桩（`coordinator.pageTitle`），取证进程不发真实网络请求。
+    @MainActor
+    private static func runPasteLinkSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) {
+            print("[paste-link] \(line)")
+            fflush(stdout)
+        }
+        @MainActor func clip(_ text: String, around selection: NSRange) -> String {
+            let ns = text as NSString
+            let from = max(0, selection.location - 14)
+            let length = max(0, min(64, ns.length - from))
+            guard length > 0 else { return "" }
+            return ns.substring(with: NSRange(location: from, length: length))
+                .replacingOccurrences(of: "\n", with: "⏎")
+        }
+        let state = (ProcessInfo.processInfo.environment["SILVICS_PASTE_STATE"] ?? "initial").lowercased()
+        let url = ProcessInfo.processInfo.environment["SILVICS_PASTE_URL"]
+            ?? "https://example.com/spaced-repetition"
+
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }),
+                  let editor = findEditorTextView(in: window.contentView!),
+                  let coordinator = editor.delegate as? NoteEditorView.Coordinator else {
+                log("找不到编辑区")
+                return
+            }
+            let before = editor.string
+            let ns = before as NSString
+            window.makeFirstResponder(editor)
+
+            let board = NSPasteboard.general
+            board.clearContents()
+            board.setString(url, forType: .string)
+
+            switch state {
+            case "initial", "code":
+                // 慢桩：截「还没补」这一刻。
+                coordinator.pageTitle = { _ in
+                    try? await Task.sleep(nanoseconds: 6_000_000_000)
+                    return "不该出现的标题"
+                }
+            case "missing":
+                coordinator.pageTitle = { _ in nil }
+            case "override":
+                coordinator.pageTitle = { _ in
+                    try? await Task.sleep(nanoseconds: 300_000_000)
+                    return "自动补的标题"
+                }
+            default:
+                coordinator.pageTitle = { _ in "间隔重复：为什么分散练习更有效" }
+            }
+
+            // 落点：按内容找锚点，不写死偏移。
+            if state == "selected" {
+                let range = ns.range(of: "间隔")
+                guard range.location != NSNotFound else { log("找不到「间隔」"); return }
+                editor.setSelectedRange(range)
+                coordinator.pageTitle = nil   // 有选区不抓标题
+            } else if state == "code" {
+                let line = ns.range(of: "let url = ")
+                guard line.location != NSNotFound else { log("找不到代码行"); return }
+                // 光标落在引号之间：粘贴后是不带方括号的原样地址。
+                editor.setSelectedRange(NSRange(location: line.location + line.length + 1, length: 0))
+            } else {
+                let line = ns.range(of: "一对空方括号")
+                guard line.location != NSNotFound else { log("找不到乙行"); return }
+                editor.setSelectedRange(NSRange(location: line.location + line.length, length: 0))
+            }
+            log("\(state) 粘贴前选区=\(NSStringFromRange(editor.selectedRange())) 字数=\(ns.length)")
+
+            NSApp.sendAction(Selector(("paste:")), to: editor, from: nil)
+            log("\(state) 粘贴后选区=\(NSStringFromRange(editor.selectedRange()))"
+                + " 片段=\(clip(editor.string, around: editor.selectedRange()))")
+
+            if state == "override" {
+                // 真键入：与用户自己在方括号里打标题同一条链路。
+                editor.insertText("手写标题", replacementRange: editor.selectedRange())
+                log("\(state) 手打标题后 片段=\(clip(editor.string, around: editor.selectedRange()))")
+            }
+
+            let wait: UInt64 = state == "initial" ? 600_000_000 : 900_000_000
+            try? await Task.sleep(nanoseconds: wait)
+
+            if state == "undo" {
+                NSApp.sendAction(#selector(EditorTextView.undo(_:)), to: editor, from: nil)
+                log("\(state) ⌘Z 后 正文恢复=\(editor.string == before)"
+                    + " canUndo=\(editor.canUndoAction?() ?? false)")
+            }
+            log("\(state) 收尾 片段=\(clip(editor.string, around: editor.selectedRange()))"
+                + " canUndo=\(editor.canUndoAction?() ?? false)")
+
+            NSApp.activate(ignoringOtherApps: true)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            // 「标题补上」「手改标题」两态把光标挪到文末：那一行按渲染态显示，图上看到的是真的链接。
+            // 其余状态留着粘贴后的光标：光标所在段落露源码，图上能直接看到 `[](地址)` / `[文字](地址)`。
+            if state == "titled" || state == "override" {
+                let end = (editor.string as NSString).length
+                editor.setSelectedRange(NSRange(location: end, length: 0))
+                editor.scrollRangeToVisible(NSRange(location: end, length: 0))
+            }
+            let selection = editor.selectedRange()
+            if selection.length == 0, selection.location > 0 {
+                // 插入点闪烁相位：挪开一格再挪回来，截图里光标是亮的。
+                editor.setSelectedRange(NSRange(location: selection.location - 1, length: 0))
+                editor.setSelectedRange(selection)
+            }
+            try? await Task.sleep(nanoseconds: 150_000_000)
+            capture("paste-link-\(state)")
+            if ProcessInfo.processInfo.environment["SILVICS_QUIT_AFTER_SELFTEST"] == "1" {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { NSApp.terminate(nil) }
+            }
         }
     }
 

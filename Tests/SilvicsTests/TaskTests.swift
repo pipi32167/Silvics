@@ -125,7 +125,7 @@ final class TaskTests: XCTestCase {
         XCTAssertEqual(Set(emoji).count, 6, "六个 emoji 互不相同")
         XCTAssertEqual(
             TaskStatus.allCases.map { "\($0.emoji) \($0.label)" },
-            ["⏳ 待整理", "⬜ 待办", "🔄 进行中", "🧪 测试中", "✅ 完成", "❌ 已取消"],
+            ["⏳ 待整理", "⬜ 待办", "🚧 进行中", "🧪 测试中", "✅ 完成", "❌ 已取消"],
             "同一份 emoji 表：列表、正文行首图形、详情菜单都从这里取"
         )
     }

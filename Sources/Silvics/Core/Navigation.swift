@@ -59,17 +59,19 @@ enum NoteScope: Equatable, Hashable {
 }
 
 /// 日记的范围。
+///
+/// 曾经有第四个 `todos`（「待办总览」）：行内待办现在是待办模块的「行内待办」范围
+/// （`TaskScope.inline`），日记这一侧只剩今天 / 全部日记 / 模板（issue #102 第 6 条）。
+/// 旧快照里存着的 `journal:todos` 由 `NavigationSettings.Snapshot.apply` 迁走。
 enum JournalScope: Equatable, Hashable {
     case today
     case all
-    case todos
     case templates
 
     var title: String {
         switch self {
         case .today: return "今天"
         case .all: return "全部日记"
-        case .todos: return "待办总览"
         case .templates: return "模板"
         }
     }
@@ -273,16 +275,16 @@ extension JournalScope {
         switch self {
         case .today: return "today"
         case .all: return "all"
-        case .todos: return "todos"
         case .templates: return "templates"
         }
     }
 
+    /// 认不出返回 nil。旧版的 `todos` 也在这里认不出：那一栏已经下线，
+    /// 旧值由 `NavigationSettings.Snapshot.apply` 换成待办模块的行内待办。
     init?(storageValue: String) {
         switch storageValue {
         case "today": self = .today
         case "all": self = .all
-        case "todos": self = .todos
         case "templates": self = .templates
         default: return nil
         }

@@ -19,14 +19,39 @@ extension AppState {
     /// 界面要显示的消息（去掉清空标记）。
     var aiVisibleMessages: [AIMessage] { AIConversation.visible(aiMessages) }
 
-    /// 当前可用的对话模型。没配就是 nil。
-    var aiProvider: (config: ProviderConfig, key: String)? { providerService.effective(.chat) }
+    /// 当前可用的对话模型。没配就是 nil。单测走 `aiProviderOverride`，不碰 Keychain。
+    var aiProvider: (config: ProviderConfig, key: String)? {
+        aiProviderOverride ?? providerService.effective(.chat)
+    }
 
     var aiUnavailableReason: String? {
         aiProvider == nil ? (providerService.unavailableReason(.chat) ?? "没有可用的对话模型") : nil
     }
 
     private var aiQuestionText: String { aiInput.trimmingCharacters(in: .whitespacesAndNewlines) }
+
+    // MARK: - 这一轮的状态（issue #102 第 3 条）
+
+    /// 有没有请求在跑（任何会话）。发送互斥、清空会话的判定读它。
+    var aiIsSending: Bool { aiStream != nil }
+
+    /// 在跑的请求是不是当前这篇发起的。
+    ///
+    /// 界面按它决定显示「正在生成」与「停止」：切到别的笔记时，那些控件不属于当前会话，
+    /// 显示出来会让人以为这篇在生成（也不能从别的笔记把别人的请求停掉）。
+    var aiIsSendingHere: Bool { aiStream?.sessionID == aiSessionID }
+
+    /// 当前会话的流式草稿。别的会话的草稿不拿出来。
+    var aiStreamDraft: AIStreamDraft? { aiIsSendingHere ? aiStream : nil }
+
+    /// 当前会话上次失败的原因。别的会话的失败不显示。
+    var aiError: String? { aiErrors[aiSessionID] }
+
+    /// 记 / 清一条失败原因。默认记在当前会话上；请求收尾时按发起它的会话记。
+    func setAIError(_ message: String?, sessionID: String? = nil) {
+        let id = sessionID ?? aiSessionID
+        aiErrors[id] = message
+    }
 
     var aiCanSend: Bool { !aiIsSending && !aiQuestionText.isEmpty && aiProvider != nil }
 
@@ -42,7 +67,23 @@ extension AppState {
         aiBadLineCount = loaded.badLines
         aiQuote = nil
         aiEvidences = []
-        aiError = nil
+        pruneAIExpansions()
+    }
+
+    /// 展开 / 收起一条 AI 回答（issue #102 第 4 条）。按消息 id 切换，一条不影响另一条。
+    func toggleAIExpansion(_ messageID: String) {
+        if aiExpandedMessages.contains(messageID) {
+            aiExpandedMessages.remove(messageID)
+        } else {
+            aiExpandedMessages.insert(messageID)
+        }
+    }
+
+    /// 会话换掉后丢掉对不上的展开记录，避免切笔记或清空后凭空展开别的消息。
+    private func pruneAIExpansions() {
+        let live = Set(aiMessages.map(\.id))
+        guard aiExpandedMessages != aiExpandedMessages.intersection(live) else { return }
+        aiExpandedMessages.formIntersection(live)
     }
 
     /// 手动刷新（同步完成后、换 vault 后）。
@@ -77,6 +118,82 @@ extension AppState {
         guard !body.isEmpty else { return }
         let existing = aiInput.trimmingCharacters(in: .whitespacesAndNewlines)
         aiInput = existing.isEmpty ? body : existing + "\n" + body
+    }
+
+    // MARK: - 输入框里的 `/` 命令（issue #102 第 5 条）
+
+    /// 光标处重新算候选。
+    ///
+    /// `caret` 是 UTF-16 插入点（`NSTextView.selectedRange().location`），nil 按草稿末尾算。
+    /// 候选直接读 `agent/skills/`，与设置页那份镜像无关：文件才是真相，
+    /// 在设置页之外新建/停用的技能也不该落后一拍。
+    func refreshAICommandCandidates(caret: Int? = nil) {
+        // 刚插入或刚按过 Esc：草稿没再变过就不再弹。改一个字就对不上，下一次筛选照常。
+        if let suppressed = aiCommandSuppressedText {
+            if suppressed == aiInput {
+                resetAICommandCandidates()
+                return
+            }
+            aiCommandSuppressedText = nil
+        }
+        let text = aiInput as NSString
+        let at = min(max(caret ?? text.length, 0), text.length)
+        guard let query = AIComposerCommands.activeQuery(in: aiInput, caret: at) else {
+            resetAICommandCandidates()
+            return
+        }
+        let list = AIComposerCommands.candidates(
+            skills: agentKnowledgeStore.enabledSkills(),
+            needle: query.needle
+        )
+        aiCommandQuery = query
+        aiCommandCandidates = list
+        aiCommandSelection = list.isEmpty ? 0 : min(aiCommandSelection, list.count - 1)
+    }
+
+    /// 上下键在候选里循环。没有候选时不动，键留给文本输入。
+    func moveAICommandSelection(_ delta: Int) {
+        guard !aiCommandCandidates.isEmpty else { return }
+        let count = aiCommandCandidates.count
+        aiCommandSelection = ((aiCommandSelection + delta) % count + count) % count
+    }
+
+    /// 把选中的候选换成规范写法 `/skill:<slug>` 插进草稿，返回插入后的光标位置。
+    ///
+    /// 只改草稿，不发请求：用户还得自己按 ⌘↩。`id` 给鼠标点选那一条用，
+    /// 键盘 Return 不传，就用当前高亮项。
+    @discardableResult
+    func commitAICommand(id: String? = nil) -> Int? {
+        guard let query = aiCommandQuery else { return nil }
+        let index = id.flatMap { wanted in aiCommandCandidates.firstIndex { $0.id == wanted } }
+            ?? aiCommandSelection
+        guard aiCommandCandidates.indices.contains(index) else { return nil }
+        let ns = aiInput as NSString
+        guard query.range.location != NSNotFound, NSMaxRange(query.range) <= ns.length else { return nil }
+        let candidate = aiCommandCandidates[index]
+        aiInput = ns.replacingCharacters(in: query.range, with: candidate.insertion)
+        aiCommandSuppressedText = aiInput
+        let caret = query.range.location + (candidate.insertion as NSString).length
+        resetAICommandCandidates()
+        return caret
+    }
+
+    /// Esc：收起候选，直到草稿再改一个字。
+    func dismissAICommandCandidates() {
+        aiCommandSuppressedText = aiInput
+        resetAICommandCandidates()
+    }
+
+    /// 离开输入框、正在组字、或已经发送：清干净，连“抑制”一起清。
+    func clearAICommandCandidates() {
+        aiCommandSuppressedText = nil
+        resetAICommandCandidates()
+    }
+
+    private func resetAICommandCandidates() {
+        aiCommandQuery = nil
+        aiCommandCandidates = []
+        aiCommandSelection = 0
     }
 
     // MARK: - 网页检索
@@ -226,12 +343,12 @@ extension AppState {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         aiEvidenceLoading = true
-        aiError = nil
+        setAIError(nil)
         defer { aiEvidenceLoading = false }
 
         switch await ClipFetchService.fetch(raw: trimmed, timeout: clipSettings.fetchTimeout) {
         case .failure(let error):
-            aiError = "抓取失败：\(error.localizedDescription)"
+            setAIError("抓取失败：\(error.localizedDescription)")
         case .success(let page):
             do {
                 let draft = try ClipIngest.draft(fromPage: page)
@@ -241,13 +358,13 @@ extension AppState {
                     text: draft.body
                 )
                 guard !evidence.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                    aiError = "这个网页没有可用的正文。"
+                    setAIError("这个网页没有可用的正文。")
                     return
                 }
                 aiEvidences.append(evidence)
                 setAIPanel(.ai)
             } catch {
-                aiError = "正文抽取失败：\(error.localizedDescription)"
+                setAIError("正文抽取失败：\(error.localizedDescription)")
             }
         }
     }
@@ -268,6 +385,7 @@ extension AppState {
         let quote = aiQuote
         aiInput = ""
         aiEvidences = []
+        clearAICommandCandidates()
         startAIRequest(text: text, quote: quote, evidences: evidences, appendUser: true)
     }
 
@@ -283,29 +401,44 @@ extension AppState {
         )
     }
 
-    /// 点「停止」：取消在跑的请求。已经存进会话的用户提问保留。
+    /// 点「停止」：取消在跑的请求。已经存进会话的用户提问保留，写了一半的回答丢弃。
     func cancelAIRequest() {
         aiTask?.cancel()
         aiTask = nil
-        aiIsSending = false
+        // 草稿整体扔掉：半截回答不进会话，也不留在气泡里。轮次标识一起清掉，
+        // 已经排到主线程的迟到增量认不出这一轮，自然被丢掉。
+        aiStream = nil
         notify("已停止生成。", level: .success)
     }
 
     /// 起一个请求任务。取消就走 `aiTask.cancel()`。
+    ///
+    /// 会话、上下文与轮次都**在这一刻**定下来：请求跑起来之后切到别的笔记，
+    /// 它仍然写回发起它的那条会话，用的也是那篇的正文。
     private func startAIRequest(
         text: String,
         quote: AIQuote?,
         evidences: [AIEvidence],
         appendUser: Bool
     ) {
-        aiIsSending = true
-        aiError = nil
+        // 上下文必须取已保存的正文，否则会漏掉刚敲的字。放在这里（同步）取，
+        // 而不是等任务起来再取：那时用户可能已经切到别的笔记了。
+        flushPendingSave()
+        let sessionID = aiSessionID
+        let noteTitle = current?.title ?? ""
+        let noteBody = current?.body ?? ""
+
         // 工具步骤只属于这一轮：不清掉的话上一轮的「搜了 3 次」会接着显示。
-        aiToolSteps = []
+        // 重试没有新提问，步骤仍挂在原来那条后面；新提问的锚点等写进会话再补。
+        aiToolStepsRound.begin(anchorID: appendUser ? nil : aiVisibleMessages.last(where: \.isUser)?.id)
+        let round = aiToolStepsRound.id
         aiTask?.cancel()
+        aiStream = AIStreamDraft(sessionID: sessionID, round: round)
+        setAIError(nil, sessionID: sessionID)
         aiTask = Task { [weak self] in
             await self?.executeAIRequest(
-                text: text, quote: quote, evidences: evidences, appendUser: appendUser
+                text: text, quote: quote, evidences: evidences, appendUser: appendUser,
+                sessionID: sessionID, noteTitle: noteTitle, noteBody: noteBody, round: round
             )
         }
     }
@@ -313,44 +446,60 @@ extension AppState {
     /// 真正发请求。先用已有历史拼上下文，成功后把回答追加进会话。
     ///
     /// 开了 Agent 就走带工具的多轮循环（`AgentLoop`）；关掉就走原来的一问一答：
-    /// 只带系统提示词、正文与本轮提问，不注入记忆与技能。
+    /// 只带系统提示词、正文与本轮提问，不注入记忆与技能。两条路都走流式，
+    /// 增量写进 `aiStream`，界面才看得到「一个字一个字出来」（issue #102 第 3 条）。
     private func executeAIRequest(
         text: String,
         quote: AIQuote?,
         evidences: [AIEvidence],
-        appendUser: Bool
+        appendUser: Bool,
+        sessionID: String,
+        noteTitle: String,
+        noteBody: String,
+        round: UUID
     ) async {
         guard let provider = aiProvider else {
-            aiError = aiUnavailableReason
-            aiIsSending = false
+            setAIError(aiUnavailableReason, sessionID: sessionID)
+            clearStream(round: round)
             return
         }
-        // 上下文必须取已保存的正文，否则会漏掉刚敲的字。
-        flushPendingSave()
 
-        let sessionID = aiSessionID
         var history = aiVisibleMessages
+        if sessionID != aiSessionID {
+            // 切走之后才轮到这个任务起来：历史要从发起它的那条会话读。
+            history = AIConversation.visible(aiStore.load(noteID: sessionID).messages)
+        }
         if appendUser {
             let message = AIMessage(
                 id: UUID().uuidString, at: AIMessage.now(),
                 role: AIMessage.roleUser, content: text, quote: quote, evidences: evidences
             )
             _ = try? aiStore.append(message, noteID: sessionID)
-            aiMessages = aiStore.load(noteID: sessionID).messages
-            history = AIConversation.visible(aiMessages).filter { $0.id != message.id }
+            history = AIConversation.visible(aiStore.load(noteID: sessionID).messages)
+                .filter { $0.id != message.id }
+            // 本轮的步骤就挂在这条提问后面（issue #102 第 2 项）。
+            aiToolStepsRound.anchor(message.id, round: round)
+            loadConversationFromDisk(sessionID: sessionID)
         }
 
         let agentEnabled = aiSettings.agentEnabled
         var request = AIContextRequest(
             systemPrompt: aiSettings.systemPrompt,
-            noteTitle: current?.title ?? "",
-            noteBody: current?.body ?? "",
+            noteTitle: noteTitle,
+            noteBody: noteBody,
             quote: quote,
             evidences: evidences,
             history: history,
             question: text,
             bodyLimit: aiSettings.bodyLimit,
             historyRounds: aiSettings.historyRounds
+        )
+        // 输入框里的 `/skill:<slug>`：应用自己把技能全文读出来带进这一轮，
+        // 不靠模型再决定要不要 `read_skill`。重试走同一条路：正文里还留着命令词。
+        // 停用或删掉的技能解不出来，命令词原样留在正文里，不阻断发送。
+        request.agentCommandSkills = AIComposerCommands.resolvedSkills(
+            in: text,
+            skills: agentKnowledgeStore.enabledSkills()
         )
         if agentEnabled {
             // 记忆与技能索引进系统提示词；技能全文靠 `read_skill` 按需取，不占提示词。
@@ -361,35 +510,48 @@ extension AppState {
 
         let result: Result<String, LLMError>
         if agentEnabled {
-            result = await runAgentTurn(request: request, config: provider.config, key: provider.key)
+            result = await runAgentTurn(
+                request: request, config: provider.config, key: provider.key,
+                sessionID: sessionID, round: round
+            )
         } else {
-            result = await ChatClient.complete(
+            result = await ChatClient.completeStreaming(
                 config: provider.config,
                 key: provider.key,
                 messages: AIContextBuilder.build(request),
                 maxTokens: 1600,
-                temperature: 0.3
+                temperature: 0.3,
+                transport: aiStreamTransport ?? .urlSession,
+                onText: { [weak self] piece in
+                    Task { @MainActor in
+                        self?.receiveStream(.text(piece), sessionID: sessionID, round: round)
+                    }
+                }
             )
         }
 
         // 被取消时不写盘，但把已经存进去的用户提问重新读回来。
         if Task.isCancelled {
+            clearStream(round: round)
             loadConversationFromDisk(sessionID: sessionID)
-            if aiIsSending { aiIsSending = false; aiTask = nil }
             return
         }
-        finishAIRequest(result, sessionID: sessionID, config: provider.config, question: text)
+        finishAIRequest(result, sessionID: sessionID, round: round, config: provider.config, question: text)
     }
 
-    /// 带工具的一轮对话。每步工具结果实时刷到 `aiToolSteps`，右栏才看得到用了什么。
+    /// 带工具的一轮对话。每步工具结果实时刷到 `aiToolStepsRound`，右栏才看得到用了什么；
+    /// 模型每流出一段正文就刷进草稿，正文与工具卡片才按先后出现。
     private func runAgentTurn(
         request: AIContextRequest,
         config: ProviderConfig,
-        key: String
+        key: String,
+        sessionID: String,
+        round: UUID
     ) async -> Result<String, LLMError> {
         let toolbox = conversationToolbox()
         // 系统提示、上下文、历史与本轮提问都已由 `build` 拼好，这里只换消息类型。
         let messages = AIContextBuilder.build(request).map(AgentChatMessage.init)
+        let transport = aiStreamTransport ?? .urlSession
         let loop = AgentLoop(
             messages: messages,
             toolbox: toolbox,
@@ -398,13 +560,19 @@ extension AppState {
                 // 已经点停止 / 换了新一轮就不记：那是上一轮的事了。
                 Task { @MainActor in
                     guard let self, self.aiIsSending else { return }
-                    self.aiToolSteps.append(step)
+                    self.aiToolStepsRound.append(step, round: round)
                 }
             },
             call: { messages, tools in
-                await ChatClient.completeAgent(
+                await ChatClient.completeAgentStreaming(
                     config: config, key: key, messages: messages, tools: tools,
-                    maxTokens: 1600, temperature: 0.3
+                    maxTokens: 1600, temperature: 0.3,
+                    transport: transport,
+                    onEvent: { [weak self] event in
+                        Task { @MainActor in
+                            self?.receiveStream(event, sessionID: sessionID, round: round)
+                        }
+                    }
                 )
             }
         )
@@ -414,23 +582,40 @@ extension AppState {
         }
     }
 
+    /// 收一段流式增量。会话或轮次对不上就丢掉：上一轮迟到的增量不能改到新一轮的文字。
+    private func receiveStream(_ event: ChatStreamEvent, sessionID: String, round: UUID) {
+        guard var draft = aiStream, draft.sessionID == sessionID else { return }
+        guard draft.apply(event, round: round) else { return }
+        aiStream = draft
+    }
+
+    /// 只清这一轮的草稿。新一轮已经开始时不动它。
+    private func clearStream(round: UUID) {
+        guard aiStream?.round == round else { return }
+        aiStream = nil
+    }
+
+    /// 收尾。成功才写会话，而且写进发起这一轮的会话——用户已经切走也照写。
+    /// 界面状态只在「当前看的就是这条会话」时改：别的笔记不显示这篇的回答、失败与引用清理。
     private func finishAIRequest(
         _ result: Result<String, LLMError>,
         sessionID: String,
+        round: UUID,
         config: ProviderConfig,
         question: String
     ) {
-        aiIsSending = false
+        clearStream(round: round)
         aiTask = nil
+        let isCurrent = sessionID == aiSessionID
 
         switch result {
         case .failure(let error):
-            aiError = error.message
+            setAIError(error.message, sessionID: sessionID)
             loadConversationFromDisk(sessionID: sessionID)
         case .success(let text):
             let answer = text.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !answer.isEmpty else {
-                aiError = "模型没有返回正文。"
+                setAIError("模型没有返回正文。", sessionID: sessionID)
                 loadConversationFromDisk(sessionID: sessionID)
                 return
             }
@@ -438,9 +623,11 @@ extension AppState {
                 id: UUID().uuidString, at: AIMessage.now(), role: AIMessage.roleAssistant,
                 content: answer, model: config.chatModel
             )
+            // 只写一次：草稿从不落盘，这里落的就是这一轮唯一的回答。
             _ = try? aiStore.append(message, noteID: sessionID)
+            setAIError(nil, sessionID: sessionID)
             loadConversationFromDisk(sessionID: sessionID)
-            aiQuote = nil
+            if isCurrent { aiQuote = nil }
             scheduleAgentReview(question: question, answer: answer)
         }
     }
@@ -451,6 +638,7 @@ extension AppState {
         let loaded = aiStore.load(noteID: sessionID)
         aiMessages = loaded.messages
         aiBadLineCount = loaded.badLines
+        pruneAIExpansions()
     }
 
     // MARK: - 记忆与技能（Agent）
@@ -587,7 +775,8 @@ extension AppState {
             aiMessages = try aiStore.clear(noteID: aiSessionID)
             aiQuote = nil
             aiEvidences = []
-            aiError = nil
+            pruneAIExpansions()
+            setAIError(nil)
             notify("已清空当前会话的上下文。", level: .success)
         } catch {
             notify("清空失败：\(error.localizedDescription)", level: .error)

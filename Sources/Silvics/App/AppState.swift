@@ -48,7 +48,15 @@ final class AppState: ObservableObject {
             persistNavigation()
         }
     }
-    @Published var current: Note?
+    @Published var current: Note? {
+        didSet {
+            // 会话跟着笔记走：换成另一篇（包括换成「没有选中笔记」的全局提问）就重读那一份。
+            // 只换显示，**不碰在跑的请求**：它仍在为发起它的那条会话跑，切回来草稿还在
+            // （issue #102 第 3 条：切笔记不取消请求）。
+            guard oldValue?.id != current?.id else { return }
+            loadAIConversation()
+        }
+    }
     @Published private(set) var backlinks: [Backlink] = []
     @Published private(set) var outgoing: [NoteLink] = []
     @Published private(set) var danglingTargets: [String] = []
@@ -57,10 +65,8 @@ final class AppState: ObservableObject {
     @Published private(set) var noteCount: Int = 0
     /// 侧栏「日记」列表，按日期倒序。
     @Published private(set) var journalEntries: [JournalEntry] = []
-    /// 待办总览，跨全部日记聚合。
+    /// 行内待办：跨全部日记聚合的 `- [ ]` 行。待办模块的「行内待办」范围用它。
     @Published private(set) var todoOverview: [JournalTodo] = []
-    /// 未完成待办条数。模块导航的「待办总览」用。
-    @Published private(set) var journalOpenTodoCount: Int = 0
     /// 模板个数。模块导航的「模板」用。
     @Published private(set) var journalTemplateCount: Int = 0
     /// 任务行判定表：标题 → 目标笔记、任务 id → `task.status` 原值。
@@ -115,10 +121,34 @@ final class AppState: ObservableObject {
     @Published var aiEvidences: [AIEvidence] = []
     /// 提问输入框。
     @Published var aiInput: String = ""
-    /// 正在等模型回答。
-    @Published var aiIsSending = false
-    /// 上次失败的给用户看的原因。
-    @Published var aiError: String?
+    /// 输入框里正在输入的命令词（issue #102 第 5 条）。nil = 光标不在命令词里。
+    ///
+    /// 只有 `agent/skills/` 下已启用的技能会进候选；这只是界面状态，
+    /// 不落盘、不随同步走。
+    @Published var aiCommandQuery: AICommandQuery?
+    /// 命令词的候选。查询有词但没有命中时是空数组（界面给「没有匹配」一行）。
+    @Published var aiCommandCandidates: [AICommandCandidate] = []
+    /// 候选里高亮的那一条。上下键在列表里循环，范围永远收敛在候选数以内。
+    @Published var aiCommandSelection: Int = 0
+    /// 刚插入的规范命令词、或刚按过 Esc 时的草稿原文。
+    ///
+    /// 草稿还是这一份就不再弹候选：插入后列表不能立刻又弹回来，Esc 也不该在光标
+    /// 动一下就重新打开。任一字符改动草稿就对不上，下一次筛选自动恢复。
+    var aiCommandSuppressedText: String?
+    /// 这一轮请求的流式草稿（issue #102 第 3 条）。nil = 没有请求在跑。
+    ///
+    /// 草稿自带会话 id：切到别的笔记看不到这一份，切走再回来它还在（切笔记不取消请求）。
+    @Published var aiStream: AIStreamDraft?
+    /// 用户手动展开的 AI 回答（issue #102 第 4 条）。
+    ///
+    /// 只在内存里、按消息 id 记：展开一条不影响别的，也不落盘、不随 vault 同步。
+    /// 换会话时由 `AppStateAI.pruneAIExpansions()` 收掉已经不在这一份会话里的 id。
+    @Published var aiExpandedMessages: Set<String> = []
+    /// 每个会话最近一次的失败原因（issue #102 第 3 条）。
+    ///
+    /// 按会话记：切到别的笔记不显示这一篇的失败，切走再回来还能看到那条失败与「重试」。
+    /// 读当前会话的一条走 `aiError`；写只走 `setAIError`（`AppStateAI.swift`）。
+    @Published var aiErrors: [String: String] = [:]
     /// 正在抓网页。
     @Published var aiEvidenceLoading = false
     /// 会话文件里有几行解析不了。界面提示用。
@@ -139,8 +169,12 @@ final class AppState: ObservableObject {
     }
     /// 正在跑的请求。点「停止」时取消。
     var aiTask: Task<Void, Never>?
-    /// 本轮工具调用步骤。发新问题时清空，右栏按它显示「用了哪些工具」。
-    @Published var aiToolSteps: [AgentToolResult] = []
+    /// 单测注入：不走 Keychain / UserDefaults 的模型配置。nil 读真实设置。
+    var aiProviderOverride: (config: ProviderConfig, key: String)?
+    /// 流式通道。nil 走 `URLSession`；单测塞按块喂的实现，零网络。
+    var aiStreamTransport: ChatStreamTransport?
+    /// 本轮工具调用步骤。挂在提问气泡后面，发新问题时清空（issue #102 第 2 项）。
+    @Published var aiToolStepsRound = AIToolStepsRound()
     /// `agent/memory.md` 的当前内容。设置页直接编辑这一份，保存时才落盘。
     @Published var agentMemoryText: String = ""
     /// `agent/skills/` 下的全部技能（含已禁用的）。
@@ -570,12 +604,9 @@ final class AppState: ObservableObject {
         flushPendingSave()
         nav.setScope(scope)
         searchQuery = ""
-        // 行内待办的数据只在打开时算，切到这两个范围就刷新一次。
-        switch nav.scope {
-        case .journal(.todos), .task(.inline):
+        // 行内待办的数据只在打开时算，切到这个范围就刷新一次。
+        if case .task(.inline) = nav.scope {
             todoOverview = (try? repo.todoOverview()) ?? []
-        default:
-            break
         }
         restoreSelectionForActiveModule()
         persistNavigation()
@@ -597,8 +628,7 @@ final class AppState: ObservableObject {
             let ids = visibleSummaries().map(\.id)
             restoreSelection(from: ids)
         case .journal:
-            // 总览与模板没有列表，选中保持不动。
-            if case .todos = nav.journalScope { return }
+            // 模板没有列表，选中保持不动。
             if case .templates = nav.journalScope { return }
             var ids = journalEntries.map(\.id)
             if case .today = nav.journalScope {
@@ -649,7 +679,6 @@ final class AppState: ObservableObject {
     private func refreshJournalLists() {
         journalEntries = (try? repo.journalEntries()) ?? journalEntries
         todoOverview = (try? repo.todoOverview()) ?? todoOverview
-        journalOpenTodoCount = todoOverview.count
     }
 
     /// 待办模块的全部任务行。整表读一次，分组与排序交给 `TaskBoard`。
@@ -779,6 +808,8 @@ final class AppState: ObservableObject {
         var restored = NavigationState()
         snapshot.apply(to: &restored)
         nav = restored
+        // 换成待办模块的行内待办之后顺手把新写法写回去：下次启动不必再迁一次。
+        if snapshot.hasLegacyJournalTodosScope { persistNavigation() }
         return true
     }
 
@@ -1349,7 +1380,7 @@ final class AppState: ObservableObject {
         select(id)
     }
 
-    /// 从待办总览跳到「最近出现」那天，并把那一行滚到可见。
+    /// 从「行内待办」列表跳到「最近出现」那天，并把那一行滚到可见。
     func jumpToTodo(_ todo: JournalTodo) {
         guard let note = try? repo.journal(on: todo.lastDate) else {
             notify("找不到 \(todo.lastDate) 的日记", level: .warning)

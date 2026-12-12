@@ -77,6 +77,24 @@ public struct EditorUndoStack {
         return step
     }
 
+    /// 栈顶一步。调用方用它判断「还是刚才那一步吗」（粘贴链接补标题）。
+    public var lastUndoStep: EditorUndoStep? { undoSteps.last }
+
+    /// 把栈顶一步的「改完」换成新正文，不新增新的一步。
+    ///
+    /// 只给异步补全用：粘贴链接的标题晚到，并进粘贴那一步，一次 ⌘Z 就回到粘贴之前。
+    /// `before` 与操作名不动；`after` 没变就什么也不做。
+    public mutating func amendLast(after: String, caretAfter: Int) {
+        guard let last = undoSteps.last, last.after != after else { return }
+        undoSteps[undoSteps.count - 1] = EditorUndoStep(
+            before: last.before,
+            after: after,
+            caretBefore: last.caretBefore,
+            caretAfter: caretAfter,
+            name: last.name
+        )
+    }
+
     /// 清空两个栈。外部整体替换正文后必须调（旧快照已不代表当前文档）。
     public mutating func removeAll() {
         undoSteps.removeAll()

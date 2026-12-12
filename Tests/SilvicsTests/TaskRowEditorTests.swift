@@ -223,7 +223,7 @@ final class TaskRowEditorTests: XCTestCase {
     func testStatusGraphicPerStatus() throws {
         let cases: [(title: String, status: TaskStatus, value: String, emoji: String)] = [
             ("待整理的任务", .backlog, "待整理", "⏳"),
-            ("进行中的任务", .workInProgress, "进行中", "🔄"),
+            ("进行中的任务", .workInProgress, "进行中", "🚧"),
             ("测试中的任务", .test, "测试中", "🧪"),
             ("已取消的任务", .cancel, "已取消", "❌"),
             ("未完成的任务", .todo, "未完成", ""),

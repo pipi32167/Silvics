@@ -36,7 +36,7 @@ final class TaskDetailTests: XCTestCase {
 
         XCTAssertEqual(
             items.map(\.title),
-            ["⏳ 待整理", "⬜ 待办", "🔄 进行中", "🧪 测试中", "✅ 完成", "❌ 已取消"],
+            ["⏳ 待整理", "⬜ 待办", "🚧 进行中", "🧪 测试中", "✅ 完成", "❌ 已取消"],
             "菜单项与列表、正文行尾用同一份 emoji 表"
         )
         XCTAssertFalse(items.contains { $0.isCurrent }, "不认识的状态一项都不选中，六个已知值仍可选")
@@ -46,7 +46,7 @@ final class TaskDetailTests: XCTestCase {
         let items = TaskStatusMenuItem.items(current: .workInProgress)
 
         XCTAssertEqual(items.filter { $0.isCurrent }.map(\.status), [.workInProgress])
-        XCTAssertEqual(items.filter { $0.isCurrent }.map(\.menuTitle), ["🔄 进行中 ✓"])
+        XCTAssertEqual(items.filter { $0.isCurrent }.map(\.menuTitle), ["🚧 进行中 ✓"])
         XCTAssertEqual(items.first { $0.status == .todo }?.menuTitle, "⬜ 待办", "非当前项不带标记")
     }
 

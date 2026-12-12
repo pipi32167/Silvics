@@ -29,7 +29,7 @@ struct ListPaneView: View {
             return app.journalEntries.filter { $0.date == today }
         case .all:
             return app.journalEntries
-        case .todos, .templates:
+        case .templates:
             return []
         }
     }
@@ -45,7 +45,6 @@ struct ListPaneView: View {
         case .journal:
             if !query.isEmpty { return rows.count }
             switch app.nav.journalScope {
-            case .todos: return app.todoOverview.count
             case .templates: return app.journalTemplateCount
             case .today, .all: return journalEntries.count
             }
@@ -134,11 +133,11 @@ struct ListPaneView: View {
 
     // MARK: - 底部新建
 
-    /// 日记的待办总览与模板占满中栏，底层没有列表，不摆新建行。
+    /// 日记的模板占满中栏，底层没有列表，不摆新建行。
     private var showsNewRow: Bool {
         if app.nav.active == .journal {
             switch app.nav.journalScope {
-            case .todos, .templates: return false
+            case .templates: return false
             case .today, .all: return true
             }
         }
@@ -257,16 +256,13 @@ struct ListPaneView: View {
 
     @ViewBuilder
     private var journalRowsOrHint: some View {
-        switch app.nav.journalScope {
-        case .todos, .templates:
-            hintRow(app.nav.journalScope == .todos ? "待办总览在中栏显示" : "模板在中栏显示")
-        default:
-            if journalEntries.isEmpty {
-                emptyRow
-            } else {
-                ForEach(journalEntries) { entry in
-                    journalRow(entry)
-                }
+        if case .templates = app.nav.journalScope {
+            hintRow("模板在中栏显示")
+        } else if journalEntries.isEmpty {
+            emptyRow
+        } else {
+            ForEach(journalEntries) { entry in
+                journalRow(entry)
             }
         }
     }
