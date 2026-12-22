@@ -81,12 +81,14 @@ final class NavigationTests: XCTestCase {
     }
 
     /// 模块快捷键只有一份：菜单与模块栏都读 `AppModule.shortcutKey`（issue #42）。
-    /// 待办是第四项，`⌘4`（issue #70 §10.2）。
+    /// 待办是第四项，`⌘4`（issue #70 §10.2）；其他是第五项，`⌘5`（issue #116）。
     func testModuleShortcutKeysAreUniqueAndOrdered() {
-        XCTAssertEqual(AppModule.allCases.map(\.shortcutKey), ["1", "2", "3", "4"])
-        XCTAssertEqual(AppModule.allCases.map(\.shortcutLabel), ["⌘1", "⌘2", "⌘3", "⌘4"])
+        XCTAssertEqual(AppModule.allCases.map(\.shortcutKey), ["1", "2", "3", "4", "5"])
+        XCTAssertEqual(AppModule.allCases.map(\.shortcutLabel), ["⌘1", "⌘2", "⌘3", "⌘4", "⌘5"])
         XCTAssertEqual(Set(AppModule.allCases.map(\.shortcutKey)).count, AppModule.allCases.count)
         XCTAssertEqual(AppModule.tasks.shortcutKey, "4")
+        XCTAssertEqual(AppModule.other.shortcutKey, "5")
+        XCTAssertEqual(AppModule.allCases.last, .other)
     }
 
     /// 待办的范围同样不串模块（issue #70 §10.2）。

@@ -114,6 +114,10 @@ extension NavigationSettings.Snapshot {
                 scope: ModuleScope.task(nav.tasks.scope).storageValue,
                 selection: nav.tasks.selection
             ),
+            AppModule.other.rawValue: Memory(
+                scope: ModuleScope.other(nav.other.scope).storageValue,
+                selection: nav.other.selection
+            ),
         ]
     }
 
@@ -136,6 +140,10 @@ extension NavigationSettings.Snapshot {
         }
         state.tasks = restore(modules[AppModule.tasks.rawValue], fallback: fallback.tasks) { scope in
             guard case .task(let value) = scope else { return nil }
+            return value
+        }
+        state.other = restore(modules[AppModule.other.rawValue], fallback: fallback.other) { scope in
+            guard case .other(let value) = scope else { return nil }
             return value
         }
         // 旧版停在日记的「待办总览」：当时看的就是日记里的行内待办，现在归待办模块的

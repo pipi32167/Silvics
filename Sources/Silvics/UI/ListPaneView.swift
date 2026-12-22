@@ -14,7 +14,8 @@ struct ListPaneView: View {
     private var rows: [NoteSummary] { app.visibleSummaries() }
 
     private var noteRows: [NoteSummary] {
-        rows.filter { NoteTypes.descriptor(for: $0.type).inMainList }
+        if app.nav.active == .other { return rows }
+        return rows.filter { NoteTypes.descriptor(for: $0.type).inMainList }
     }
 
     private var journalRows: [NoteSummary] {
@@ -54,6 +55,7 @@ struct ListPaneView: View {
             return app.nav.taskScope == .inline
                 ? app.todoOverview.count
                 : app.taskBoardGroups.reduce(0) { $0 + $1.rows.count }
+        case .other: return rows.count
         }
     }
 
@@ -150,6 +152,7 @@ struct ListPaneView: View {
         case .journal: return "今天的日记"
         case .clips: return "新建剪藏"
         case .tasks: return "新建待办"
+        case .other: return "新建其他条目"
         }
     }
 
@@ -386,6 +389,7 @@ struct ListPaneView: View {
 
     private func noteListRow(_ note: NoteSummary) -> some View {
         let isSelected = note.id == app.selection
+        let isOther = note.type == NoteTypes.otherID
         return BrowsingRow(
             title: note.title,
             detail: note.snippet,
@@ -397,7 +401,12 @@ struct ListPaneView: View {
         .help(note.title)
         .tag(note.id)
         .contextMenu {
-            Button("删除笔记", role: .destructive) {
+            if note.type == NoteTypes.noteID {
+                Button("移到其他") { app.moveNote(id: note.id, to: .other) }
+            } else if isOther {
+                Button("移到笔记") { app.moveNote(id: note.id, to: .notes) }
+            }
+            Button(isOther ? "删除条目" : "删除笔记", role: .destructive) {
                 app.deleteNote(id: note.id)
             }
         }
@@ -532,6 +541,10 @@ struct ListPaneView: View {
             return app.nav.taskScope == .inline
                 ? "日记里还没有行内待办。写 `- [ ] 条目` 就会出现在这里。"
                 : "没有待办"
+        case .other:
+            if case .tag = app.nav.otherScope, app.otherCount > 0 { return "这个标签下没有条目" }
+            if case .untagged = app.nav.otherScope, app.otherCount > 0 { return "没有无标签的条目" }
+            return app.otherCount == 0 ? "还没有其他条目。按 ⌘N 新建。" : "这个范围里没有条目"
         }
     }
 }

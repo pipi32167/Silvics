@@ -273,6 +273,7 @@ open .build/Build/Products/Debug/Silvics.app \
 ```
 
 7. 收尾要检查真实数据没被动过：`ls -la "$HOME/Library/Application Support/Silvics/"` 的修改时间、`defaults read com.silvics.app silvics.sync.settings` 里的 `vaultPath`、`git -C "$HOME/Documents/Silvics Vault" status --short` 为空、`git -C "$HOME/Documents/Silvics Vault" log --oneline -1` 没有新提交。
+8. **测试启动的 App（Debug 产物或副本）用完立即退出。** 按自己的 pid 或副本 bundle id 结束，不要按进程名把用户正在用的 Silvics 一起杀掉；结束前确认没有自己启动的残留进程与窗口，并清掉临时副本。否则多跑几次取证就会留一堆残留 App。
 
 事故事实（issue #70）：取证时只隔离了 vault，库与后台同步留在真实环境。同步把演示任务与演示日记推到真实 vault 远端，覆盖了当天日记，删除了 5 个模板。恢复提交在 vault 仓库 `772c6f3`。
 

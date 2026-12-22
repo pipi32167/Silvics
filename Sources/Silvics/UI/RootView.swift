@@ -307,7 +307,7 @@ private struct ContentPane: View {
     @ViewBuilder
     var body: some View {
         switch app.nav.active {
-        case .notes, .clips, .tasks:
+        case .notes, .clips, .tasks, .other:
             // 待办的详情页下一步做，这一步选中任务就用编辑器打开任务笔记本身（计划 §10.4）。
             EditorPane()
         case .journal:
@@ -520,6 +520,7 @@ private struct EditorPane: View {
         case .journal: return "calendar"
         case .clips: return "bookmark"
         case .tasks: return "checklist"
+        case .other: return "tray"
         }
     }
 
@@ -533,6 +534,8 @@ private struct EditorPane: View {
             return "选一篇剪藏，或按 ⌘⇧V 收一篇"
         case .tasks:
             return "选一条待办，或按 ⌘N 新建"
+        case .other:
+            return "选一条其他条目，或按 ⌘N 新建"
         }
     }
 }

@@ -389,6 +389,8 @@ struct QuickOpenItem: Identifiable, Equatable, Hashable {
     var status: NoteStatus
     var backlinkCount: Int
     var tags: [String]
+    /// 条目类型。打开「其他」条目时要切到「其他」模块，不能一律按笔记处理。
+    var type: String = NoteTypes.noteID
 }
 
 /// 「新建」项要建的笔记类型（issue #92：补全面板里笔记与待办两条并列）。

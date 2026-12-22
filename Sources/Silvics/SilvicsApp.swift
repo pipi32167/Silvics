@@ -173,6 +173,12 @@ struct SilvicsApp: App {
                 .keyboardShortcut("a", modifiers: [.command, .shift])
                 .disabled(app.current == nil)
 
+                // 「笔记」与「其他」互移：只改类型，文件路径与内容都不动（issue #116）。
+                Button(app.currentMoveTitle) {
+                    app.moveCurrentNote()
+                }
+                .disabled(app.currentMoveTarget == nil)
+
                 Divider()
 
                 Button("向 AI 提问") {

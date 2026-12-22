@@ -27,6 +27,25 @@ extension GRDBNoteRepository {
         return all.filter { ids.contains($0.id) }
     }
 
+    /// 带任意标签的笔记 id，限定类型范围。「其他」的「无标签」范围用它。
+    func taggedNoteIds(types: [String]) throws -> Set<String> {
+        guard !types.isEmpty else { return [] }
+        return try db.reader.read { conn in
+            let placeholders = types.map { _ in "?" }.joined(separator: ", ")
+            let ids = try String.fetchAll(conn, sql: """
+                SELECT DISTINCT t.noteId FROM tag t JOIN note n ON n.id = t.noteId
+                WHERE n.type IN (\(placeholders))
+                """, arguments: StatementArguments(types))
+            return Set(ids)
+        }
+    }
+
+    /// 不带任何标签的笔记，限定类型范围（「其他」的「无标签」范围）。
+    func untaggedSummaries(types: [String]) throws -> [NoteSummary] {
+        let tagged = try taggedNoteIds(types: types)
+        return try summaries().filter { types.contains($0.type) && !tagged.contains($0.id) }
+    }
+
     /// 孤儿笔记：既没有出链，也没有入链。
     ///
     /// `countsAsOrphan = false` 的类型（日记）不算孤儿：它本来就不该被 `[[ ]]` 指向。
@@ -164,7 +183,8 @@ extension GRDBNoteRepository {
                 title: summary.title,
                 status: summary.status,
                 backlinkCount: summary.backlinkCount,
-                tags: Array((tagsByNote[summary.id] ?? []).prefix(3))
+                tags: Array((tagsByNote[summary.id] ?? []).prefix(3)),
+                type: summary.type
             )
         }
     }

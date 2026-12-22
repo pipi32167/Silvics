@@ -72,6 +72,7 @@ enum DebugCapture {
         "wrapped-table-demo", "issue91-demo", "issue94-demo", "issue97-demo",
         "issue102-demo", "issue102-stream", "issue102-long", "issue102-skills", "issue102-paste-link",
         "ai-agent-demo", "ai-agent-settings",
+        "other-demo", "other-untagged",
         // 这个场景本身不写 vault 与库（只开设置窗、只读网络），但验收取证一律在沙箱里跑：
         // 把它也登记进同一道闸，白名单才不用逐行判「写不写」——issue #70 就是漏了这次判断。
         "websearch-demo",
@@ -454,6 +455,22 @@ enum DebugCapture {
             case "module-notes": app.selectModule(.notes)
             case "module-journal": app.selectModule(.journal)
             case "module-clips": app.selectModule(.clips)
+            case "module-other":
+                app.selectModule(.other)
+                app.applyScope(.other(.all))
+            // issue #116：「其他」模块的演示数据与两个范围（全部 / 无标签）。
+            case "other-demo":
+                seedOtherDemo(app)
+                app.selectModule(.other)
+                app.applyScope(.other(.all))
+                if let target = app.otherSummaries.first(where: { $0.title.contains("灵感") }) {
+                    app.select(target.id)
+                }
+            case "other-untagged":
+                seedOtherDemo(app)
+                app.selectModule(.other)
+                app.applyScope(.other(.untagged))
+                if let first = app.visibleSummaries().first { app.select(first.id) }
             case "journal": app.selectModule(.journal); app.applyScope(.journal(.all))
             case "clips", "clip-unread": app.selectModule(.clips); app.applyScope(.clip(.unread))
             case "clips-demo":
@@ -2374,6 +2391,29 @@ enum DebugCapture {
         }
     }
 
+    /// 仅取证：`SILVICS_SHOW=other-demo` / `other-untagged` 的演示数据（issue #116）。
+    ///
+    /// 三篇带标签的其他条目 + 一篇无标签的，再放一篇普通笔记做对照：
+    /// 「笔记」模块只列普通笔记，「其他」只列自己的条目，标签按类型隔离。
+    @MainActor
+    private static func seedOtherDemo(_ app: AppState) {
+        let items: [(title: String, body: String)] = [
+            ("灵感：周末去海边看日出", "#灵感 #旅行\n\n周六早点出发，避开人群。带上相机和防风外套。"),
+            ("书单：今年想重读的三本", "#书单\n\n《人类简史》《围城》《写作这回事》。"),
+            ("食谱：番茄牛腩", "#食谱 #家常\n\n牛腩焯水后与番茄同炖，小火九十分钟。"),
+            ("旅行清单：护照与充电器", "还没想好归到哪一类，先放这里。\n\n- 护照\n- 充电器"),
+        ]
+        for item in items where !app.summaries.contains(where: { $0.title == item.title }) {
+            guard var note = try? app.repo.create(title: item.title, type: NoteTypes.otherID) else { continue }
+            note.body = item.body
+            _ = try? app.repo.save(note)
+        }
+        if !app.summaries.contains(where: { $0.title == "写作是最有效的思考方式" }) {
+            _ = try? app.repo.create(title: "写作是最有效的思考方式")
+        }
+        app.loadAll()
+    }
+
     /// 仅取证：`SILVICS_SHOW=tasks` 拍待办模块的分组列表（issue #70 §10.2、§10.3）。
     ///
     /// 六个状态各来一条：有到期的两条排在同组前面，完成与已取消各一条用来验「完成于」与
@@ -3153,7 +3193,53 @@ enum DebugCapture {
         case "issue102-paste-link": runPasteLinkSelfTest(app)
         case "space-delete": runSpaceDeleteSelfTest(app)
         case "issue97-ime": runIssue97IMESelfTest(app)
+        case "other-menu": runOtherMenuProbe(app)
         default: return
+        }
+    }
+
+    /// `SILVICS_SELFTEST=other-menu`：把主菜单里含「移到其他」/「移到笔记」的那一级弹出来（issue #116）。
+    ///
+    /// 应用自己画的截图拍不到 NSMenu：这条只负责把真实菜单摆出来并打印日志，
+    /// 外部用 `screencapture` 抓「菜单可见」。菜单开着会阻塞主线程，截完直接结束进程。
+    @MainActor
+    private static func runOtherMenuProbe(_ app: AppState, after delay: TimeInterval = 2.0) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+            // 启动可能还原了上一次停的页面：先把当前模块的范围与选中落定，
+            // 否则「当前笔记」是上一轮的，菜单里显示哪一项跟着漂。
+            switch app.nav.active {
+            case .notes:
+                app.applyScope(.note(.all))
+                app.restoreSelectionForActiveModule()
+            case .other:
+                app.applyScope(.other(.all))
+                app.restoreSelectionForActiveModule()
+            default:
+                break
+            }
+            let intended = app.currentMoveTitle
+            print("[other-menu] current=\(app.current?.type ?? "nil") intended=\(intended)")
+            NSApp.activate(ignoringOtherApps: true)
+            guard let mainMenu = NSApp.mainMenu else {
+                print("[other-menu] 没有主菜单")
+                fflush(stdout)
+                return
+            }
+            for item in mainMenu.items {
+                guard let submenu = item.submenu else { continue }
+                let titles = submenu.items.filter { !$0.isSeparatorItem }.map(\.title)
+                guard titles.contains(intended) else { continue }
+                if let window = NSApp.windows.first(where: { $0.isVisible && $0.contentView != nil }) {
+                    print("[other-menu] window=\(window.frame)")
+                }
+                print("[other-menu] 菜单「\(item.title)」含「\(intended)」：\(titles)")
+                fflush(stdout)
+                let screen = NSScreen.main?.frame ?? .zero
+                submenu.popUp(positioning: nil, at: NSPoint(x: 160, y: screen.height - 120), in: nil)
+                return
+            }
+            print("[other-menu] 找不到「\(intended)」")
+            fflush(stdout)
         }
     }
 

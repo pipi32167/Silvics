@@ -260,13 +260,7 @@ struct QuickOpenSheet: View {
     }
 
     private func activate(_ item: QuickOpenItem) {
-        app.selectModule(.notes)
-        if !app.visibleSummaries().contains(where: { $0.id == item.id }) {
-            app.applyScope(.note(.all))
-        }
-        if app.current?.id != item.id {
-            app.select(item.id)
-        }
+        app.openQuickOpenItem(item)
         dismiss()
     }
 }

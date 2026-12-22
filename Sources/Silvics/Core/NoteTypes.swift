@@ -43,6 +43,7 @@ enum NoteTypes {
     static let journalID = "journal"
     static let clipID = "clip"
     static let taskID = "task"
+    static let otherID = "other"
 
     static let note = NoteType(
         id: noteID,
@@ -121,12 +122,43 @@ enum NoteTypes {
         metaFields: TaskFields.allKeys
     )
 
+    /// 其他：收纳无法归入「笔记」「日记」「剪藏」「待办」的内容。文件仍写 `notes/<id>.md`，
+    /// 与笔记靠 `type:` 一行区分，移动只改类型、不移动文件。
+    ///
+    /// 标签分类、不再单开模块：不进「笔记」的「全部」与计数、不跑提及、不计孤儿，
+    /// 但 `⌘P` 要能按标题打开，正文里的 `[[ ]]` 照常解析。
+    static let other = NoteType(
+        id: otherID,
+        fileDir: "",
+        titleEditable: true,
+        validatesTitle: true,
+        linkable: true,
+        emitsLinks: true,
+        isMentionTarget: false,
+        inMainList: false,
+        inQuickOpen: true,
+        countsAsOrphan: false,
+        scanMentions: false,
+        tagsInBody: true,
+        metaNamespace: nil,
+        metaFields: []
+    )
+
     static let all: [String: NoteType] = [
         note.id: note,
         journal.id: journal,
         clip.id: clip,
         task.id: task,
+        other.id: other,
     ]
+
+    /// 允许互相改类型的类型：「笔记」与「其他」共用 `notes/`，移动不改文件位置。
+    static let movableTypeIDs: Set<String> = [noteID, otherID]
+
+    /// 两种类型能不能互转。只有「笔记」与「其他」可以，其余一律拒绝。
+    static func canConvert(from: String, to: String) -> Bool {
+        movableTypeIDs.contains(from) && movableTypeIDs.contains(to)
+    }
 
     /// 未注册的类型按普通笔记处理，不报错 —— 旧版本读到新类型时不能崩。
     ///

@@ -112,8 +112,8 @@ struct ContextPanelView: View {
                         .font(PanelFont.text())
                         .foregroundStyle(.secondary)
                         .padding(.top, 20)
-                } else if app.current?.type == NoteTypes.taskID {
-                    // 任务不跑提及扫描（描述符 `scanMentions = false`），右栏只留连接：
+                } else if app.current?.noteType.scanMentions == false {
+                    // 任务与「其他」不跑提及扫描（描述符 `scanMentions = false`），右栏只留连接：
                     // 被引用、引用出去、悬空。
                     backlinkSection
                     outgoingSection
@@ -566,6 +566,8 @@ struct ContextPanelView: View {
             return "选一条笔记查看连接"
         case .tasks:
             return "选一条待办查看连接"
+        case .other:
+            return "选一条其他条目查看连接"
         }
     }
 

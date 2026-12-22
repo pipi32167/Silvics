@@ -203,6 +203,7 @@ struct ModuleNavView: View {
         case .journal: return "calendar"
         case .clips: return "bookmark"
         case .tasks: return "checklist"
+        case .other: return "tray"
         }
     }
 
@@ -244,6 +245,16 @@ struct ModuleNavView: View {
         case .tasks:
             // 待办的范围是列表栏顶部的三个页签（计划 §10.2），这里不再重复一遍。
             return []
+        case .other:
+            return [
+                ScopeRow(title: OtherScope.all.title, symbol: "tray.full", count: app.otherCount, scope: .other(.all)),
+                ScopeRow(
+                    title: OtherScope.untagged.title,
+                    symbol: "tag.slash",
+                    count: app.otherUntaggedCount,
+                    scope: .other(.untagged)
+                ),
+            ]
         }
     }
 
@@ -251,12 +262,17 @@ struct ModuleNavView: View {
         switch app.nav.active {
         case .notes: return app.tags
         case .clips: return app.clipTags
+        case .other: return app.otherTags
         case .journal, .tasks: return []
         }
     }
 
     private func navScope(for tag: String) -> ModuleScope {
-        app.nav.active == .clips ? .clip(.tag(tag)) : .note(.tag(tag))
+        switch app.nav.active {
+        case .clips: return .clip(.tag(tag))
+        case .other: return .other(.tag(tag))
+        default: return .note(.tag(tag))
+        }
     }
 
     private var todayCount: Int {
@@ -270,6 +286,7 @@ struct ModuleNavView: View {
         case .journal: return app.journalEntries.count
         case .clips: return app.clipTotalCount
         case .tasks: return app.taskOpenCount
+        case .other: return app.otherCount
         }
     }
 }

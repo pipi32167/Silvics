@@ -265,7 +265,13 @@ struct GRDBNoteRepository: NoteRepository {
     // MARK: - 写
 
     func create(title: String) throws -> Note {
+        try create(title: title, type: NoteTypes.noteID)
+    }
+
+    /// 按指定类型新建。类型只决定 frontmatter 的 `type:` 与落盘目录。
+    func create(title: String, type: String) throws -> Note {
         var note = Note.draft(title: title)
+        note.type = type
         note = try save(note)
         return note
     }

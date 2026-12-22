@@ -439,6 +439,8 @@ struct RefinedNoteWindow: View {
                     .disabled(app.current?.noteType.titleEditable != true)
                 Button("编辑别名…") { app.isShowingAliasSheet = true }
                     .disabled(app.current == nil)
+                Button(app.currentMoveTitle) { app.moveCurrentNote() }
+                    .disabled(app.currentMoveTarget == nil)
                 Button("整理未链接提及…") {
                     app.refreshMentionGroups()
                     app.isShowingMentionsSheet = true
@@ -733,6 +735,11 @@ private struct RefinedSidebar: View {
         case .tasks:
             // 待办的范围是列表栏顶部的三个页签（计划 §10.2），这里不再重复一遍。
             return []
+        case .other:
+            return [
+                ScopeEntry(title: OtherScope.all.title, count: app.otherCount, scope: .other(.all)),
+                ScopeEntry(title: OtherScope.untagged.title, count: app.otherUntaggedCount, scope: .other(.untagged)),
+            ]
         }
     }
 
@@ -744,6 +751,8 @@ private struct RefinedSidebar: View {
             return app.tags.first { $0.name == name }?.count ?? 0
         case .clip(.tag(let name)):
             return app.clipTags.first { $0.name == name }?.count ?? 0
+        case .other(.tag(let name)):
+            return app.otherTags.first { $0.name == name }?.count ?? 0
         default:
             return scopeEntries.first { $0.scope == app.nav.scope }?.count ?? 0
         }
@@ -753,15 +762,15 @@ private struct RefinedSidebar: View {
         switch module {
         case .notes: return app.tags.map { ($0.name, $0.count) }
         case .clips: return app.clipTags.map { ($0.name, $0.count) }
+        case .other: return app.otherTags.map { ($0.name, $0.count) }
         case .journal, .tasks: return []
         }
     }
 
     private var searchHitCount: Int {
         switch module {
-        case .notes, .journal: return app.visibleSummaries().count
+        case .notes, .journal, .tasks, .other: return app.visibleSummaries().count
         case .clips: return app.visibleClips.count
-        case .tasks: return app.visibleSummaries().count
         }
     }
 
@@ -779,7 +788,7 @@ private struct RefinedSidebar: View {
                 Divider()
                 ForEach(tagEntries, id: \.name) { tag in
                     Button {
-                        app.applyScope(module == .clips ? .clip(.tag(tag.name)) : .note(.tag(tag.name)))
+                        app.applyScope(tagScope(tag.name))
                     } label: {
                         Text("#\(tag.name)  \(tag.count)")
                     }
@@ -799,6 +808,15 @@ private struct RefinedSidebar: View {
         .menuStyle(.borderlessButton)
         .help(RefinedPanelFormat.scopeDescription(title: app.nav.scope.title, count: count))
         .accessibilityLabel(RefinedPanelFormat.scopeDescription(title: app.nav.scope.title, count: count))
+    }
+
+    /// 标签范围按当前模块落到对应的范围类型。
+    private func tagScope(_ name: String) -> ModuleScope {
+        switch module {
+        case .clips: return .clip(.tag(name))
+        case .other: return .other(.tag(name))
+        default: return .note(.tag(name))
+        }
     }
 
     /// 范围行：菜单 + 右侧固定一格的计数（搜索时换成命中数）。
@@ -831,7 +849,7 @@ private struct RefinedSidebar: View {
     /// 待办之外的三个模块：当前搜索 / 范围下要显示的行。
     private var rowItems: [SidebarRowItem] {
         switch module {
-        case .notes:
+        case .notes, .other:
             return app.visibleSummaries().map {
                 SidebarRowItem(id: $0.id, title: $0.title, detail: $0.snippet)
             }
@@ -967,6 +985,7 @@ private struct RefinedSidebar: View {
         .contextMenu {
             switch module {
             case .notes:
+                Button("移到其他") { app.moveNote(id: row.id, to: .other) }
                 Button("删除笔记", role: .destructive) { app.deleteNote(id: row.id) }
             case .journal:
                 Button("删除日记", role: .destructive) { app.deleteNote(id: row.id) }
@@ -974,6 +993,9 @@ private struct RefinedSidebar: View {
                 clipMenu(row.id)
             case .tasks:
                 Button("删除待办", role: .destructive) { app.deleteNote(id: row.id) }
+            case .other:
+                Button("移到笔记") { app.moveNote(id: row.id, to: .notes) }
+                Button("删除条目", role: .destructive) { app.deleteNote(id: row.id) }
             }
         }
     }
@@ -1157,6 +1179,10 @@ private struct RefinedSidebar: View {
             return app.nav.taskScope == .inline
                 ? "日记里还没有行内待办。写 `- [ ] 条目` 就会出现在这里。"
                 : "没有待办"
+        case .other:
+            if case .tag = app.nav.otherScope, app.otherCount > 0 { return "这个标签下没有条目" }
+            if case .untagged = app.nav.otherScope, app.otherCount > 0 { return "没有无标签的条目" }
+            return app.otherCount == 0 ? "还没有其他条目。按 ⌘N 新建。" : "这个范围里没有条目"
         }
     }
 
@@ -1210,6 +1236,7 @@ private struct RefinedSidebar: View {
         case .journal: return "今天的日记"
         case .clips: return "新建剪藏"
         case .tasks: return "新建待办"
+        case .other: return "新建其他条目"
         }
     }
 
@@ -1703,6 +1730,7 @@ private struct RefinedModuleColumn: View {
         case .journal: return "calendar"
         case .clips: return "bookmark"
         case .tasks: return "checklist"
+        case .other: return "tray"
         }
     }
 
@@ -1717,6 +1745,8 @@ private struct RefinedModuleColumn: View {
             return "选一篇剪藏，或按 ⌘⇧V 收一篇"
         case .tasks:
             return "选一条待办，或按 ⌘N 新建"
+        case .other:
+            return app.otherCount == 0 ? "还没有其他条目。按 ⌘N 新建。" : "选一条其他条目"
         }
     }
 }

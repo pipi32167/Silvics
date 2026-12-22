@@ -27,7 +27,12 @@ enum MentionIndex {
                 kind: .exact
             ))
         }
-        for row in try Row.fetchAll(db, sql: "SELECT noteId, name FROM alias") {
+        for row in try Row.fetchAll(db, sql: """
+            SELECT a.noteId AS noteId, a.name AS name, n.type AS type
+            FROM alias a JOIN note n ON n.id = a.noteId
+            """) {
+            let type: String = row["type"] ?? NoteTypes.noteID
+            guard NoteTypes.descriptor(for: type).isMentionTarget else { continue }
             patterns.append(MentionPattern(
                 targetId: row["noteId"],
                 displayName: row["name"],

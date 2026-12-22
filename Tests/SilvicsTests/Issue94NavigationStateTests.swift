@@ -73,6 +73,7 @@ final class Issue94NavigationStateTests: XCTestCase {
         nav.journal = ModuleMemory(scope: .templates, selection: "journal-a")
         nav.clips = ModuleMemory(scope: .tag("读书笔记"), selection: "clip-a")
         nav.tasks = ModuleMemory(scope: .inline, selection: "task-a")
+        nav.other = ModuleMemory(scope: .tag("杂项:标签"), selection: "other-a")
 
         NavigationSettings.lastState = NavigationSettings.Snapshot(nav)
 
@@ -81,11 +82,12 @@ final class Issue94NavigationStateTests: XCTestCase {
         }
         var restored = NavigationState()
         stored.apply(to: &restored)
-        XCTAssertEqual(restored, nav, "四个模块的范围与选中都要一模一样地回来")
+        XCTAssertEqual(restored, nav, "五个模块的范围与选中都要一模一样地回来")
 
         let json = String(data: try XCTUnwrap(defaults.data(forKey: NavigationSettings.key)),
                           encoding: .utf8) ?? ""
         XCTAssertTrue(json.contains("note:tag:读书:笔记"), "范围存成稳定字符串，不存枚举序号")
+        XCTAssertTrue(json.contains("other:tag:杂项:标签"), "其他模块的范围也写稳定字符串")
         XCTAssertFalse(json.contains("query"), "搜索词不落盘：重启带一个陈旧过滤词像数据丢了")
     }
 
@@ -114,7 +116,8 @@ final class Issue94NavigationStateTests: XCTestCase {
           "notes":{"scope":"note:不存在的范围","selection":"note-x"},
           "journal":{"scope":"note:all"},
           "clips":{"scope":"clip:all"},
-          "tasks":{"scope":"task:all"}
+          "tasks":{"scope":"task:all"},
+          "other":{"scope":"other:不存在的范围"}
         }}
         """)
 
@@ -125,6 +128,7 @@ final class Issue94NavigationStateTests: XCTestCase {
         XCTAssertEqual(app.nav.journalScope, .today, "范围跟模块对不上（笔记范围塞进日记槽）也要退回默认")
         XCTAssertEqual(app.nav.clipScope, .all)
         XCTAssertEqual(app.nav.taskScope, .all)
+        XCTAssertEqual(app.nav.otherScope, .all, "其他模块的坏范围退回默认")
     }
 
     func testPartialStoreKeepsDefaultsForMissingModules() throws {
@@ -138,6 +142,7 @@ final class Issue94NavigationStateTests: XCTestCase {
         XCTAssertEqual(app.nav.noteScope, .all, "缺的模块回到默认")
         XCTAssertEqual(app.nav.journalScope, .today)
         XCTAssertEqual(app.nav.taskScope, .open)
+        XCTAssertEqual(app.nav.otherScope, .all, "旧版本快照没有 other 键，回到默认")
     }
 
     // MARK: - 3. 选中的条目已经不在 → 落第一条

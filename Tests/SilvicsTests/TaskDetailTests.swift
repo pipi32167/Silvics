@@ -200,5 +200,8 @@ final class TaskDetailTests: XCTestCase {
             app.selectModule(module)
             XCTAssertEqual(app.contentPaneEmptyTitle, "没有选中笔记", "\(module) 模块不变")
         }
+
+        app.selectModule(.other)
+        XCTAssertEqual(app.contentPaneEmptyTitle, "没有选中条目", "其他模块说「条目」")
     }
 }

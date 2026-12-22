@@ -13,6 +13,8 @@ struct NewNoteRequest {
     var title: String = ""
     /// 默认类型。`true` = 待办（`type=task`）。
     var isTask: Bool = false
+    /// 默认类型。`true` = 其他（`type=other`）。与 `isTask` 互斥，`isTask` 优先。
+    var isOther: Bool = false
     /// 建完是否跳到新笔记。
     ///
     /// 补全插入链接与悬空行新建都不跳：跳走以后原来那一篇就看不见了，
@@ -226,6 +228,9 @@ final class AppState: ObservableObject {
     @Published private(set) var syncStatusLine: String = ""
     /// 全部标签与使用次数。
     @Published private(set) var tags: [TagCount] = []
+    /// 「其他」的标签与无标签条目 id。只按 `type = other` 统计，与笔记、剪藏隔离。
+    @Published private(set) var otherTags: [TagCount] = []
+    @Published private(set) var otherUntaggedIds: Set<String> = []
     @Published var isShowingQuickOpen: Bool = false
     /// 底部提示条的一行字。写入口只有 `notify(_:level:)`，清入口只有 `clearStatus()`。
     @Published private(set) var statusMessage: String?
@@ -653,6 +658,8 @@ final class AppState: ObservableObject {
             // 行内待办是日记里的行，选中它等于跳去那天，不预先选中。
             if nav.taskScope == .inline { return }
             restoreSelection(from: taskBoardGroups.flatMap { $0.rows.map(\.id) })
+        case .other:
+            restoreSelection(from: visibleSummaries().map(\.id))
         }
     }
 
@@ -726,12 +733,17 @@ final class AppState: ObservableObject {
             refreshJournalLists()
             journalTemplateCount = JournalTemplates.templates(for: .journal, in: repo.vaultURL).count
             tags = try repo.allTags(types: repo.mainListTypes)
+            refreshOtherScopeData()
             refreshClips()
             resolvedKeys = Set(summaries.map { TextNormalizer.key($0.title) })
             taskRowTable = (try? repo.taskRowTable()) ?? .empty
             refreshTaskBoard()
             if case .tag(let name) = nav.noteScope, !tags.contains(where: { $0.name == name }) {
                 nav.setScope(.note(.all))
+                persistNavigation()
+            }
+            if case .tag(let name) = nav.otherScope, !otherTags.contains(where: { $0.name == name }) {
+                nav.setScope(.other(.all))
                 persistNavigation()
             }
 
@@ -914,15 +926,29 @@ final class AppState: ObservableObject {
         if !q.isEmpty {
             return (try? repo.search(q, types: searchTypes)) ?? []
         }
-        guard nav.active == .notes else { return [] }
-        switch nav.noteScope {
-        case .all:
-            return noteSummaries
-        case .orphans:
-            return noteSummaries.filter { $0.backlinkCount == 0 && $0.outgoingCount == 0 }
-        case .tag(let name):
-            let ids = Set(occurrenceSummaryIds(tagged: name))
-            return noteSummaries.filter { ids.contains($0.id) }
+        switch nav.active {
+        case .notes:
+            switch nav.noteScope {
+            case .all:
+                return noteSummaries
+            case .orphans:
+                return noteSummaries.filter { $0.backlinkCount == 0 && $0.outgoingCount == 0 }
+            case .tag(let name):
+                let ids = Set(occurrenceSummaryIds(tagged: name))
+                return noteSummaries.filter { ids.contains($0.id) }
+            }
+        case .other:
+            switch nav.otherScope {
+            case .all:
+                return otherSummaries
+            case .untagged:
+                return otherSummaries.filter { otherUntaggedIds.contains($0.id) }
+            case .tag(let name):
+                let ids = Set(otherSummaryIds(tagged: name))
+                return otherSummaries.filter { ids.contains($0.id) }
+            }
+        default:
+            return []
         }
     }
 
@@ -937,12 +963,31 @@ final class AppState: ObservableObject {
             return [NoteTypes.taskID]
         case .notes:
             return Set(repo.mainListTypes)
+        case .other:
+            return [NoteTypes.otherID]
         }
     }
 
     /// 普通笔记（不含日记）。所有「全部 / 孤儿 / 标签」列表都从这里过滤。
     var noteSummaries: [NoteSummary] {
         summaries.filter { NoteTypes.descriptor(for: $0.type).inMainList }
+    }
+
+    /// 「其他」模块的全部条目与计数。归属只看 `type = other`。
+    var otherSummaries: [NoteSummary] {
+        summaries.filter { $0.type == NoteTypes.otherID }
+    }
+
+    var otherCount: Int { otherSummaries.count }
+
+    var otherUntaggedCount: Int { otherUntaggedIds.count }
+
+    /// 刷新「其他」的标签与无标签集合。保存与 loadAll 后调用。
+    private func refreshOtherScopeData() {
+        otherTags = (try? repo.allTags(types: [NoteTypes.otherID])) ?? otherTags
+        let ids = Set(otherSummaries.map(\.id))
+        let tagged = (try? repo.taggedNoteIds(types: [NoteTypes.otherID])) ?? []
+        otherUntaggedIds = ids.subtracting(tagged)
     }
 
     /// 搜索结果里的日记命中。侧栏把日记单独渲染成日期行。
@@ -957,6 +1002,10 @@ final class AppState: ObservableObject {
 
     private func occurrenceSummaryIds(tagged name: String) -> [String] {
         (try? repo.summaries(tagged: name, types: repo.mainListTypes))?.map(\.id) ?? []
+    }
+
+    private func otherSummaryIds(tagged name: String) -> [String] {
+        (try? repo.summaries(tagged: name, types: [NoteTypes.otherID]))?.map(\.id) ?? []
     }
 
     /// 切模块并指定范围。范围与模块不匹配时只切模块。
@@ -978,6 +1027,7 @@ final class AppState: ObservableObject {
         case .journal: goToToday()
         case .clips: isShowingNewClip = true
         case .tasks: requestNewNote(isTask: true)
+        case .other: requestNewNote(isOther: true)
         }
     }
 
@@ -988,6 +1038,7 @@ final class AppState: ObservableObject {
     func requestNewNote(
         title: String = "",
         isTask: Bool = false,
+        isOther: Bool = false,
         opensAfterCreate: Bool = true,
         hint: String? = nil,
         convertLineIndex: Int? = nil,
@@ -997,6 +1048,7 @@ final class AppState: ObservableObject {
         newNoteRequest = NewNoteRequest(
             title: title,
             isTask: isTask,
+            isOther: isOther && !isTask,
             opensAfterCreate: opensAfterCreate,
             hint: hint,
             onCreated: onCreated,
@@ -1022,6 +1074,7 @@ final class AppState: ObservableObject {
         case .journal: return "打开今天的日记"
         case .clips: return "新建剪藏…"
         case .tasks: return "新建待办…"
+        case .other: return "新建其他条目…"
         }
     }
 
@@ -1029,12 +1082,27 @@ final class AppState: ObservableObject {
     ///
     /// 待办模块说「待办」不说「笔记」：进了待办模块还在说笔记，看上去就像选错了地方。
     var contentPaneEmptyTitle: String {
-        nav.active == .tasks ? "没有选中待办" : "没有选中笔记"
+        switch nav.active {
+        case .tasks: return "没有选中待办"
+        case .other: return "没有选中条目"
+        default: return "没有选中笔记"
+        }
     }
 
     /// `⌘P` Quick Open 的查询。
     func quickOpenItems(query: String, limit: Int = 12) -> [QuickOpenItem] {
         (try? repo.quickOpen(query: query, limit: limit)) ?? []
+    }
+
+    /// 打开 Quick Open 选中的条目。条目属于「其他」时切到「其他」模块，
+    /// 其余仍按原来的入口落在「笔记」模块（任务打开的仍是任务笔记本身）。
+    func openQuickOpenItem(_ item: QuickOpenItem) {
+        let module: AppModule = item.type == NoteTypes.otherID ? .other : .notes
+        selectModule(module)
+        if !visibleSummaries().contains(where: { $0.id == item.id }) {
+            applyScope(module == .other ? .other(.all) : .note(.all))
+        }
+        if current?.id != item.id { select(item.id) }
     }
 
     func filteredSummaries() -> [NoteSummary] {
@@ -1459,6 +1527,7 @@ final class AppState: ObservableObject {
     func createNote(
         title: String,
         isTask: Bool = false,
+        isOther: Bool = false,
         template: String? = nil,
         status: TaskStatus = .todo,
         due: String? = nil
@@ -1466,11 +1535,14 @@ final class AppState: ObservableObject {
         let trimmed = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return nil }
         let request = newNoteRequest
+        let kind = isTask ? SaveNoteKind.task : (isOther ? .other : .note)
         do {
             let note: Note
             if isTask {
                 let body = JournalTemplates.taskBody(named: template, in: repo.vaultURL)
                 note = try repo.createTask(title: trimmed, body: body, status: status, due: due)
+            } else if isOther {
+                note = try repo.create(title: trimmed, type: NoteTypes.otherID)
             } else {
                 note = try repo.create(title: trimmed)
             }
@@ -1485,25 +1557,85 @@ final class AppState: ObservableObject {
             // 不给一句话用户看不出建成功了。
             if !request.opensAfterCreate {
                 notify(
-                    isTask ? "已新建待办《\(note.title)》。" : "已新建笔记《\(note.title)》。",
+                    kind == .task ? "已新建待办《\(note.title)》。"
+                        : kind == .other ? "已新建其他条目《\(note.title)》。"
+                        : "已新建笔记《\(note.title)》。",
                     level: .success
                 )
             }
             request.onCreated?(note)
             return note
         } catch {
-            // 面板里的重名提示说「待办」，错误文案也跟着说，别一句「笔记」一句「待办」。
-            if isTask, case NoteWriter.SaveError.titleTaken(let title) = error {
-                notify("已有同名待办《\(title)》，没有保存", level: .warning)
-            } else {
-                notify(
-                    isTask
-                        ? "新建待办失败：\(error.localizedDescription)"
-                        : "新建失败：\(error.localizedDescription)",
-                    level: .error
-                )
+            // 面板里的重名提示说「待办 / 条目」，错误文案也跟着说，不跟类型对不上。
+            if case NoteWriter.SaveError.titleTaken(let title) = error {
+                switch kind {
+                case .task:
+                    notify("已有同名待办《\(title)》，没有保存", level: .warning)
+                    return nil
+                case .other:
+                    notify("已有同名条目《\(title)》，没有保存", level: .warning)
+                    return nil
+                case .note:
+                    break
+                }
             }
+            notify(
+                kind == .task ? "新建待办失败：\(error.localizedDescription)"
+                    : kind == .other ? "新建其他条目失败：\(error.localizedDescription)"
+                    : "新建失败：\(error.localizedDescription)",
+                level: .error
+            )
             return nil
+        }
+    }
+
+    /// 新建面板落库时选的类型。
+    enum SaveNoteKind { case note, task, other }
+
+    // MARK: - 在「笔记」与「其他」之间移动
+
+    /// 当前笔记能移到哪去。「笔记」↔「其他」，其余类型返回 nil。
+    var currentMoveTarget: AppModule? {
+        switch current?.type {
+        case NoteTypes.noteID: return .other
+        case NoteTypes.otherID: return .notes
+        default: return nil
+        }
+    }
+
+    var currentMoveTitle: String {
+        currentMoveTarget == .notes ? "移到笔记" : "移到其他"
+    }
+
+    /// 菜单命令：把当前笔记移到另一个模块。
+    @discardableResult
+    func moveCurrentNote() -> Bool {
+        guard let target = currentMoveTarget, let id = current?.id else { return false }
+        return moveNote(id: id, to: target)
+    }
+
+    /// 把一篇笔记移到「笔记」或「其他」。只改类型；正文、标题、标签、别名、链接全留着。
+    ///
+    /// 移动后保持当前笔记打开：`loadAll` 按 `selection` 重新载入，只刷新模块归属与计数。
+    @discardableResult
+    func moveNote(id: String, to module: AppModule) -> Bool {
+        let targetType: String
+        switch module {
+        case .notes: targetType = NoteTypes.noteID
+        case .other: targetType = NoteTypes.otherID
+        default:
+            notify("只有「笔记」与「其他」可以互相移动。", level: .warning)
+            return false
+        }
+        flushPendingSave()
+        do {
+            let saved = try repo.setNoteType(id: id, to: targetType)
+            loadAll()
+            notify("已移到「\(module.title)」：\(saved.title)", level: .success)
+            return true
+        } catch {
+            notify("移动失败：\(error.localizedDescription)", level: .error)
+            return false
         }
     }
 
@@ -1560,6 +1692,7 @@ final class AppState: ObservableObject {
             let keepSelection = selection
             summaries = try repo.summaries()
             orphanCount = try repo.orphanCount()
+            refreshOtherScopeData()
             resolvedKeys = Set(summaries.map { TextNormalizer.key($0.title) })
             selection = keepSelection
             if let id = keepSelection {
