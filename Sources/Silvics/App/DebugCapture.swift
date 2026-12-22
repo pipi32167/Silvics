@@ -72,7 +72,7 @@ enum DebugCapture {
         "wrapped-table-demo", "issue91-demo", "issue94-demo", "issue97-demo",
         "issue102-demo", "issue102-stream", "issue102-long", "issue102-skills", "issue102-paste-link",
         "ai-agent-demo", "ai-agent-settings",
-        "other-demo", "other-untagged",
+        "other-demo", "other-untagged", "other-tag",
         // 这个场景本身不写 vault 与库（只开设置窗、只读网络），但验收取证一律在沙箱里跑：
         // 把它也登记进同一道闸，白名单才不用逐行判「写不写」——issue #70 就是漏了这次判断。
         "websearch-demo",
@@ -470,6 +470,11 @@ enum DebugCapture {
                 seedOtherDemo(app)
                 app.selectModule(.other)
                 app.applyScope(.other(.untagged))
+                if let first = app.visibleSummaries().first { app.select(first.id) }
+            case "other-tag":
+                seedOtherDemo(app)
+                app.selectModule(.other)
+                app.applyScope(.other(.tag("灵感")))
                 if let first = app.visibleSummaries().first { app.select(first.id) }
             case "journal": app.selectModule(.journal); app.applyScope(.journal(.all))
             case "clips", "clip-unread": app.selectModule(.clips); app.applyScope(.clip(.unread))
@@ -2391,7 +2396,7 @@ enum DebugCapture {
         }
     }
 
-    /// 仅取证：`SILVICS_SHOW=other-demo` / `other-untagged` 的演示数据（issue #116）。
+    /// 仅取证：`SILVICS_SHOW=other-demo` / `other-untagged` / `other-tag` 的演示数据（issue #116）。
     ///
     /// 三篇带标签的其他条目 + 一篇无标签的，再放一篇普通笔记做对照：
     /// 「笔记」模块只列普通笔记，「其他」只列自己的条目，标签按类型隔离。

@@ -108,6 +108,13 @@ final class DebugCaptureFlagsTests: XCTestCase {
     func testWebSearchDemoPanelIsGated() {
         XCTAssertTrue(DebugCapture.writingPanels.contains("websearch-demo"))
     }
+
+    /// 「其他」模块的三个取证场景（issue #116）都写演示数据，一个都不能漏白名单。
+    func testOtherDemoPanelsAreGatedAsWrites() {
+        XCTAssertTrue(DebugCapture.writingPanels.contains("other-demo"))
+        XCTAssertTrue(DebugCapture.writingPanels.contains("other-untagged"))
+        XCTAssertTrue(DebugCapture.writingPanels.contains("other-tag"))
+    }
 }
 
 /// 「库空就从 vault 重建」只能看**覆盖后的** vault。
