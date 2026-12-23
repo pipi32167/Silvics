@@ -39,19 +39,52 @@ enum ClipExtractor {
 
     // MARK: - 抽取
 
-    static func extract(html raw: String) -> Article {
+    /// 页面里 `<script type="application/ld+json">` 给出的稿件元信息。
+    struct JSONLDMetadata: Equatable {
+        var title: String = ""
+        var author: String = ""
+        var published: String = ""
+        var site: String = ""
+        var articleBody: String = ""
+    }
+
+    static func extract(html rawInput: String) -> Article {
+        let raw = strippingHiddenContentStyle(in: rawInput)
+        let wechat = isWeChatPage(raw)
+        let structured = jsonLD(in: raw)
+
         var article = Article()
-        article.title = pageTitle(in: raw) ?? ""
-        article.site = metaContent(in: raw, key: "og:site_name")
+        article.title = pageTitle(in: raw, jsonLD: structured) ?? ""
+
+        var site = metaContent(in: raw, key: "og:site_name")
             ?? metaContent(in: raw, key: "application-name") ?? ""
-        article.author = metaContent(in: raw, key: "article:author")
+        if wechat, site.isEmpty || site == "微信公众平台",
+           let nickname = wechatNickname(in: raw) {
+            site = nickname
+        }
+        if site.isEmpty { site = structured.site }
+        article.site = site
+
+        var author = metaContent(in: raw, key: "article:author")
+            ?? metaContent(in: raw, key: "og:article:author")
             ?? metaContent(in: raw, key: "author") ?? ""
-        article.published = metaContent(in: raw, key: "article:published_time") ?? ""
+        if wechat, author.isEmpty, let scriptAuthor = wechatAuthor(in: raw) {
+            author = scriptAuthor
+        }
+        if author.isEmpty { author = structured.author }
+        article.author = author
+
+        var published = metaContent(in: raw, key: "article:published_time") ?? ""
+        if wechat, published.isEmpty, let seconds = wechatPublishedSeconds(in: raw) {
+            published = beijingDate(fromUnixSeconds: seconds) ?? ""
+        }
+        if published.isEmpty { published = structured.published }
+        article.published = published
 
         let root = HTMLTree.parse(raw)
         HTMLTree.prune(root)
         let container = HTMLTree.chooseContainer(root)
-        var body = postProcess(render(container), title: article.title)
+        var body = postProcess(render(container), title: article.title, wechat: wechat)
         // JS 渲染的页面（如澎湃）静态 HTML 里没有正文，只剩页脚与许可证。
         // 判定标准不是长度，而是「有没有像正文的段落」；没有就退回摘要。
         if !looksLikeArticleBody(body),
@@ -60,7 +93,20 @@ enum ClipExtractor {
            looksLikeArticleBody(description) || description.count >= 40 {
             body = description
         }
-        article.body = body
+        // JSON-LD 的 articleBody 只在现正文为空、不像正文或明显偏短时兜底。
+        let structuredBody = normalizeWhitespace(decodeEntities(structured.articleBody))
+        if !structuredBody.isEmpty {
+            let useStructured: Bool
+            if body.isEmpty {
+                useStructured = true
+            } else if !looksLikeArticleBody(body) {
+                useStructured = structuredBody.count >= 200 && structuredBody.count > body.count
+            } else {
+                useStructured = structuredBody.count >= 200 && body.count < structuredBody.count / 2
+            }
+            if useStructured { body = structuredBody }
+        }
+        article.body = dedupeRepeatedParagraphs(body)
         return article
     }
 
@@ -74,7 +120,13 @@ enum ClipExtractor {
     /// 与 `extract` 里的标题同一条规则，没有「正文像不像文章」的兜底 ——
     /// 粘贴链接补标题只要标题（issue #102 第 8 条），为它跑一遍正文抽取不值得。
     static func pageTitle(in raw: String) -> String? {
+        pageTitle(in: raw, jsonLD: jsonLD(in: raw))
+    }
+
+    private static func pageTitle(in raw: String, jsonLD: JSONLDMetadata) -> String? {
+        let structuredTitle = jsonLD.title.isEmpty ? nil : jsonLD.title
         let title = metaContent(in: raw, key: "og:title")
+            ?? structuredTitle
             ?? firstMatch(in: raw, pattern: "(?is)<title[^>]*>(.*?)</title>").map(cleanText)
         guard let title = title?.trimmingCharacters(in: .whitespacesAndNewlines),
               !title.isEmpty else { return nil }
@@ -146,7 +198,7 @@ enum ClipExtractor {
     }
 
     /// 行级收尾：解实体、去「[编辑]」、去社交/版权行、截掉相关阅读段、压空行。
-    static func postProcess(_ raw: String, title: String = "") -> String {
+    static func postProcess(_ raw: String, title: String = "", wechat: Bool = false) -> String {
         var text = decodeEntities(raw)
         text = text.replacingOccurrences(of: "\u{00a0}", with: " ")
 
@@ -176,6 +228,11 @@ enum ClipExtractor {
                 return false
             }
             return true
+        }
+
+        // 微信模板噪声行：只在微信页面启用，避免误删普通站点的正文句子。
+        if wechat {
+            lines = lines.filter { !isWeChatNoiseLine($0) }
         }
 
         // 站点框架的固定行：频道名、正文标签、客户端引导。
@@ -307,6 +364,11 @@ enum ClipExtractor {
             }
         }
 
+        // 微信文末的作者简介、期刊简介与版权推广段：按固定开头截断，别留着当头尾噪声。
+        if wechat, let cut = weChatTailCutIndex(in: lines) {
+            lines = Array(lines[0..<cut])
+        }
+
         // 末尾连续的无标点短行，多是站点标签或导航（维基的「概念 / 学习软件 / 践行和研究者」）。
         // 短行之间夹着空行也算连续。
         var end = lines.count
@@ -338,7 +400,96 @@ enum ClipExtractor {
             }
             out.append(line)
         }
-        return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        return dedupeRepeatedParagraphs(
+            out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        )
+    }
+
+    /// 微信模板 UI 行：长句只删明确的固定模板，短词只认整行，避免误删正文里的「去阅读」。
+    private static func isWeChatNoiseLine(_ raw: String) -> Bool {
+        let line = raw.trimmingCharacters(in: .whitespaces)
+        guard !line.isEmpty else { return false }
+        if line.hasPrefix("在小说阅读器读本章") { return true }
+        if line == "去阅读" { return true }
+        if line.hasPrefix("微信扫一扫") { return true }
+        if line.hasPrefix("点击文末阅读原文") { return true }
+        if line.hasPrefix("点击识别二维码") { return true }
+        return false
+    }
+
+    /// 微信文末推广段的截断点：命中固定前缀后，后面全是公众号 / 期刊模板内容。
+    private static func weChatTailCutIndex(in lines: [String]) -> Int? {
+        let prefixes = [
+            "作者简介：", "作者简介:", "文章来源：", "文章来源:",
+            "本文由施普林格", "© ", "©", "自然合作｜", "Nature Portfolio出版包括",
+            "《科技导报》创刊于", "免责声明：", "版权声明：",
+        ]
+        for (index, raw) in lines.enumerated() {
+            let line = raw.trimmingCharacters(in: .whitespaces)
+            guard !line.isEmpty else { continue }
+            if prefixes.contains(where: { line.hasPrefix($0) }) { return index }
+            // 《自然》技术特写是 Nature 的推广栏目：只有同段紧跟期刊简介时才把它当截断点。
+            if line == "自然技术特写" {
+                let following = lines[(index + 1)...]
+                    .map { $0.trimmingCharacters(in: .whitespaces) }
+                    .filter { !$0.isEmpty }
+                    .prefix(2)
+                if following.contains(where: {
+                    $0.contains("技术特写") && ($0.hasPrefix("《自然》") || $0.hasPrefix("2026年"))
+                }) {
+                    return index
+                }
+            }
+        }
+        return nil
+    }
+
+    /// 响应式双布局会把同一串连续段落再放一遍。只删「连续 ≥2 个不同段落、总字数 ≥ 40」
+    /// 的重复串：单段复述、短列表不动。
+    static func dedupeRepeatedParagraphs(_ body: String) -> String {
+        guard body.contains("\n\n") else { return body }
+        var paragraphs = body.components(separatedBy: "\n\n")
+        while true {
+            guard paragraphs.count >= 4 else { break }
+            var seen: [ParagraphPairKey: [Int]] = [:]
+            var removed = false
+            var j = 0
+            while j + 1 < paragraphs.count {
+                let key = ParagraphPairKey(first: paragraphs[j], second: paragraphs[j + 1])
+                if var starts = seen[key] {
+                    var matched = false
+                    for i in starts.reversed() {
+                        let maxLength = min(j - i, paragraphs.count - j)
+                        var length = 0
+                        while length < maxLength, paragraphs[i + length] == paragraphs[j + length] {
+                            length += 1
+                        }
+                        let unit = paragraphs[i..<(i + length)]
+                        let hasDistinctParagraphs = unit.contains(where: { $0 != paragraphs[i] })
+                        if length >= 2, hasDistinctParagraphs,
+                           unit.joined(separator: "\n\n").count >= 40 {
+                            paragraphs.removeSubrange(j..<(j + length))
+                            matched = true
+                            removed = true
+                            break
+                        }
+                    }
+                    if matched { break }
+                    starts.append(j)
+                    seen[key] = starts
+                } else {
+                    seen[key] = [j]
+                }
+                j += 1
+            }
+            if !removed { break }
+        }
+        return paragraphs.joined(separator: "\n\n")
+    }
+
+    private struct ParagraphPairKey: Hashable {
+        let first: String
+        let second: String
     }
 
     /// 末尾导航行的判定：短、无句末标点、不是列表/标题/引用。
@@ -379,6 +530,239 @@ enum ClipExtractor {
             }
         }
         return nil
+    }
+
+    // MARK: - 微信公众号
+
+    /// 微信公众号页面：`og:site_name` 固定为微信公众平台，或正文容器是 `js_content`。
+    static func isWeChatPage(_ raw: String) -> Bool {
+        if metaContent(in: raw, key: "og:site_name") == "微信公众平台" { return true }
+        return raw.range(
+            of: #"id\s*=\s*["']js_content["']"#,
+            options: [.regularExpression, .caseInsensitive]
+        ) != nil
+    }
+
+    /// `js_content` 默认只有 `visibility: hidden; opacity: 0`，靠页面 JS 才显示。
+    /// 只去掉这两类声明，其余 style 原样保留；不处理的话尊重 hidden 的抽取器会整篇失败。
+    static func strippingHiddenContentStyle(in html: String) -> String {
+        let pattern = #"(?is)<[a-zA-Z][^>]*\bid\s*=\s*["']js_content["'][^>]*>"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return html }
+        let ns = html as NSString
+        let matches = regex.matches(in: html, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return html }
+        let out = NSMutableString(string: html)
+        for match in matches.reversed() {
+            let tag = ns.substring(with: match.range)
+            let cleaned = cleaningHiddenDeclarations(inTag: tag)
+            if cleaned != tag { out.replaceCharacters(in: match.range, with: cleaned) }
+        }
+        return out as String
+    }
+
+    private static func cleaningHiddenDeclarations(inTag tag: String) -> String {
+        let pattern = #"(?is)(\bstyle\s*=\s*)(["'])(.*?)\2"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return tag }
+        let ns = tag as NSString
+        let matches = regex.matches(in: tag, range: NSRange(location: 0, length: ns.length))
+        guard !matches.isEmpty else { return tag }
+        let out = NSMutableString(string: tag)
+        for match in matches.reversed() {
+            guard match.numberOfRanges >= 4, let valueRange = Range(match.range(at: 3), in: tag) else { continue }
+            let styleValue = String(tag[valueRange])
+            let kept = styleValue.split(separator: ";", omittingEmptySubsequences: true).compactMap { declaration -> String? in
+                let text = declaration.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty else { return nil }
+                let parts = text.split(separator: ":", maxSplits: 1).map {
+                    $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+                }
+                if parts.count == 2 {
+                    if parts[0] == "visibility", parts[1] == "hidden" || parts[1] == "collapse" { return nil }
+                    if parts[0] == "opacity", let value = Double(parts[1]), value == 0 { return nil }
+                }
+                return text
+            }.joined(separator: "; ")
+            out.replaceCharacters(in: match.range(at: 3), with: kept)
+        }
+        return out as String
+    }
+
+    /// 公众号真实名字写在 `var nickname = htmlDecode("...")`，`og:site_name` 是「微信公众平台」。
+    private static func wechatNickname(in raw: String) -> String? {
+        wechatScriptString(in: raw, variable: "nickname")
+    }
+
+    /// 作者兜底：多数页还有 meta，脚本里的 `var author = "..."` 只在 meta 缺失时用。
+    private static func wechatAuthor(in raw: String) -> String? {
+        wechatScriptString(in: raw, variable: "author")
+    }
+
+    private static func wechatScriptString(in raw: String, variable: String) -> String? {
+        let name = NSRegularExpression.escapedPattern(for: variable)
+        let pattern = #"(?is)\bvar\s+"# + name + #"\s*=\s*(?:htmlDecode\s*\(\s*)?["']([^"']*)["']"#
+        guard let value = firstMatch(in: raw, pattern: pattern) else { return nil }
+        let cleaned = decodeEntities(value).trimmingCharacters(in: .whitespacesAndNewlines)
+        return cleaned.isEmpty ? nil : cleaned
+    }
+
+    /// 发布日期只在 `var ct = "1773223465"`（Unix 秒）。按东八区转 `yyyy-MM-dd`。
+    private static func wechatPublishedSeconds(in raw: String) -> TimeInterval? {
+        guard let value = firstMatch(in: raw, pattern: #"(?is)\bvar\s+ct\s*=\s*["']?(\d{9,12})["']?"#) else { return nil }
+        return TimeInterval(value)
+    }
+
+    static func beijingDate(fromUnixSeconds seconds: TimeInterval) -> String? {
+        let formatter = DateFormatter()
+        formatter.calendar = Calendar(identifier: .gregorian)
+        formatter.locale = Locale(identifier: "en_US_POSIX")
+        formatter.timeZone = TimeZone(secondsFromGMT: 8 * 3600)
+        formatter.dateFormat = "yyyy-MM-dd"
+        return formatter.string(from: Date(timeIntervalSince1970: seconds))
+    }
+
+    // MARK: - JSON-LD
+
+    private static let jsonLDArticleTypes: Set<String> = [
+        "article", "newsarticle", "blogposting", "scholarlyarticle", "report",
+    ]
+
+    /// 读所有 `<script type="application/ld+json">`，提取稿件的标题 / 作者 / 日期 / 站点 / 正文。
+    /// 任一脚本 JSON 解析失败都静默忽略，不影响主流程。
+    static func jsonLD(in html: String) -> JSONLDMetadata {
+        var out = JSONLDMetadata()
+        let pattern = #"(?is)<script\b[^>]*\btype\s*=\s*["']?\s*application/ld\+json\s*["']?[^>]*>(.*?)</script\s*>"#
+        for block in matches(html, pattern: pattern) {
+            guard let data = block.data(using: .utf8),
+                  let root = try? JSONSerialization.jsonObject(with: data) else { continue }
+            var objects: [[String: Any]] = []
+            collectJSONLDObjects(root, into: &objects)
+            for object in objects where isJSONLDArticleType(object["@type"]) {
+                mergeJSONLD(object, into: &out)
+            }
+        }
+        return out
+    }
+
+    private static func collectJSONLDObjects(_ value: Any, into objects: inout [[String: Any]]) {
+        if let array = value as? [Any] {
+            for item in array { collectJSONLDObjects(item, into: &objects) }
+            return
+        }
+        guard let object = value as? [String: Any] else { return }
+        objects.append(object)
+        if let graph = object["@graph"] {
+            collectJSONLDObjects(graph, into: &objects)
+        }
+        // Nature 等站点把稿子放在 WebPage.mainEntity 里，一并展开。
+        if let main = object["mainEntity"] {
+            collectJSONLDObjects(main, into: &objects)
+        }
+    }
+
+    private static func isJSONLDArticleType(_ value: Any?) -> Bool {
+        if let text = value as? String {
+            return jsonLDArticleTypes.contains(text.lowercased())
+        }
+        if let array = value as? [Any] {
+            return array.contains { item in
+                guard let text = item as? String else { return false }
+                return jsonLDArticleTypes.contains(text.lowercased())
+            }
+        }
+        return false
+    }
+
+    private static func mergeJSONLD(_ object: [String: Any], into out: inout JSONLDMetadata) {
+        if out.title.isEmpty {
+            out.title = jsonLDString(object["headline"]) ?? jsonLDString(object["name"]) ?? ""
+        }
+        if out.author.isEmpty {
+            out.author = jsonLDAuthor(object["author"])
+        }
+        if out.published.isEmpty, let rawDate = jsonLDString(object["datePublished"]) {
+            out.published = isoDatePrefix(rawDate) ?? ""
+        }
+        if out.site.isEmpty {
+            out.site = jsonLDPublisherName(object["publisher"])
+        }
+        if out.articleBody.isEmpty, let body = object["articleBody"] as? String {
+            out.articleBody = body
+        }
+    }
+
+    private static func jsonLDString(_ value: Any?) -> String? {
+        if let text = value as? String {
+            let cleaned = decodeEntities(text)
+                .split(whereSeparator: { $0.isWhitespace })
+                .joined(separator: " ")
+            return cleaned.isEmpty ? nil : cleaned
+        }
+        if let array = value as? [Any] {
+            for item in array {
+                if let text = jsonLDString(item) { return text }
+            }
+        }
+        return nil
+    }
+
+    private static func jsonLDAuthor(_ value: Any?) -> String {
+        if let text = value as? String { return jsonLDString(text) ?? "" }
+        guard let array = value as? [Any] else {
+            if let object = value as? [String: Any], let name = jsonLDString(object["name"]) {
+                return name
+            }
+            return ""
+        }
+        var people: [String] = []
+        var others: [String] = []
+        for item in array {
+            if let text = item as? String {
+                if let cleaned = jsonLDString(text) { people.append(cleaned) }
+                continue
+            }
+            guard let object = item as? [String: Any],
+                  let name = jsonLDString(object["name"]) else { continue }
+            if isJSONLDOrganization(object["@type"]) {
+                others.append(name)
+            } else {
+                people.append(name)
+            }
+        }
+        let preferred = people.isEmpty ? others : people
+        return preferred.joined(separator: "、")
+    }
+
+    private static func isJSONLDOrganization(_ value: Any?) -> Bool {
+        if let text = value as? String { return text.lowercased() == "organization" }
+        if let array = value as? [Any] {
+            return array.contains { ($0 as? String)?.lowercased() == "organization" }
+        }
+        return false
+    }
+
+    private static func jsonLDPublisherName(_ value: Any?) -> String {
+        if let object = value as? [String: Any] {
+            return jsonLDString(object["name"]) ?? ""
+        }
+        if let array = value as? [Any] {
+            for item in array {
+                let name = jsonLDPublisherName(item)
+                if !name.isEmpty { return name }
+            }
+        }
+        if let text = value as? String {
+            return jsonLDString(text) ?? ""
+        }
+        return ""
+    }
+
+    /// ISO 时间串只取前 10 位，必须是 `yyyy-MM-dd`。
+    static func isoDatePrefix(_ raw: String) -> String? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.count >= 10 else { return nil }
+        let prefix = String(trimmed.prefix(10))
+        guard prefix.range(of: #"^\d{4}-\d{2}-\d{2}$"#, options: .regularExpression) != nil else { return nil }
+        return prefix
     }
 
     // MARK: - 文本工具
@@ -760,12 +1144,16 @@ private enum HTMLTree {
     ]
 
     /// 类名/id 里出现这些词，基本是站点框架而不是文章。
+    ///
+    /// 单字 `ad` 只在这张 token 表里精确匹配，不进 `noisePhrases` 子串匹配，
+    /// 否则 `header` / `readmore` / `shadow` 会被误删。
     private static let noiseTokens: Set<String> = [
         "nav", "navbar", "menu", "menubar", "header", "footer", "sidebar", "aside",
-        "comment", "comments", "related", "recommend", "recommendation", "share",
-        "social", "subscribe", "newsletter", "advert", "advertisement", "ads", "ad",
-        "banner", "breadcrumb", "breadcrumbs", "pagination", "pager", "toolbar",
-        "modal", "popup", "cookie", "copyright", "editsection", "directory",
+        "comment", "comments", "related", "recommend", "recommendation", "recommendations",
+        "share", "sharing", "social", "subscribe", "newsletter", "promo", "promotion",
+        "advert", "advertisement", "ads", "ad", "sponsor", "sponsored", "banner",
+        "breadcrumb", "breadcrumbs", "pagination", "pager", "toolbar", "modal", "popup",
+        "cookie", "cookies", "consent", "copyright", "editsection", "directory",
         "catalog", "toc", "sticky", "qrcode", "download", "login", "signup",
     ]
 
@@ -773,15 +1161,37 @@ private enum HTMLTree {
         "backtotop", "readmore", "relatedposts", "postcomments", "articlefooter",
         "articleheader", "articletoolbar", "sitesearch", "userbar", "topbar",
         "sharebar", "authorcard", "authorinfo", "commentlist", "promobox",
+        "footernav",
     ]
 
     private static let contentHints = [
         "articlebody", "articlecontent", "articlemaincontent", "postcontent",
         "entrycontent", "markdownbody", "richmedia", "mwparseroutput",
-        "contentbody", "storybody", "articletext", "postbody", "blogcontent",
-        "detailcontent", "contentmain", "maincontent", "textcontent",
-        "articlecontainer", "articlewrapper", "contentarticle",
+        "contentbody", "storybody", "storycontent", "articletext", "postbody",
+        "blogcontent", "detailcontent", "contentmain", "maincontent", "prose",
+        "richtext", "textcontent", "articlecontainer", "articlewrapper", "contentarticle",
     ]
+
+    /// 只剪真正不占位的隐藏块：`hidden` 属性与 `display: none`。
+    ///
+    /// 不按 `visibility: hidden` / `opacity: 0` 剪：很多站点（AOS 等滚动动画）
+    /// 把正常正文包在这类容器里等 JS 显示，全局剪掉会把整篇正文误删。
+    /// 微信 `js_content` 的 visibility/opacity 已由预处理去掉，不依赖这里。
+    private static func isHidden(_ node: Node) -> Bool {
+        if node.attrs["hidden"] != nil { return true }
+        let style = node.attrs["style"] ?? ""
+        guard !style.isEmpty else { return false }
+        for declaration in style.split(separator: ";") {
+            let parts = declaration.split(separator: ":", maxSplits: 1).map {
+                $0.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+            }
+            guard parts.count == 2 else { continue }
+            if parts[0] == "display", parts[1].replacingOccurrences(of: " ", with: "") == "none" {
+                return true
+            }
+        }
+        return false
+    }
 
     /// 结构性根节点不按类名剪：`<html>` / `<body>` 的 class 里常有一长串
     /// 「in-header」「sticky」之类的特性开关，按词匹配会把整页误删。
@@ -798,6 +1208,7 @@ private enum HTMLTree {
             if dropTags.contains(name) { continue }
 
             let isProtected = protectedTags.contains(name)
+            if !isProtected, isHidden(child) { continue }
             // 超大容器多半是正文本身，不按类名误杀；真正的框架块通常不大。
             if !isProtected, child.textLength < 3000, isNoiseSignature(child.signature) { continue }
 

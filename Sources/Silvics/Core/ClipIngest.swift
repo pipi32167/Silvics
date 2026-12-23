@@ -88,9 +88,19 @@ enum ClipIngest {
     }
 
     static func draft(fromText body: String, title: String = "", url: String = "") throws -> ClipDraft {
-        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        let text = normalizedPastedText(body).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty else { throw IngestError.emptyBody }
         return ClipDraft(url: url, title: title, sourceTitle: title, body: text)
+    }
+
+    /// 粘贴文本的换行归一：不同来源可能给 CRLF / CR / U+2028 / U+2029，
+    /// 正文与 Markdown 渲染统一只认 `\n`。
+    static func normalizedPastedText(_ body: String) -> String {
+        body
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .replacingOccurrences(of: "\u{2028}", with: "\n")
+            .replacingOccurrences(of: "\u{2029}", with: "\n\n")
     }
 
     static func draft(fromFile url: URL) throws -> ClipDraft {
