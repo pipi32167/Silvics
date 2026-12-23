@@ -286,6 +286,7 @@ final class AppUpdateCoordinatorTests: XCTestCase {
 
         func stage(
             _ release: AppUpdateRelease,
+            onStage: @escaping (AppUpdateStagingStage) -> Void,
             progress: @escaping (Int64, Int64) -> Void
         ) async throws -> AppUpdateStaged {
             calls += 1
@@ -313,6 +314,7 @@ final class AppUpdateCoordinatorTests: XCTestCase {
 
         func stage(
             _ release: AppUpdateRelease,
+            onStage: @escaping (AppUpdateStagingStage) -> Void,
             progress: @escaping (Int64, Int64) -> Void
         ) async throws -> AppUpdateStaged {
             calls += 1
@@ -329,6 +331,56 @@ final class AppUpdateCoordinatorTests: XCTestCase {
 
         func fail(_ index: Int, error: AppUpdateError) {
             pending[index].1.resume(throwing: error)
+        }
+
+        func discard(_ staged: AppUpdateStaged) {
+            discarded.append(staged)
+        }
+    }
+
+    /// 让脚本化的暂存桩停在两个阶段之间，测试检查完当前状态再放行。
+    @MainActor
+    private final class StepGate {
+        private var waiting: [CheckedContinuation<Void, Never>] = []
+        /// 已经停到这个闸的次数：测试据此确认任务真到了下一步。
+        private(set) var arrivals = 0
+
+        func wait() async {
+            arrivals += 1
+            await withCheckedContinuation { continuation in
+                waiting.append(continuation)
+            }
+        }
+
+        func open() {
+            let pending = waiting
+            waiting.removeAll()
+            for continuation in pending { continuation.resume() }
+        }
+    }
+
+    /// 按测试给的脚本报阶段、报进度、在任意一步停住或抛错。
+    private final class ScriptedStager: AppUpdateStaging {
+        typealias Body = (
+            _ call: Int,
+            _ release: AppUpdateRelease,
+            _ onStage: @escaping (AppUpdateStagingStage) -> Void,
+            _ progress: @escaping (Int64, Int64) -> Void
+        ) async throws -> AppUpdateStaged
+
+        var body: Body
+        private(set) var calls = 0
+        private(set) var discarded: [AppUpdateStaged] = []
+
+        init(body: @escaping Body) { self.body = body }
+
+        func stage(
+            _ release: AppUpdateRelease,
+            onStage: @escaping (AppUpdateStagingStage) -> Void,
+            progress: @escaping (Int64, Int64) -> Void
+        ) async throws -> AppUpdateStaged {
+            calls += 1
+            return try await body(calls, release, onStage, progress)
         }
 
         func discard(_ staged: AppUpdateStaged) {
@@ -747,6 +799,144 @@ final class AppUpdateCoordinatorTests: XCTestCase {
         XCTAssertEqual(stager.discarded.count, 1, "旧版本的暂存目录要清掉")
         XCTAssertEqual(stager.discarded.first?.release.version, older.version)
     }
+
+    // MARK: - 下载 → 校验 → 准备
+
+    /// 字节下完（100%）就离开「正在下载」，按校验、准备的顺序推进，百分比不再显示。
+    func testLeavesDownloadingAtFullProgressAndAdvancesToPreparing() async {
+        let release = makeRelease()
+        let feed = StubFeed(result: .success(release))
+        let gate = StepGate()
+        let staged = makeStaged(release, root: root)
+        let stager = ScriptedStager { _, release, onStage, progress in
+            onStage(.downloading)
+            progress(0, release.asset.size)
+            progress(release.asset.size, release.asset.size)
+            await gate.wait()
+            onStage(.verifying)
+            await gate.wait()
+            onStage(.preparing)
+            await gate.wait()
+            return staged
+        }
+        let (coordinator, installer) = makeCoordinator(auto: true, feed: feed, stager: stager)
+        defer { gate.open() }
+
+        await coordinator.check()
+        await waitUntil { gate.arrivals == 1 }
+
+        XCTAssertEqual(coordinator.phase, .verifying(release), "100% 后不能停在「正在下载」")
+        XCTAssertNil(coordinator.downloadProgress, "百分比只在下载阶段显示")
+        XCTAssertTrue(coordinator.isBusy)
+        XCTAssertFalse(coordinator.canCheck)
+        XCTAssertFalse(coordinator.canUpdate)
+        XCTAssertEqual(coordinator.primaryActionTitle, "正在校验…")
+
+        gate.open()
+        await waitUntil { gate.arrivals == 2 }
+        XCTAssertEqual(coordinator.phase, .verifying(release))
+        XCTAssertNil(coordinator.downloadProgress)
+
+        gate.open()
+        await waitUntil { gate.arrivals == 3 }
+        XCTAssertEqual(coordinator.phase, .preparing(release))
+        XCTAssertNil(coordinator.downloadProgress)
+        XCTAssertTrue(coordinator.isBusy)
+        XCTAssertFalse(coordinator.canCheck)
+        XCTAssertFalse(coordinator.canUpdate)
+        XCTAssertEqual(coordinator.primaryActionTitle, "正在准备…")
+
+        gate.open()
+        await waitUntil { coordinator.phase == .ready(release, automatic: true) }
+        XCTAssertFalse(coordinator.isBusy)
+        XCTAssertEqual(installer.prepareCalls, 0, "就绪但未点安装/未退出，不能自己去装")
+    }
+
+    /// 准备阶段（挂载/拷贝/验签）失败：保留原因，能重试；重试成功后进入安装。
+    func testPreparingFailureKeepsMessageAndRetrySucceeds() async {
+        let release = makeRelease()
+        let feed = StubFeed(result: .success(release))
+        let gate = StepGate()
+        let staged = makeStaged(release, root: root)
+        let stager = ScriptedStager { call, release, onStage, progress in
+            onStage(.downloading)
+            progress(release.asset.size, release.asset.size)
+            onStage(.verifying)
+            onStage(.preparing)
+            if call == 1 {
+                await gate.wait()
+                throw AppUpdateError.staging("验签失败：签名无效")
+            }
+            return staged
+        }
+        let (coordinator, installer) = makeCoordinator(auto: false, feed: feed, stager: stager)
+        defer { gate.open() }
+
+        await coordinator.check()
+        coordinator.installNow()
+        await waitUntil { gate.arrivals == 1 }
+        XCTAssertEqual(coordinator.phase, .preparing(release))
+        XCTAssertEqual(coordinator.primaryActionTitle, "正在准备…")
+
+        gate.open()
+        await waitUntil {
+            if case .failed = coordinator.phase { return true }
+            return false
+        }
+        guard case .failed(let failure) = coordinator.phase else {
+            return XCTFail("准备阶段失败应落到 failed，实际 \(coordinator.phase)")
+        }
+        XCTAssertEqual(failure.release, release)
+        XCTAssertTrue(failure.message.contains("验签失败"), failure.message)
+        XCTAssertFalse(coordinator.isBusy, "失败后不能把界面卡在忙态")
+        XCTAssertTrue(coordinator.canUpdate, "失败后要能重试")
+        XCTAssertEqual(coordinator.primaryActionTitle, "重试")
+        XCTAssertNil(coordinator.downloadProgress)
+
+        coordinator.savePendingEdits = { true }
+        coordinator.requestTermination = {}
+        coordinator.installNow()
+        await waitUntil { coordinator.isInstalling }
+        XCTAssertEqual(stager.calls, 2, "重试要重新下载并走完阶段")
+        XCTAssertEqual(installer.launchCalls, 1)
+    }
+
+    /// 准备阶段关掉自动更新：取消下载，状态回到发现新版本，不留失败文案。
+    func testCancellingDuringPreparingFallsBackToAvailable() async {
+        let release = makeRelease()
+        let feed = StubFeed(result: .success(release))
+        let gate = StepGate()
+        let staged = makeStaged(release, root: root)
+        let stager = ScriptedStager { _, release, onStage, progress in
+            onStage(.downloading)
+            progress(release.asset.size, release.asset.size)
+            onStage(.verifying)
+            onStage(.preparing)
+            await gate.wait()
+            if Task.isCancelled { throw AppUpdateError.cancelled }
+            return staged
+        }
+        let (coordinator, installer) = makeCoordinator(auto: true, feed: feed, stager: stager)
+        defer { gate.open() }
+
+        await coordinator.check()
+        await waitUntil { gate.arrivals == 1 }
+        XCTAssertEqual(coordinator.phase, .preparing(release))
+        XCTAssertTrue(coordinator.isBusy)
+
+        coordinator.setAutoUpdateEnabled(false)
+        XCTAssertEqual(coordinator.phase, .available(release), "取消后回到待下载，不保留进度")
+        XCTAssertFalse(coordinator.isBusy)
+        XCTAssertTrue(coordinator.canUpdate)
+        XCTAssertEqual(coordinator.primaryActionTitle, "下载并更新")
+
+        gate.open()
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(coordinator.phase, .available(release), "被取消的旧任务醒来后不能覆盖状态")
+        XCTAssertFalse(coordinator.isBusy)
+        XCTAssertEqual(stager.discarded, [])
+        XCTAssertEqual(installer.prepareCalls, 0)
+    }
 }
 
 // MARK: - App 夹具
@@ -874,7 +1064,7 @@ final class AppUpdateStagerTests: XCTestCase {
         let inspector = matchingInspector(release)
         let stager = makeStager(data: data, release: release, extractor: extractor, inspector: inspector)
 
-        let staged = try await stager.stage(release) { _, _ in }
+        let staged = try await stager.stage(release, onStage: { _ in }) { _, _ in }
 
         XCTAssertEqual(extractor.calls, 1)
         XCTAssertEqual(
@@ -893,6 +1083,28 @@ final class AppUpdateStagerTests: XCTestCase {
         )
     }
 
+    func testReportsDownloadingVerifyingPreparingInOrder() async throws {
+        let data = Data("payload".utf8)
+        let sha = AppUpdateChecksum.sha256Hex(data)
+        let release = makeRelease(sha: sha, size: Int64(data.count))
+        let extractor = StubExtractor()
+        let inspector = matchingInspector(release)
+        let stager = makeStager(data: data, release: release, extractor: extractor, inspector: inspector)
+
+        var stages: [AppUpdateStagingStage] = []
+        var progress: [(Int64, Int64)] = []
+        _ = try await stager.stage(
+            release,
+            onStage: { stages.append($0) },
+            progress: { progress.append(($0, $1)) }
+        )
+
+        XCTAssertEqual(stages, [.downloading, .verifying, .preparing], "下载→校验→准备三段都要报")
+        XCTAssertEqual(progress.first?.0, 0)
+        XCTAssertEqual(progress.last?.0, release.asset.size, "下载结束要报满 100%")
+        XCTAssertEqual(progress.last?.1, release.asset.size)
+    }
+
     func testRejectsStagedAppWithWrongVersion() async {
         let data = Data("payload".utf8)
         let sha = AppUpdateChecksum.sha256Hex(data)
@@ -907,7 +1119,7 @@ final class AppUpdateStagerTests: XCTestCase {
         let stager = makeStager(data: data, release: release, inspector: inspector)
 
         do {
-            _ = try await stager.stage(release) { _, _ in }
+            _ = try await stager.stage(release, onStage: { _ in }) { _, _ in }
             XCTFail("版本不对的包必须在暂存阶段就被拒")
         } catch {
             guard case AppUpdateError.staging(let message) = error else { return XCTFail("\(error)") }
@@ -930,7 +1142,7 @@ final class AppUpdateStagerTests: XCTestCase {
         let stager = makeStager(data: data, release: release, inspector: inspector)
 
         do {
-            _ = try await stager.stage(release) { _, _ in }
+            _ = try await stager.stage(release, onStage: { _ in }) { _, _ in }
             XCTFail("bundle id 不对的包必须在暂存阶段就被拒")
         } catch {
             guard case AppUpdateError.staging(let message) = error else { return XCTFail("\(error)") }
@@ -953,7 +1165,7 @@ final class AppUpdateStagerTests: XCTestCase {
         let stager = makeStager(data: data, release: release, inspector: inspector)
 
         do {
-            _ = try await stager.stage(release) { _, _ in }
+            _ = try await stager.stage(release, onStage: { _ in }) { _, _ in }
             XCTFail("没有可执行文件的包不能算就绪")
         } catch {
             guard case AppUpdateError.staging(let message) = error else { return XCTFail("\(error)") }
@@ -973,7 +1185,7 @@ final class AppUpdateStagerTests: XCTestCase {
         )
 
         do {
-            _ = try await stager.stage(release) { _, _ in }
+            _ = try await stager.stage(release, onStage: { _ in }) { _, _ in }
             XCTFail("sha256 不符必须失败")
         } catch {
             guard case AppUpdateError.checksumMismatch = error else { return XCTFail("\(error)") }
@@ -1024,7 +1236,7 @@ final class AppUpdateStagerTests: XCTestCase {
             inspector: matchingInspector(release)
         )
         do {
-            _ = try await stager.stage(release) { _, _ in }
+            _ = try await stager.stage(release, onStage: { _ in }) { _, _ in }
             XCTFail("HTTP 500 必须失败")
         } catch {
             guard case AppUpdateError.http(500, _) = error else { return XCTFail("\(error)") }

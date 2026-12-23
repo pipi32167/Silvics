@@ -12,9 +12,17 @@ struct AppUpdateStaged: Equatable {
     }
 }
 
+/// 暂存链路的可见阶段。与 `AppUpdatePhase` 的下载 / 校验 / 准备一一对应。
+enum AppUpdateStagingStage: Equatable {
+    case downloading
+    case verifying
+    case preparing
+}
+
 protocol AppUpdateStaging: AnyObject {
     func stage(
         _ release: AppUpdateRelease,
+        onStage: @escaping (AppUpdateStagingStage) -> Void,
         progress: @escaping (Int64, Int64) -> Void
     ) async throws -> AppUpdateStaged
 
@@ -133,6 +141,7 @@ final class AppUpdateStager: AppUpdateStaging {
 
     func stage(
         _ release: AppUpdateRelease,
+        onStage: @escaping (AppUpdateStagingStage) -> Void,
         progress: @escaping (Int64, Int64) -> Void
     ) async throws -> AppUpdateStaged {
         try fileManager.createDirectory(at: workspaceRoot, withIntermediateDirectories: true)
@@ -147,6 +156,7 @@ final class AppUpdateStager: AppUpdateStaging {
         request.setValue("application/octet-stream", forHTTPHeaderField: "Accept")
 
         do {
+            onStage(.downloading)
             progress(0, release.asset.size)
             let (data, response) = try await transport(request)
             try Task.checkCancellation()
@@ -163,6 +173,7 @@ final class AppUpdateStager: AppUpdateStaging {
                 )
             }
             progress(Int64(data.count), release.asset.size)
+            onStage(.verifying)
 
             let actual = AppUpdateChecksum.sha256Hex(data)
             guard actual == release.sha256.lowercased() else {
@@ -171,7 +182,9 @@ final class AppUpdateStager: AppUpdateStaging {
 
             let diskImage = workspace.appendingPathComponent(release.asset.name)
             try data.write(to: diskImage, options: .atomic)
+            try Task.checkCancellation()
 
+            onStage(.preparing)
             // hdiutil / ditto / codesign 都是同步进程，放到后台队列，别卡住主线程。
             let appURL = try await Task.detached(priority: .utility) { [extractor, inspector, workspace, diskImage] in
                 let extracted = try extractor.extractApp(from: diskImage, to: workspace)

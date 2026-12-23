@@ -12,7 +12,7 @@ import SwiftUI
 /// - `SILVICS_CAPTURE=/tmp/reports/x.png`：图片路径前缀。有多个可见窗口时追加 `-1`、`-2`。
 /// - `SILVICS_SHOW=quickopen|mentions|alias|rename|templates|templates-result|backdate|backdate-result|inline-images|inline-images-note|keys-demo|websearch-demo|status-notice`：启动后直接打开对应面板，便于截取。
 /// - `SILVICS_WEBSEARCH_PROBE=1`：启动后真跑一次设置页的「试一次检索」，结果落地再截图。
-/// - `SILVICS_UPDATE_STATE=idle|checking|current|available|downloading|ready|error`：关于页更新区的状态。
+/// - `SILVICS_UPDATE_STATE=idle|checking|current|available|downloading|verifying|preparing|ready|error`：关于页更新区的状态。
 /// - `SILVICS_UPDATE_AUTO=1`：取证时把自动更新开关摆成开启。
 /// - `SILVICS_UPDATE_VERSION=0.18.0`：取证时发现的版本号（默认当前版本 patch + 1）。
 /// - `SILVICS_NOTICE_LEVEL=success|info|warning|error`：`SILVICS_SHOW=status-notice` 时摆哪一级的提示（这一场景不自动消失）。
@@ -6398,6 +6398,8 @@ enum DebugCapture {
         case "current": phase = .upToDate(current)
         case "available": phase = .available(release)
         case "downloading": phase = .downloading(release)
+        case "verifying": phase = .verifying(release)
+        case "preparing": phase = .preparing(release)
         case "ready": phase = .ready(release, automatic: auto)
         case "error":
             phase = .failed(AppUpdateFailure(

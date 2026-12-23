@@ -85,7 +85,7 @@ struct UpdateSettingsSection: View {
     @ViewBuilder
     private var statusIcon: some View {
         switch updates.phase {
-        case .checking, .downloading, .installing:
+        case .checking, .downloading, .verifying, .preparing, .installing:
             ProgressView()
                 .controlSize(.small)
                 .accessibilityHidden(true)
@@ -128,6 +128,10 @@ struct UpdateSettingsSection: View {
                 return "正在下载 \(release.version)（\(Int(progress * 100))%）"
             }
             return "正在下载 \(release.version)…"
+        case .verifying(let release):
+            return "正在校验更新包 \(release.version)…"
+        case .preparing(let release):
+            return "正在准备更新包 \(release.version)…"
         case .ready(let release, true):
             return "\(release.version) 已下载，退出时安装"
         case .ready(let release, false):

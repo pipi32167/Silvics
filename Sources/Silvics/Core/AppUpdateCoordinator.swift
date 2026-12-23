@@ -11,6 +11,10 @@ enum AppUpdatePhase: Equatable {
     case upToDate(AppUpdateVersion)
     case available(AppUpdateRelease)
     case downloading(AppUpdateRelease)
+    /// 字节已经下完，正在算 SHA-256 与写盘。百分比只属于 `.downloading`。
+    case verifying(AppUpdateRelease)
+    /// 正在挂载 DMG、拷 App、验签。
+    case preparing(AppUpdateRelease)
     case ready(AppUpdateRelease, automatic: Bool)
     case installing(AppUpdateRelease)
     case failed(AppUpdateFailure)
@@ -18,6 +22,7 @@ enum AppUpdatePhase: Equatable {
     var release: AppUpdateRelease? {
         switch self {
         case .available(let release), .downloading(let release),
+             .verifying(let release), .preparing(let release),
              .ready(let release, _), .installing(let release):
             return release
         case .failed(let failure):
@@ -213,10 +218,31 @@ final class AppUpdateCoordinator: ObservableObject {
             guard let self else { return }
             let staged: AppUpdateStaged
             do {
-                staged = try await self.stager.stage(release) { received, total in
-                    guard self.downloadJob?.generation == job.generation else { return }
-                    self.downloadProgress = total > 0 ? min(Double(received) / Double(total), 1) : nil
-                }
+                staged = try await self.stager.stage(
+                    release,
+                    onStage: { stage in
+                        self.applyStagingStage(stage, release: release, generation: job.generation)
+                    },
+                    progress: { received, total in
+                        guard self.downloadJob?.generation == job.generation else { return }
+                        guard let fraction = total > 0
+                            ? min(Double(received) / Double(total), 1)
+                            : nil
+                        else {
+                            self.downloadProgress = nil
+                            return
+                        }
+                        guard fraction < 1 else {
+                            // 字节下完（100%）就离开「正在下载」：后面还有校验与准备，不能停在 100%。
+                            self.downloadProgress = nil
+                            if case .downloading = self.phase {
+                                self.phase = .verifying(release)
+                            }
+                            return
+                        }
+                        self.downloadProgress = fraction
+                    }
+                )
             } catch {
                 // 被取消或被新一轮下载顶掉：状态归新任务，旧任务不再动。
                 guard self.downloadJob?.generation == job.generation else { return }
@@ -245,6 +271,25 @@ final class AppUpdateCoordinator: ObservableObject {
                 self.manualInstallAfterDownload = false
                 self.installNow()
             }
+        }
+    }
+
+    /// 阶段回调切 phase；代次对不上说明旧任务已经作废，不写状态。
+    private func applyStagingStage(
+        _ stage: AppUpdateStagingStage,
+        release: AppUpdateRelease,
+        generation: Int
+    ) {
+        guard downloadJob?.generation == generation else { return }
+        switch stage {
+        case .downloading:
+            phase = .downloading(release)
+        case .verifying:
+            phase = .verifying(release)
+            downloadProgress = nil
+        case .preparing:
+            phase = .preparing(release)
+            downloadProgress = nil
         }
     }
 
@@ -315,7 +360,7 @@ final class AppUpdateCoordinator: ObservableObject {
                 startDownload(release, automatic: autoUpdateEnabled)
             }
 
-        case .downloading:
+        case .downloading, .verifying, .preparing:
             manualInstallAfterDownload = true
 
         case .failed(let failure):
@@ -384,7 +429,13 @@ final class AppUpdateCoordinator: ObservableObject {
     // MARK: - 状态
 
     var isBusy: Bool {
-        isChecking || downloadJob != nil || isInstalling
+        if isChecking || downloadJob != nil || isInstalling { return true }
+        switch phase {
+        case .downloading, .verifying, .preparing:
+            return true
+        default:
+            return false
+        }
     }
 
     var isInstalling: Bool {
@@ -413,6 +464,10 @@ final class AppUpdateCoordinator: ObservableObject {
             return "下载并更新"
         case .downloading:
             return "正在下载…"
+        case .verifying:
+            return "正在校验…"
+        case .preparing:
+            return "正在准备…"
         case .ready(let release, _):
             return "更新到 \(release.version)"
         case .failed:
@@ -426,6 +481,12 @@ final class AppUpdateCoordinator: ObservableObject {
             return "保存当前笔记，退出 Silvics，安装 \(release.version) 后重新启动。"
         case .available:
             return "下载并校验 \(phase.release.map { "\($0.version)" } ?? "")，完成后保存笔记并重新启动。"
+        case .downloading(let release):
+            return "正在下载 \(release.version) 更新包，下载完成后自动校验并准备安装。"
+        case .verifying(let release):
+            return "正在校验 \(release.version) 更新包的 SHA-256 并写入暂存目录。"
+        case .preparing(let release):
+            return "正在挂载 \(release.version) 更新包、拷贝 App 并验证签名。"
         case .failed:
             return "重新检查或重试安装。"
         default:
