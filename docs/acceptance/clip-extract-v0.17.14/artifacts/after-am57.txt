@@ -1,0 +1,29 @@
+TITLE: 从量子计算到mRNA疗法，2026年值得关注的七项技术
+SITE: BioArt
+AUTHOR: Nature Portfolio
+PUBLISHED: 2026-03-11
+BODY_LEN: 8575
+BODY_HEAD200: ##
+从量子计算到mRNA疗法，2026年值得关注的七项技术
+
+BioArt
+
+以下文章来源于自然系列
+，作者Nature Portfolio
+
+NATURE
+
+TECHNOLOGY
+
+FEATURES
+
+位于智利的薇拉·鲁宾天文台将在未来十年内对整个南半球天空进行成像观测。图片来源：RubinObs/NSF/DOE/NOIRLab/SLAC/AURA/Hernan Stockebrand
+
+每年
+BODY_TAIL200: , A. P. M. et al. Nature Commun. 12, 1779 (2021).
+
+- Bland, M. P. et al. Nature 647, 343–348 (2025).
+
+- Bluvstein, D. et al. Nature649, 39–46 (2026).
+
+- Chiu, N.-C. et al. Nature646, 1075–1080 (2025).

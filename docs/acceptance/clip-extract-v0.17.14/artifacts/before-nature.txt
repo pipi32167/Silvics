@@ -1,0 +1,30 @@
+TITLE: Biogeographic response of marine plankton to Cenozoic environmental changes - Nature
+SITE: Nature
+AUTHOR: 
+PUBLISHED: 
+BODY_LEN: 24213
+BODY_HEAD: ## Abstract
+
+In palaeontological studies, groups with consistent ecological and morphological traits across a clade’s history (functional groups)1 afford different perspectives on biodiversity dynamics than do species and genera2,3, which are evolutionarily ephemeral. Here we analyse Triton, a globa
+BODY_TAIL: rchiving of the accepted manuscript version of this article is solely governed by the terms of such publishing agreement and applicable law.
+
+Reprints and permissions
+
+## About this article
+
+### Cite this article
+
+Swain, A., Woodhouse, A., Fagan, W.F. et al. Biogeographic response of marine plankton to Cenozoic environmental changes.
+Nature 629, 616–623 (2024). https://doi.org/10.1038/s41586-024-07337-9
+
+- Received: 02 May 2023
+
+- Accepted: 20 March 2024
+
+- Published: 17 April 2024
+
+- Version of record: 17 April 2024
+
+- Issue date: 16 May 2024
+
+- DOI: https://doi.org/10.1038/s41586-024-07337-9

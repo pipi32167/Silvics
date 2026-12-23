@@ -1,0 +1,21 @@
+TITLE: Biogeographic response of marine plankton to Cenozoic environmental changes - Nature
+SITE: Nature
+AUTHOR: Anshuman Swain、Adam Woodhouse、William F. Fagan、Andrew J. Fraass、Christopher M. Lowery
+PUBLISHED: 2024-04-17
+BODY_LEN: 23257
+BODY_HEAD200: ## Abstract
+
+In palaeontological studies, groups with consistent ecological and morphological traits across a clade’s history (functional groups)1 afford different perspectives on biodiversity dynamic
+BODY_TAIL200: 7337-9
+
+- Received: 02 May 2023
+
+- Accepted: 20 March 2024
+
+- Published: 17 April 2024
+
+- Version of record: 17 April 2024
+
+- Issue date: 16 May 2024
+
+- DOI: https://doi.org/10.1038/s41586-024-07337-9
