@@ -248,8 +248,8 @@ final class ClipExtractorTests: XCTestCase {
         XCTAssertFalse(article.body.contains("导航条目"))
         XCTAssertFalse(article.body.contains("var x"))
         XCTAssertFalse(article.body.contains("color:red"))
-        XCTAssertTrue(article.body.contains("## 正文标题"))
-        XCTAssertTrue(article.body.contains("第二段带 重点"))
+        XCTAssertTrue(article.body.contains("# 正文标题"))
+        XCTAssertTrue(article.body.contains("第二段带 **重点**"))
         XCTAssertFalse(article.body.contains("版权"))
     }
 

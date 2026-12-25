@@ -47,6 +47,7 @@ enum ClipFileImport {
         var draft: ClipDraft
 
         if ext == "html" || ext == "htm" {
+            // 不传 baseURL：本地文件相对地址不解析成本地路径，避免扩大文件访问范围。
             let article = ClipExtractor.extract(html: ClipExtractor.decode(data))
             let title = article.title.isEmpty ? fileName : article.title
             draft = ClipDraft(

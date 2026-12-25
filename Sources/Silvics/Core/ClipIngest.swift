@@ -38,7 +38,8 @@ enum ClipIngest {
                 site: page.url.host ?? ""
             )
         case .html(let html):
-            let article = ClipExtractor.extract(html: html)
+            // 相对地址基于重定向后的最终 URL 解析；只允许 http(s)。
+            let article = ClipExtractor.extract(html: html, baseURL: page.url)
             let body = article.body.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !body.isEmpty else { throw IngestError.emptyBody }
 

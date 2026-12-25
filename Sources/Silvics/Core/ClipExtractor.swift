@@ -48,7 +48,7 @@ enum ClipExtractor {
         var articleBody: String = ""
     }
 
-    static func extract(html rawInput: String) -> Article {
+    static func extract(html rawInput: String, baseURL: URL? = nil) -> Article {
         let raw = strippingHiddenContentStyle(in: rawInput)
         let wechat = isWeChatPage(raw)
         let structured = jsonLD(in: raw)
@@ -84,7 +84,11 @@ enum ClipExtractor {
         let root = HTMLTree.parse(raw)
         HTMLTree.prune(root)
         let container = HTMLTree.chooseContainer(root)
-        var body = postProcess(render(container), title: article.title, wechat: wechat)
+        var body = postProcess(
+            HTMLMarkdown.render(container, baseURL: baseURL),
+            title: article.title,
+            wechat: wechat
+        )
         // JS 渲染的页面（如澎湃）静态 HTML 里没有正文，只剩页脚与许可证。
         // 判定标准不是长度，而是「有没有像正文的段落」；没有就退回摘要。
         if !looksLikeArticleBody(body),
@@ -110,9 +114,9 @@ enum ClipExtractor {
         return article
     }
 
-    /// 只有正文的简化入口。
-    static func text(fromHTML raw: String) -> String {
-        extract(html: raw).body
+    /// 只有正文的简化入口。兼容原有调用：不传 `baseURL` 时相对地址不解析。
+    static func text(fromHTML raw: String, baseURL: URL? = nil) -> String {
+        extract(html: raw, baseURL: baseURL).body
     }
 
     /// 只取网页标题：`og:title` 优先，其次 `<title>`。
@@ -133,84 +137,16 @@ enum ClipExtractor {
         return title
     }
 
-    // MARK: - 渲染
+    // MARK: - 收尾清理
 
-    private static let blockTags: Set<String> = [
-        "p", "div", "section", "article", "main", "figure", "figcaption",
-        "table", "thead", "tbody", "tfoot", "dl", "dt", "dd", "center",
-    ]
-
-    private static func render(_ node: HTMLTree.Node) -> String {
-        var out = ""
-        func walk(_ current: HTMLTree.Node) {
-            switch current.kind {
-            case .text(let text):
-                out += text
-            case .element(let name, _):
-                switch name {
-                case "br":
-                    out += "\n"
-                case "h1", "h2":
-                    out += "\n\n## "
-                    walkChildren(current, walk)
-                    out += "\n\n"
-                case "h3", "h4", "h5", "h6":
-                    out += "\n\n### "
-                    walkChildren(current, walk)
-                    out += "\n\n"
-                case "li":
-                    out += "\n- "
-                    walkChildren(current, walk)
-                case "ul", "ol":
-                    out += "\n"
-                    walkChildren(current, walk)
-                    out += "\n"
-                case "blockquote":
-                    out += "\n> "
-                    walkChildren(current, walk)
-                    out += "\n"
-                case "pre":
-                    out += "\n```\n"
-                    out += current.textContent()
-                    out += "\n```\n"
-                case "tr":
-                    walkChildren(current, walk)
-                    out += "\n"
-                case "td", "th":
-                    walkChildren(current, walk)
-                    out += " "
-                default:
-                    if blockTags.contains(name) {
-                        walkChildren(current, walk)
-                        out += "\n\n"
-                    } else {
-                        walkChildren(current, walk)
-                    }
-                }
-            }
-        }
-        walk(node)
-        return out
-    }
-
-    private static func walkChildren(_ node: HTMLTree.Node, _ walk: (HTMLTree.Node) -> Void) {
-        for child in node.children { walk(child) }
-    }
-
-    /// 行级收尾：解实体、去「[编辑]」、去社交/版权行、截掉相关阅读段、压空行。
+    /// 行级收尾：去「[编辑]」、去社交/版权行、截掉相关阅读段、压空行。
+    ///
+    /// 输入已经是解码过的 Markdown。代码围栏与表格行先换成占位符：它们的内容
+    /// （代码缩进、空行、表格竖线）不能被逐行清理碰到，最后原样换回来。
     static func postProcess(_ raw: String, title: String = "", wechat: Bool = false) -> String {
-        var text = decodeEntities(raw)
-        text = text.replacingOccurrences(of: "\u{00a0}", with: " ")
-
-        var lines = text
-            .replacingOccurrences(of: "\r\n", with: "\n")
-            .components(separatedBy: "\n")
-            .map { line in
-                line.split(whereSeparator: { $0 == " " || $0 == "\t" })
-                    .joined(separator: " ")
-                    .replacingOccurrences(of: "[编辑]", with: "")
-                    .trimmingCharacters(in: .whitespaces)
-            }
+        let text = raw.replacingOccurrences(of: "\u{00a0}", with: " ")
+        var protectedLines: [String: String] = [:]
+        var lines = markdownLines(text, protected: &protectedLines)
 
         // 只剩标点、分隔符或纯数字的行没有信息（投票数、点赞数常单独成行）。
         lines = lines.filter { line in
@@ -400,9 +336,74 @@ enum ClipExtractor {
             }
             out.append(line)
         }
-        return dedupeRepeatedParagraphs(
+        var result = dedupeRepeatedParagraphs(
             out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
         )
+        for (token, original) in protectedLines {
+            result = result.replacingOccurrences(of: token, with: original)
+        }
+        return result
+    }
+
+    /// 把渲染后的 Markdown 拆行；围栏代码块（含引用/列表里的）与表格行先换成唯一占位符。
+    /// 其余行只压行内空白，保留行首缩进（嵌套列表靠它）。
+    private static func markdownLines(_ text: String, protected: inout [String: String]) -> [String] {
+        let rawLines = text
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+            .components(separatedBy: "\n")
+        var inFence = false
+        var fenceMarker = ""
+        var out: [String] = []
+        out.reserveCapacity(rawLines.count)
+
+        for line in rawLines {
+            let structure = structuralMarkdownLine(line)
+            var protect = false
+            if inFence {
+                protect = true
+                if structure == fenceMarker { inFence = false }
+            } else if structure.hasPrefix("```") {
+                protect = true
+                fenceMarker = String(structure.prefix(while: { $0 == "`" }))
+                inFence = true
+            } else if structure.hasPrefix("|") {
+                protect = true
+            }
+
+            if protect {
+                let token = "\u{E000}" + UUID().uuidString + "\u{E001}"
+                protected[token] = line
+                out.append(token)
+                continue
+            }
+
+            let leading = line.prefix { $0 == " " || $0 == "\t" }
+            let rest = line.dropFirst(leading.count)
+            let body = rest.split(whereSeparator: { $0 == " " || $0 == "\t" })
+                .joined(separator: " ")
+                .replacingOccurrences(of: "[编辑]", with: "")
+            if body.isEmpty {
+                out.append("")
+            } else {
+                out.append(String(leading) + body)
+            }
+        }
+        return out
+    }
+
+    /// 去掉行首空白与引用前缀 `>`，用来识别围栏/表格。只在结构识别时用，不参与内容输出。
+    private static func structuralMarkdownLine(_ line: String) -> String {
+        var rest = Substring(line)
+        func stripSpaces() {
+            while let ch = rest.first, ch == " " || ch == "\t" { rest = rest.dropFirst() }
+        }
+        stripSpaces()
+        while rest.first == ">" {
+            rest = rest.dropFirst()
+            stripSpaces()
+        }
+        return String(rest)
     }
 
     /// 微信模板 UI 行：长句只删明确的固定模板，短词只认整行，避免误删正文里的「去阅读」。
@@ -492,23 +493,27 @@ enum ClipExtractor {
         let second: String
     }
 
-    /// 末尾导航行的判定：短、无句末标点、不是列表/标题/引用。
+    /// 末尾导航行的判定：短、无句末标点、不是列表/标题/引用/表格/图片。
     private static func isTrailingNavLine(_ raw: String) -> Bool {
         let line = raw.trimmingCharacters(in: .whitespaces)
         guard !line.isEmpty, line.count <= 12 else { return false }
         if line.hasPrefix("#") || line.hasPrefix("-") || line.hasPrefix(">") || line.hasPrefix("|") { return false }
+        if line.hasPrefix("![") || line.hasPrefix("[") || line.hasPrefix("```") { return false }
         if line.hasPrefix("http") { return false }
+        if line.range(of: #"^\d+[.)]\s"#, options: .regularExpression) != nil { return false }
         let terminal = CharacterSet(charactersIn: "。！？.!?：:；;，,")
         if line.unicodeScalars.last.map({ terminal.contains($0) }) ?? false { return false }
         return true
     }
 
-    /// 正文至少要有几段像人写的长句；全是页脚、许可证、导航的不算。
+    /// 正文是否像文章：按总字数判断（阈值 100），短行列表、表格、代码也算正文。
+    /// 旧实现只数单行 ≥40 字的行，会把结构化短行正文误判成页脚而让 description 覆盖。
     static func looksLikeArticleBody(_ text: String) -> Bool {
         let bodyChars = text
             .components(separatedBy: "\n")
-            .filter { $0.count >= 40 }
-            .reduce(0) { $0 + $1.count }
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .joined()
+            .count
         return bodyChars >= 100
     }
 
@@ -1215,10 +1220,18 @@ private enum HTMLTree {
             prune(child)
 
             if !isProtected, isLinkFarm(child) { continue }
-            if child.textLength == 0, !["br", "img", "hr"].contains(name) { continue }
+            if child.textLength == 0, !["br", "img", "hr"].contains(name), !containsVisualLeaf(child) {
+                continue
+            }
             kept.append(child)
         }
         node.children = kept
+    }
+
+    /// 只含图片/换行/分隔线的块没有文字，但排版不能丢，剪枝时要留下。
+    private static func containsVisualLeaf(_ node: Node) -> Bool {
+        if ["img", "br", "hr"].contains(node.name ?? "") { return true }
+        return node.children.contains { containsVisualLeaf($0) }
     }
 
     private static func isNoiseSignature(_ signature: String) -> Bool {
@@ -1242,10 +1255,10 @@ private enum HTMLTree {
         let stats = node.anchorStats()
         let length = node.textLength
         guard stats.links >= 3, length > 0 else { return false }
-        if stats.links >= 10, length < 2000 { return true }
         if name == "p" || name == "li" {
             return stats.links >= 3 && stats.anchorText * 10 >= length * 8 && length < 400
         }
+        if stats.links >= 10, length < 2000, stats.anchorText * 10 >= length * 6 { return true }
         return stats.anchorText * 10 >= length * 6 && length < 1200
     }
 
@@ -1271,5 +1284,549 @@ private enum HTMLTree {
         if let best = blocks.max(by: { score($0) < score($1) }), score(best) >= 200 { return best }
 
         return root
+    }
+}
+
+// MARK: - HTML → Markdown
+
+/// 把剪枝后的正文容器渲染成 Markdown。纯遍历，不联网、不改树。
+///
+/// 重点：保留标题层级、强调/高亮/行内代码、嵌套列表、引用、表格、链接、图片（懒加载、
+/// srcset、图注）、围栏语言与代码缩进；图片/链接只接受白名单协议，相对地址基于最终 URL。
+private enum HTMLMarkdown {
+
+    private static let blockNames: Set<String> = [
+        "p", "div", "section", "article", "main", "figure", "figcaption",
+        "table", "thead", "tbody", "tfoot", "tr", "td", "th", "caption",
+        "ul", "ol", "li", "blockquote", "pre", "h1", "h2", "h3", "h4", "h5", "h6",
+        "hr", "dl", "dt", "dd", "center", "details", "summary", "body", "html", "#root",
+    ]
+
+    private static let lazyImageAttributes = [
+        "data-src", "data-original", "data-lazy-src", "data-actualsrc",
+        "data-original-src", "data-url", "data-echo", "data-lazy", "data-src-large",
+    ]
+
+    static func render(_ root: HTMLTree.Node, baseURL: URL?) -> String {
+        renderBlocks(root, baseURL: baseURL).joined(separator: "\n\n")
+    }
+
+    // MARK: 块级
+
+    private static func isBlock(_ name: String) -> Bool {
+        blockNames.contains(name)
+    }
+
+    private static func renderBlocks(_ root: HTMLTree.Node, baseURL: URL?) -> [String] {
+        var blocks: [String] = []
+        var inline = ""
+
+        func flush() {
+            let cleaned = finishParagraph(inline)
+            if !cleaned.isEmpty { blocks.append(cleaned) }
+            inline = ""
+        }
+
+        for child in root.children {
+            switch child.kind {
+            case .text(let raw):
+                inline += textPiece(raw)
+            case .element(let name, _):
+                if isBlock(name) {
+                    flush()
+                    blocks.append(contentsOf: renderBlock(child, baseURL: baseURL))
+                } else {
+                    inline += renderInline(child, baseURL: baseURL)
+                }
+            }
+        }
+        flush()
+        return blocks
+    }
+
+    private static func renderBlock(_ node: HTMLTree.Node, baseURL: URL?) -> [String] {
+        guard let name = node.name else { return [] }
+        switch name {
+        case "h1", "h2", "h3", "h4", "h5", "h6":
+            let level = Int(name.dropFirst()) ?? 1
+            let text = ClipMarkdown.collapseWhitespace(renderInlineChildren(node, baseURL: baseURL))
+            guard !text.isEmpty else { return [] }
+            return [String(repeating: "#", count: level) + " " + ClipMarkdown.escapeBlockStart(text)]
+
+        case "blockquote":
+            let inner = renderBlocks(node, baseURL: baseURL).joined(separator: "\n\n")
+            guard !inner.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+            let quoted = inner.components(separatedBy: "\n").map { line in
+                line.isEmpty ? ">" : "> " + line
+            }.joined(separator: "\n")
+            return [quoted]
+
+        case "pre":
+            return renderCodeBlock(node)
+
+        case "ul", "ol":
+            let list = renderList(node, baseURL: baseURL)
+            return list.isEmpty ? [] : [list]
+
+        case "table":
+            return renderTable(node, baseURL: baseURL)
+
+        case "hr":
+            return ["---"]
+
+        case "p":
+            return renderBlocks(node, baseURL: baseURL)
+
+        default:
+            return renderBlocks(node, baseURL: baseURL)
+        }
+    }
+
+    private static func finishParagraph(_ raw: String) -> String {
+        guard !raw.isEmpty else { return "" }
+        var cleaned = raw.replacingOccurrences(of: "\u{00a0}", with: " ")
+        // `<br>` 变成换行。逐行去掉首尾空格，保留句内空白（已由 textPiece 归一）。
+        let lines = cleaned.components(separatedBy: "\n").map { line in
+            collapseSpaces(line.trimmingCharacters(in: .whitespaces))
+        }
+        cleaned = lines.joined(separator: "\n")
+        while cleaned.hasPrefix("\n") { cleaned.removeFirst() }
+        while cleaned.hasSuffix("\n") { cleaned.removeLast() }
+        guard !cleaned.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return "" }
+        let escaped = cleaned.components(separatedBy: "\n").map { line -> String in
+            guard !line.isEmpty else { return line }
+            // 图片/链接/代码行已经自带 Markdown 语法，不再加转义。
+            if line.hasPrefix("![") || line.hasPrefix("[") || line.hasPrefix("**") ||
+                line.hasPrefix("*") || line.hasPrefix("==") || line.hasPrefix("`") {
+                return line
+            }
+            return ClipMarkdown.escapeBlockStart(line)
+        }.joined(separator: "\n")
+        return escaped
+    }
+
+    private static func collapseSpaces(_ raw: String) -> String {
+        guard raw.contains("  ") else { return raw }
+        var out = ""
+        var previousSpace = false
+        for ch in raw {
+            if ch == " " {
+                if previousSpace { continue }
+                previousSpace = true
+            } else {
+                previousSpace = false
+            }
+            out.append(ch)
+        }
+        return out
+    }
+
+    // MARK: 列表
+
+    private static func renderList(_ node: HTMLTree.Node, baseURL: URL?) -> String {
+        let ordered = node.name == "ol"
+        var index = 1
+        if ordered, let raw = attr(node, "start"), let start = Int(raw) { index = start }
+
+        var items: [String] = []
+        for child in node.children {
+            guard child.isElement else { continue }
+            if child.name == "li" {
+                let marker: String
+                if ordered {
+                    if let raw = attr(child, "value"), let value = Int(raw) { index = value }
+                    marker = "\(index). "
+                    index += 1
+                } else {
+                    marker = "- "
+                }
+                let content = renderListItemContent(child, baseURL: baseURL)
+                guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { continue }
+                let indent = String(repeating: " ", count: marker.count)
+                let lines = content.components(separatedBy: "\n")
+                var rendered: [String] = []
+                for (offset, line) in lines.enumerated() {
+                    if offset == 0 {
+                        rendered.append(marker + line)
+                    } else if line.isEmpty {
+                        rendered.append("")
+                    } else {
+                        rendered.append(indent + line)
+                    }
+                }
+                items.append(rendered.joined(separator: "\n"))
+            } else if let name = child.name, isBlock(name) {
+                let blocks = renderBlock(child, baseURL: baseURL)
+                if !blocks.isEmpty { items.append(blocks.joined(separator: "\n\n")) }
+            }
+        }
+        return items.joined(separator: "\n")
+    }
+
+    private static func renderListItemContent(_ li: HTMLTree.Node, baseURL: URL?) -> String {
+        var parts: [(text: String, isList: Bool)] = []
+        var inline = ""
+
+        func flush() {
+            let cleaned = finishParagraph(inline)
+            if !cleaned.isEmpty { parts.append((cleaned, false)) }
+            inline = ""
+        }
+
+        for child in li.children {
+            switch child.kind {
+            case .text(let raw):
+                inline += textPiece(raw)
+            case .element(let name, _):
+                if name == "ul" || name == "ol" {
+                    flush()
+                    let list = renderList(child, baseURL: baseURL)
+                    if !list.isEmpty { parts.append((list, true)) }
+                } else if isBlock(name) {
+                    flush()
+                    for block in renderBlock(child, baseURL: baseURL) {
+                        parts.append((block, false))
+                    }
+                } else {
+                    inline += renderInline(child, baseURL: baseURL)
+                }
+            }
+        }
+        flush()
+        guard !parts.isEmpty else { return "" }
+        var out = parts[0].text
+        for index in 1..<parts.count {
+            let previous = parts[index - 1]
+            let current = parts[index]
+            let separator = (previous.isList || current.isList) ? "\n" : "\n\n"
+            out += separator + current.text
+        }
+        return out
+    }
+
+    // MARK: 代码
+
+    private static func renderCodeBlock(_ node: HTMLTree.Node) -> [String] {
+        let codeChild = node.children.first { $0.name == "code" }
+        let rawText = (codeChild ?? node).textContent()
+        var content = ClipExtractor.decodeEntities(rawText)
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        // 浏览器会忽略 `<pre>` 开始标签后的第一个换行。
+        if content.hasPrefix("\n") { content.removeFirst() }
+        guard !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
+        let language = languageHint(node) ?? codeChild.flatMap(languageHint)
+        return [ClipMarkdown.fencedCode(content, language: language)]
+    }
+
+    private static func languageHint(_ node: HTMLTree.Node) -> String? {
+        if let lang = languageFromAttributes(node) { return lang }
+        if node.name == "pre", let code = node.children.first(where: { $0.name == "code" }),
+           let lang = languageFromAttributes(code) {
+            return lang
+        }
+        return nil
+    }
+
+    private static func languageFromAttributes(_ node: HTMLTree.Node) -> String? {
+        for key in ["data-lang", "data-language", "data-code-language"] {
+            if let value = attr(node, key), !value.isEmpty { return value }
+        }
+        if let raw = attr(node, "class") {
+            let lowered = raw.lowercased()
+            if let range = lowered.range(of: "brush:") {
+                let tail = lowered[range.upperBound...].trimmingCharacters(in: .whitespacesAndNewlines)
+                if let token = tail.split(whereSeparator: { $0 == " " || $0 == ";" }).first {
+                    return String(token)
+                }
+            }
+            for token in lowered.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }) {
+                let value = String(token)
+                for prefix in ["language-", "lang-", "highlight-source-"] {
+                    if value.hasPrefix(prefix), value.count > prefix.count {
+                        return String(value.dropFirst(prefix.count))
+                    }
+                }
+            }
+        }
+        return nil
+    }
+
+    // MARK: 表格
+
+    private static func renderTable(_ node: HTMLTree.Node, baseURL: URL?) -> [String] {
+        var blocks: [String] = []
+        if let caption = firstDescendant(in: node, named: "caption") {
+            let text = ClipMarkdown.collapseWhitespace(inlineFlat(caption, baseURL: baseURL))
+            if !text.isEmpty { blocks.append(text) }
+        }
+
+        var rows: [(cells: [HTMLTree.Node], isHeader: Bool)] = []
+        func collect(_ current: HTMLTree.Node, inHead: Bool) {
+            for child in current.children {
+                guard child.isElement, let name = child.name else { continue }
+                if name == "table" { continue }
+                if name == "tr" {
+                    let cells = child.children.filter { $0.name == "td" || $0.name == "th" }
+                    guard !cells.isEmpty else { continue }
+                    let hasTH = cells.contains { $0.name == "th" }
+                    rows.append((cells: cells, isHeader: inHead || hasTH))
+                } else {
+                    collect(child, inHead: inHead || name == "thead")
+                }
+            }
+        }
+        collect(node, inHead: false)
+        guard !rows.isEmpty else { return blocks }
+
+        let headerIndex = rows.firstIndex(where: { $0.isHeader }) ?? 0
+        let headerRow = rows[headerIndex]
+        let bodyRows = rows.enumerated().filter { $0.offset != headerIndex }.map { $0.element }
+        let columnCount = max(headerRow.cells.count, bodyRows.map { $0.cells.count }.max() ?? 0)
+        guard columnCount > 0 else { return blocks }
+
+        func cellText(_ cell: HTMLTree.Node) -> String {
+            let text = ClipMarkdown.collapseWhitespace(inlineFlat(cell, baseURL: baseURL))
+            return ClipMarkdown.tableCell(text)
+        }
+
+        let headerCells = (0..<columnCount).map { index in
+            index < headerRow.cells.count ? cellText(headerRow.cells[index]) : ""
+        }
+        let separators = (0..<columnCount).map { index -> String in
+            guard index < headerRow.cells.count else { return "---" }
+            return separatorCell(headerRow.cells[index])
+        }
+        var lines = ["| " + headerCells.joined(separator: " | ") + " |"]
+        lines.append("| " + separators.joined(separator: " | ") + " |")
+        for row in bodyRows {
+            let cells = (0..<columnCount).map { index in
+                index < row.cells.count ? cellText(row.cells[index]) : ""
+            }
+            lines.append("| " + cells.joined(separator: " | ") + " |")
+        }
+        blocks.append(lines.joined(separator: "\n"))
+        return blocks
+    }
+
+    private static func separatorCell(_ cell: HTMLTree.Node) -> String {
+        switch alignment(of: cell) {
+        case "center": return ":---:"
+        case "right": return "---:"
+        case "left": return ":---"
+        default: return "---"
+        }
+    }
+
+    private static func alignment(of cell: HTMLTree.Node) -> String? {
+        if let raw = attr(cell, "align") {
+            let value = raw.lowercased()
+            if ["left", "center", "right"].contains(value) { return value }
+        }
+        if let raw = attr(cell, "style") {
+            let style = raw.lowercased().replacingOccurrences(of: " ", with: "")
+            if style.contains("text-align:center") { return "center" }
+            if style.contains("text-align:right") { return "right" }
+            if style.contains("text-align:left") { return "left" }
+        }
+        return nil
+    }
+
+    private static func firstDescendant(in root: HTMLTree.Node, named target: String) -> HTMLTree.Node? {
+        for child in root.children {
+            if child.name == target { return child }
+            if child.name == "table" { continue }
+            if let found = firstDescendant(in: child, named: target) { return found }
+        }
+        return nil
+    }
+
+    /// 表格单元格要压成单行：块级子节点也摊平成行内文本。
+    private static func inlineFlat(_ node: HTMLTree.Node, baseURL: URL?) -> String {
+        var out = ""
+        for child in node.children {
+            switch child.kind {
+            case .text(let raw):
+                out += textPiece(raw)
+            case .element(let name, _):
+                if isBlock(name) {
+                    out += " " + renderBlock(child, baseURL: baseURL).joined(separator: " ") + " "
+                } else {
+                    out += renderInline(child, baseURL: baseURL)
+                }
+            }
+        }
+        return out
+    }
+
+    // MARK: 行内
+
+    private static func textPiece(_ raw: String) -> String {
+        let decoded = ClipExtractor.decodeEntities(raw)
+        let spaced = ClipMarkdown.normalizeTextNode(decoded)
+        return ClipMarkdown.escapeInline(spaced)
+    }
+
+    private static func renderInlineChildren(_ node: HTMLTree.Node, baseURL: URL?) -> String {
+        var out = ""
+        for child in node.children {
+            switch child.kind {
+            case .text(let raw):
+                out += textPiece(raw)
+            case .element:
+                if let name = child.name, isBlock(name) {
+                    out += renderBlock(child, baseURL: baseURL).joined(separator: " ")
+                } else {
+                    out += renderInline(child, baseURL: baseURL)
+                }
+            }
+        }
+        return out
+    }
+
+    private static func renderInline(_ node: HTMLTree.Node, baseURL: URL?) -> String {
+        guard let name = node.name else { return "" }
+        switch name {
+        case "br":
+            return "\n"
+        case "strong", "b":
+            return wrapDelimited(renderInlineChildren(node, baseURL: baseURL), "**")
+        case "em", "i":
+            return wrapDelimited(renderInlineChildren(node, baseURL: baseURL), "*")
+        case "mark":
+            return wrapDelimited(renderInlineChildren(node, baseURL: baseURL), "==")
+        case "del", "s", "strike":
+            return wrapDelimited(renderInlineChildren(node, baseURL: baseURL), "~~")
+        case "code":
+            let raw = ClipExtractor.decodeEntities(node.textContent())
+            let normalized = ClipMarkdown.collapseWhitespace(raw)
+            return ClipMarkdown.codeSpan(normalized)
+        case "a":
+            return renderLink(node, baseURL: baseURL)
+        case "img":
+            return renderImage(node, baseURL: baseURL)
+        case "source":
+            return ""
+        default:
+            return renderInlineChildren(node, baseURL: baseURL)
+        }
+    }
+
+    private static func wrapDelimited(_ content: String, _ delimiter: String) -> String {
+        guard !content.isEmpty else { return "" }
+        var core = content
+        var leading = ""
+        var trailing = ""
+        while core.first == " " {
+            leading.append(" ")
+            core.removeFirst()
+        }
+        while core.last == " " {
+            trailing.insert(" ", at: trailing.startIndex)
+            core.removeLast()
+        }
+        guard !core.isEmpty else { return leading + trailing }
+        return leading + delimiter + core + delimiter + trailing
+    }
+
+    private static func splitOuterSpaces(_ raw: String) -> (leading: String, core: String, trailing: String) {
+        var core = raw
+        var leading = ""
+        var trailing = ""
+        while core.first == " " {
+            leading.append(" ")
+            core.removeFirst()
+        }
+        while core.last == " " {
+            trailing.insert(" ", at: trailing.startIndex)
+            core.removeLast()
+        }
+        return (leading, core, trailing)
+    }
+
+    private static func markdownTitle(_ raw: String?) -> String {
+        guard let raw, !raw.isEmpty else { return "" }
+        let text = ClipMarkdown.collapseWhitespace(raw)
+        guard !text.isEmpty else { return "" }
+        let escaped = text
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        return " \"\(escaped)\""
+    }
+
+    private static func renderLink(_ node: HTMLTree.Node, baseURL: URL?) -> String {
+        let label = renderInlineChildren(node, baseURL: baseURL)
+        let href = attr(node, "href") ?? ""
+        guard let resolved = ClipMarkdown.linkDestination(href, baseURL: baseURL) else {
+            return label
+        }
+        let (leading, core, trailing) = splitOuterSpaces(label)
+        guard !core.isEmpty else { return leading + trailing }
+        let title = markdownTitle(attr(node, "title"))
+        return leading + "[" + core + "](" + ClipMarkdown.destination(resolved) + title + ")" + trailing
+    }
+
+    private static func renderImage(_ node: HTMLTree.Node, baseURL: URL?) -> String {
+        let altRaw = ClipMarkdown.collapseWhitespace(attr(node, "alt") ?? "")
+        for candidate in imageCandidates(node) {
+            if let resolved = ClipMarkdown.imageDestination(candidate, baseURL: baseURL) {
+                let title = markdownTitle(attr(node, "title"))
+                return "![\(ClipMarkdown.escapeInline(altRaw))](\(ClipMarkdown.destination(resolved))\(title))"
+            }
+        }
+        // 没有可用地址时保留 alt 文字，别把内容整段丢掉；危险协议本身不会进入正文。
+        return altRaw.isEmpty ? "" : ClipMarkdown.escapeInline(altRaw)
+    }
+
+    private static func imageCandidates(_ node: HTMLTree.Node) -> [String] {
+        var candidates: [String] = []
+        for key in lazyImageAttributes {
+            if let value = attr(node, key), !value.isEmpty { candidates.append(value) }
+        }
+        for key in ["srcset", "data-srcset"] {
+            if let raw = attr(node, key), let best = bestSrcset(raw) { candidates.append(best) }
+        }
+        if let src = attr(node, "src"), !src.isEmpty { candidates.append(src) }
+        if let parent = node.parent, parent.name == "picture" {
+            for child in parent.children where child.name == "source" {
+                for key in ["srcset", "data-srcset"] {
+                    if let raw = attr(child, key), let best = bestSrcset(raw) { candidates.append(best) }
+                }
+            }
+        }
+        return candidates
+    }
+
+    private static func bestSrcset(_ raw: String) -> String? {
+        let parts = raw.split(separator: ",")
+        var bestURL: String?
+        var bestWeight = -Double.infinity
+        for part in parts {
+            let pieces = part.trimmingCharacters(in: .whitespacesAndNewlines)
+                .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
+            guard let first = pieces.first, !first.isEmpty else { continue }
+            let url = String(first)
+            var weight = 0.0
+            if pieces.count > 1 {
+                let descriptor = String(pieces[1]).lowercased()
+                if descriptor.hasSuffix("w"), let value = Double(descriptor.dropLast()) {
+                    weight = value
+                } else if descriptor.hasSuffix("x"), let value = Double(descriptor.dropLast()) {
+                    weight = value * 1000
+                }
+            }
+            if bestURL == nil || weight > bestWeight {
+                bestURL = url
+                bestWeight = weight
+            }
+        }
+        return bestURL
+    }
+
+    // MARK: 属性
+
+    private static func attr(_ node: HTMLTree.Node, _ key: String) -> String? {
+        guard let raw = node.attrs[key] else { return nil }
+        return ClipExtractor.decodeEntities(raw).trimmingCharacters(in: .whitespacesAndNewlines)
     }
 }
