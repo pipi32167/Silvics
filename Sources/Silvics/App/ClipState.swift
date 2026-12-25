@@ -174,6 +174,17 @@ extension AppState {
         clipReadingMode = mode
     }
 
+    /// 用户点三档控件：切档前先收尾。
+    ///
+    /// 切进原版之前先结束正在编辑的正文会话（`endClipBodyEdit` 会把草稿存下去）：
+    /// 原版是只读快照，不是编辑器，留着会话只会让草稿和旧选区悬在那里。
+    /// 阅读版 ↔ Markdown 之间保留编辑会话：改的是同一份草稿，不丢键入。
+    func enterClipReadingMode(_ mode: ClipReadingMode) {
+        guard mode != clipReadingMode else { return }
+        if mode == .original, isEditingClipBody { endClipBodyEdit() }
+        setClipReadingMode(mode)
+    }
+
     // MARK: - 补抓原版（issue #119）
 
     /// 某篇剪藏补抓原版的状态。没有记录时返回空闲。

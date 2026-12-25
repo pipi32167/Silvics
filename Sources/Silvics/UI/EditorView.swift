@@ -3261,6 +3261,11 @@ struct NoteEditorView: NSViewRepresentable {
     /// 只有精修版笔记主窗口（issue #100 试做）传暖白：那一版把正文当纸面，
     /// 标题区与正文要同一块颜色。改这里不影响任何现有调用。
     var paperColor: NSColor? = nil
+    /// 源码模式：整篇露源码（issue #119 剪藏的 Markdown 档）。
+    ///
+    /// 只改「怎么画」（块级 / 行内标记全部按原宽显示、装饰不画），**不动正文、不动撤销栈**；
+    /// 由外层视图按阅读档位传进来。`nil` 以外的默认值 false 与现有调用完全一致。
+    var showsSource: Bool = false
     /// 高度跟着正文走。给 SwiftUI 的 `sizeThatFits` 用，气泡里不需要内层滚动（issue #50）。
     var autoHeight: Bool = false
     /// 折叠预览最多露几行（issue #102 第 4 条）。nil = 不折叠，按完整正文返回高度。
@@ -3374,6 +3379,8 @@ struct NoteEditorView: NSViewRepresentable {
         textView.font = Theme.bodyFont
         textView.typingAttributes = Theme.typingAttributes()
         textView.string = currentText
+        // 剪藏的 Markdown 档：一建视图就是源码态（issue #119）。
+        textView.showsSource = showsSource
         context.coordinator.wire(textView: textView)
         textView.onOpenWikiLink = { [weak coordinator = context.coordinator] title in
             coordinator?.handleOpenLink(title)
@@ -3418,6 +3425,9 @@ struct NoteEditorView: NSViewRepresentable {
         textView.updateColumnLayout()
         // 主题 / 深浅外观切了之后纸面要跟着变（issue #108）。重建视图会丢掉未落库的键入，
         // 所以只改底色；不传 `paperColor` 的调用仍跟着系统 `textBackgroundColor`。
+        // 剪藏的 Markdown 档 / 阅读版切换（issue #119）：只改画法，不碰正文与撤销栈。
+        // 重排走 `restyle` 那一套（它自己处理组字期间让路），这里不直接改属性。
+        context.coordinator.syncSourceMode(showsSource)
         if let paperColor {
             if scrollView.backgroundColor != paperColor { scrollView.backgroundColor = paperColor }
             if textView.backgroundColor != paperColor { textView.backgroundColor = paperColor }
@@ -3768,6 +3778,20 @@ struct NoteEditorView: NSViewRepresentable {
             ) else { return }
             // 任务表变了（建 / 改名 / 改状态）：任务行的勾选态跟着重算（§6.3）。
             restyle(force: true)
+        }
+
+        /// 源码模式（issue #119 剪藏的 Markdown 档）：只改「怎么画」，**不动正文、不动撤销栈**。
+        ///
+        /// 拆成单独一个方法是为了能单测（SwiftUI 的 `Context` 造不出来）：用例改 `parent.showsSource`
+        /// 再调它（`updateNSView` 同一条路）。组字期间 `restyle` 自己会让路，这里不另写一套。
+        ///
+        /// - Returns: 这一次真的改了开关并重排了。
+        @discardableResult
+        func syncSourceMode(_ showsSource: Bool) -> Bool {
+            guard let textView, textView.showsSource != showsSource else { return false }
+            textView.showsSource = showsSource
+            restyle(force: true)
+            return true
         }
 
         /// 只在「外部改写版本号」变化时把正文写进视图。

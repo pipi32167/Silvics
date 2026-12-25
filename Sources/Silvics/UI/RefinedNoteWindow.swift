@@ -1474,21 +1474,25 @@ private struct RefinedModuleColumn: View {
     }
 
     /// 元数据行按模块选：笔记看成熟度与标签，日记看星期与未完成，待办看状态与到期，
-    /// 剪藏看来源与原文 / 编辑正文。右侧统一放这一模块的常用动作。
+    /// 剪藏看来源、三档阅读（issue #119）与原文 / 编辑正文。右侧统一放这一模块的常用动作。
     private func metadataRow(_ note: Note) -> some View {
-        HStack(spacing: 8) {
-            switch note.type {
-            case NoteTypes.journalID:
-                journalMeta(note)
-            case NoteTypes.taskID:
-                taskMeta(note)
-            case NoteTypes.clipID:
-                clipMeta(note)
-            default:
-                noteMeta(note)
+        Group {
+            if note.type == NoteTypes.clipID {
+                clipMetadataRow(note)
+            } else {
+                HStack(spacing: 8) {
+                    switch note.type {
+                    case NoteTypes.journalID:
+                        journalMeta(note)
+                    case NoteTypes.taskID:
+                        taskMeta(note)
+                    default:
+                        noteMeta(note)
+                    }
+                    Spacer(minLength: 8)
+                    trailingActions(note)
+                }
             }
-            Spacer(minLength: 8)
-            trailingActions(note)
         }
         .font(.system(size: 12.5))
         // 窄窗浮层锚在元数据行右端：四个模块的标题块都有这一行，浮层不必各挂一次。
@@ -1558,6 +1562,32 @@ private struct RefinedModuleColumn: View {
         }
     }
 
+    /// 剪藏的元数据行：来源 + 三档阅读 + 原文 / 编辑正文。
+    ///
+    /// 宽窗一行摆完；窄窗（< 1000 pt）拆成两行：来源一行，三档与动作一行，
+    /// 否则来源被挤成很短的一截，三档也容易和「原文」「编辑正文」贴太近。
+    @ViewBuilder
+    private func clipMetadataRow(_ note: Note) -> some View {
+        if app.isNarrowWindow {
+            VStack(alignment: .leading, spacing: 6) {
+                clipMeta(note)
+                HStack(spacing: 8) {
+                    ClipReadingModeControl(refined: true)
+                    Spacer(minLength: 8)
+                    clipActions(note)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } else {
+            HStack(spacing: 8) {
+                clipMeta(note)
+                ClipReadingModeControl(refined: true)
+                Spacer(minLength: 8)
+                clipActions(note)
+            }
+        }
+    }
+
     /// 笔记本 / 待办共用：查看引用与连接。
     private var referenceEntry: some View {
         Button {
@@ -1594,7 +1624,9 @@ private struct RefinedModuleColumn: View {
                     .foregroundStyle(RefinedStyle.ink2)
             }
             .buttonStyle(.plain)
-            .help("在浏览器里打开原文")
+            .fixedSize()
+            .help("在浏览器里打开原文（联网）。离线排版看「原版」。")
+            .accessibilityIdentifier("refined-clip-open-url")
         }
         Button {
             if app.isEditingClipBody {
@@ -1610,7 +1642,11 @@ private struct RefinedModuleColumn: View {
             .foregroundStyle(RefinedStyle.ink2)
         }
         .buttonStyle(.plain)
-        .help("剪藏正文默认只读。修正抽取错误时才需要打开编辑。")
+        .fixedSize()
+        .disabled(app.clipReadingMode == .original)
+        .help(app.clipReadingMode == .original
+              ? "原版是离线只读快照。切到阅读版或 Markdown 再编辑正文。"
+              : "剪藏正文默认只读。修正抽取错误时才需要打开编辑。")
         .accessibilityIdentifier("refined-clip-edit")
     }
 
@@ -1618,7 +1654,8 @@ private struct RefinedModuleColumn: View {
     private func trailingActions(_ note: Note) -> some View {
         switch note.type {
         case NoteTypes.clipID:
-            clipActions(note)
+            // 剪藏的动作在 `clipMetadataRow` 里与三档控件同一行，不在这里再放一遍。
+            EmptyView()
         case NoteTypes.journalID:
             JournalTitleActions()
         default:
@@ -1682,13 +1719,14 @@ private struct RefinedModuleColumn: View {
     @ViewBuilder
     private func editor(for note: Note) -> some View {
         if note.type == NoteTypes.clipID {
-            // 剪藏正文只读，编辑态由 `AppState` 的会话控制（issue #62）。来源行与原文动作
-            // 已经搬到标题块，阅读视图这里只留正文。
+            // 剪藏正文按三档读（issue #119）：阅读版 / 原版 / Markdown。编辑态仍由
+            // `AppState` 的会话控制（issue #62）。来源行、三档控件与原文动作在标题块。
             ClipReaderView(
                 note: note,
                 showsSourceBar: false,
                 paperColor: RefinedStyle.paperNSColor,
-                onViewportWidthChange: { width in editorViewport = width }
+                onViewportWidthChange: { width in editorViewport = width },
+                refined: true
             )
             .id(note.id)
         } else {

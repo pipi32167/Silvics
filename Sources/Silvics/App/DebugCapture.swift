@@ -61,7 +61,7 @@ enum DebugCapture {
     /// `SILVICS_SHOW` 里会建演示笔记或写 vault 的场景。沙箱判定不放行时这些整块跳过；
     /// 其余场景只改界面状态（开面板、切模块、选中），取证要看它们，不拦。
     static let writingPanels: Set<String> = [
-        "clips-demo", "journal-task-row", "clip-pdf", "lists", "lists-demo", "link-demo",
+        "clips-demo", "clips-reading-demo", "journal-task-row", "clip-pdf", "lists", "lists-demo", "link-demo",
         "clip-images", "image-demo", "fence-demo", "keys-demo", "lv5-demo",
         "inline-images", "inline-images-note", "ai-link-demo", "indent", "indent-demo",
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
@@ -302,6 +302,13 @@ enum DebugCapture {
         } else {
             applyPanelFlag(app, panel: showPanel)
         }
+        // `SILVICS_CLIP_MODE=reader|original|markdown`：取证时把当前这一篇的阅读档位切到目标
+        // （issue #119）。放在 `applyPanelFlag` 之后、`SILVICS_SELECT_CLIP` 之后：
+        // 先选好目标剪藏再切档。只改界面状态、不写偏好，与用户点三档控件走同一个接口。
+        if let mode = ClipReadingMode.envValue(ProcessInfo.processInfo.environment["SILVICS_CLIP_MODE"]),
+           app.current?.type == NoteTypes.clipID {
+            app.enterClipReadingMode(mode)
+        }
         // `SILVICS_WEBSEARCH_PROBE=1`：真打一次网络，结果落地后再截图。
         // 放在 `applyPanelFlag` 之后：设置窗得先开出来，探测结果才有地方显示。
         runWebSearchProbe(app)
@@ -482,6 +489,9 @@ enum DebugCapture {
                 seedClipsDemo(app)
                 app.selectModule(.clips)
                 app.applyScope(.clip(.unread))
+            // issue #119：三档阅读的取证场景。一篇剪藏带离线快照（原版能直接开），
+            // 另一篇没有（原版给提示卡）。两篇的正文都是可读的 Markdown。
+            case "clips-reading-demo": seedClipReadingDemo(app)
             case "clips-all": app.selectModule(.clips); app.applyScope(.clip(.all))
             case "clips-archived": app.selectModule(.clips); app.applyScope(.clip(.archived))
             case "clips-pending": app.selectModule(.clips); app.applyScope(.clip(.pending))
@@ -1145,6 +1155,113 @@ enum DebugCapture {
             app.refreshClips()
         }
         app.selectModule(.notes)
+    }
+
+    /// 仅取证：`SILVICS_SHOW=clips-reading-demo`（issue #119）。
+    ///
+    /// 两篇剪藏，专门给三档阅读取证：
+    /// - 「三档阅读演示」：带一份自包含的离线快照（`attachments/<id>/original.html`），
+    ///   「原版」档能直接渲染；正文是带标题 / 列表 / 引用 / 加粗的 Markdown，「Markdown」档能看到标记。
+    /// - 「没有原版快照的剪藏」：不存快照，「原版」档走提示卡（先补抓原版 / 切到阅读版）。
+    ///
+    /// 快照直接走 `ClipSnapshotStore.save` 落盘（与真实链路同一个入口），不联网。
+    /// 写完切到剪藏模块的「全部」并选中第一篇，再交给 `SILVICS_CLIP_MODE` 切档。
+    @MainActor
+    private static func seedClipReadingDemo(_ app: AppState) {
+        let title = "三档阅读演示"
+        let withSnapshot = "没有原版快照的剪藏"
+        let body = """
+        ## 一、阅读版与 Markdown
+
+        - 阅读版是裁好的正文：标题、列表、引用都按渲染态显示
+        - Markdown 档露出源文：`##`、`- ` 与 `**加粗**` 都在
+        - 两个档共用同一份正文与同一个编辑会话
+
+        > 引用一段：正文是唯一真相，模式只是怎么看。
+
+        正文段落，带**加粗**与 `行内代码`，用来验 Markdown 档能把标记都露出来。
+
+        ### 二、原版
+
+        原版是离线快照：不连网、不跑脚本，保留原站排版。
+
+        | 档位 | 看什么 |
+        | --- | --- |
+        | 阅读版 | 裁好的正文 |
+        | 原版 | 离线网页快照 |
+        | Markdown | 正文源文 |
+        """
+        let plainBody = "这篇剪藏没有原版快照，原版档会给出可操作的提示卡：先补抓原版 / 切到阅读版。\n\n正文仍然在阅读版与 Markdown 档里。"
+
+        if !app.clipSummaries.contains(where: { $0.title == title }) {
+            let draft = ClipDraft(
+                url: "https://example.com/reading-demo",
+                title: title,
+                sourceTitle: title,
+                site: "少数派",
+                author: "示例作者",
+                published: "2026-11-20",
+                body: body,
+                summary: "三档阅读的演示：阅读版 / 原版 / Markdown。",
+                tags: ["记忆", "阅读"],
+                status: .unread,
+                aiState: .done
+            )
+            if let clip = try? app.repo.createClip(draft) {
+                let html = """
+                <!DOCTYPE html><html lang="zh"><head><meta charset="utf-8"><title>三档阅读演示 · 原版</title>
+                <style>
+                body{margin:0;padding:28px 34px;font-family:-apple-system,"PingFang SC",sans-serif;
+                background:#fffdf6;color:#20241f;line-height:1.75}
+                h1{font-size:26px;margin:0 0 8px}
+                .meta{color:#6b7063;font-size:13px;margin-bottom:20px}
+                h2{font-size:19px;margin:24px 0 8px;border-bottom:1px solid #e7e4da;padding-bottom:4px}
+                blockquote{margin:14px 0;padding:8px 14px;border-left:3px solid #7c9184;color:#3b4238}
+                li{margin:4px 0}
+                </style></head>
+                <body><article>
+                <h1>稀疏重复优于集中突击</h1>
+                <div class="meta">少数派 · 2026-11-20 · 离线原版快照</div>
+                <p>这是从网页上存下来的原版排版：保留原站的标题、段落、列表与引用样式，断网也能打开。</p>
+                <h2>为什么原版有用</h2>
+                <p>正文被抽取成 Markdown 之后会丢掉原站的视觉层次；原版快照保留这些信息，也方便对照抽取是否漏了东西。</p>
+                <blockquote>快照不跑脚本、不发请求，链接点击也不会跳转。</blockquote>
+                <h2>三档怎么选</h2>
+                <ul><li>阅读版：日常阅读与检索，正文可搜索</li><li>原版：想看原站排版、核对原文</li><li>Markdown：想改正文或看原始标记</li></ul>
+                </article></body></html>
+                """
+                try? ClipSnapshotStore.save(html: html, noteID: clip.id, vaultURL: app.repo.vaultURL)
+            }
+            app.refreshClips()
+        }
+
+        if !app.clipSummaries.contains(where: { $0.title == withSnapshot }) {
+            let draft = ClipDraft(
+                url: "https://example.com/reading-demo-no-snapshot",
+                title: withSnapshot,
+                sourceTitle: withSnapshot,
+                site: "个人博客",
+                body: plainBody,
+                summary: "没存快照时原版档的提示卡。",
+                tags: ["阅读"],
+                status: .read,
+                aiState: .done
+            )
+            _ = try? app.repo.createClip(draft)
+            app.refreshClips()
+        }
+
+        app.selectModule(.clips)
+        app.applyScope(.clip(.all))
+        // `SILVICS_SELECT_CLIP` 在播种之前已经跑过一次（那时库里还没有这两篇）；
+        // 场景播种完再按它选一次，同一个关键字才能选到第二篇（没快照的那篇）。
+        let keyword = ProcessInfo.processInfo.environment["SILVICS_SELECT_CLIP"] ?? ""
+        if !keyword.isEmpty,
+           let match = app.clipSummaries.first(where: { $0.title.contains(keyword) }) {
+            app.select(match.id)
+        } else if let first = app.clipSummaries.first(where: { $0.title == title }) {
+            app.select(first.id)
+        }
     }
 
     /// 仅取证：`SILVICS_SHOW=lists` 建两篇列表演示笔记并选中其中一篇。
