@@ -102,3 +102,14 @@
 7. 稳定 `accessibilityIdentifier`：`clip-mode-{reader,original,markdown}`、`clip-original-loading`、
    `clip-original-unavailable`、`clip-original-fetch`、`clip-original-switch-reader`、`clip-original-status`。
 8. 1280×800 与 900×560 下不裁切、不与「原文」「编辑正文」挤位。
+
+## 7. 独立复核后的修订（第二轮）
+
+| 问题 | 修法 |
+| --- | --- |
+| Markdown → 阅读版切档后插入点留在压宽前缀里 | `Coordinator.syncSourceMode`：`restyle` 落地后若切回渲染态，补一次 `snapSelectionToCollapsedPrefix()`（只动选区，不改正文 / 撤销栈）；`restyle` 期间 `isApplyingStyles` 让路的那一次由这里补上 |
+| 剪藏里 `⌘/` 与三档状态冲突 | `NoteEditorView.showsSource` 改为 `Bool?`（`nil` = 不接管，笔记 / 日记 / 待办照旧本地切）；新增 `onToggleSourceModeRequest`：剪藏把 `⌘/` 接回 `enterClipReadingMode(ClipReadingModeShortcut.toggled(mode))`，档位是唯一真相，下一次 `updateNSView` 不翻回 |
+| 组字中切档、取消组字后不重排 | `EditorTextView.wantsRestyleAfterComposition`：`syncSourceMode` 的 `restyle` 因组字未落地时记一笔，`unmarkText` 的 `scheduleRestoreAfterComposition` 消费并回调 `onCompositionEnded` → 补一次 `restyle`（仍不在组字期间改属性） |
+| 旧窗口左大纲打开时提示行偏左 | `ClipMarkdownHintGeometry.outlineOffset(outlineVisible:outlineSide:)` 取实际配置 + `EditorOutlineLayout`（与大纲视图 `.frame(width:)` 同源的 156 + 分隔线 1）；左缩加偏移、右缩不加（避免把正文宽的提示行挤成 0 宽） |
+| 提示几何读的是落库正文而非草稿 | `visibleBody = app.isEditingClipBody ? app.clipDraftBody : note.body`，编辑中增删宽表提示实时跟随 |
+| 旧窗口 320 pt 编辑栏 metaBar 不换行 | 抽出 `ClipReaderMetaBar`：`ViewThatFits(in: .horizontal)` 宽版一行（来源 + 三档 + 原文 / 编辑正文），窄版两行（来源一行；三档 + 动作一行），不按窗口宽硬编码 |

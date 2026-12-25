@@ -704,11 +704,16 @@ final class EditorTextView: NSTextView {
 
     // MARK: - 自绘插入点与选区（issue #79 P2b）
 
-    /// 组字结束（上屏或取消）后要重排一次：把组字期间临时露出的表格源码折回去。
+    /// 组字结束（上屏或取消）后要重排一次：把组字期间临时露出的表格源码折回去，
+    /// 并把组字期间改过的源码档位（issue #119）落地。
     ///
     /// `restyle` 在组字期间一律让路（I01–I04），所以「取消组字」这条路（`unmarkText`）
     /// 不会带来任何正文变化，也就没人把这一块重新折殁。
     var onCompositionEnded: (() -> Void)?
+
+    /// 组字结束后要补一次重排。`restyle` 在组字期间走不了，档位切换（`showsSource`）
+    /// 已经改了却没落地时由 Coordinator 记上，`unmarkText` 消费。
+    var wantsRestyleAfterComposition = false
 
     /// 组字期间临时露出源码的那一块（表格块区间）。非 nil 时说明属性被改成旧渲染了。
     private var compositionRevealedBlock: NSRange?
@@ -1153,9 +1158,14 @@ final class EditorTextView: NSTextView {
     }
 
     /// 组字结束后把那一块折回去（取消组字时没有正文变化，没人会替我们重排）。
+    ///
+    /// 除了表格块，组字期间切过档位（`wantsRestyleAfterComposition`）也要叫一次：
+    /// 取消组字不走 `textDidChange`，没人补这一拍的话属性会停在旧档。
     private func scheduleRestoreAfterComposition() {
-        guard compositionRevealedBlock != nil else { return }
+        let revealed = compositionRevealedBlock != nil
         compositionRevealedBlock = nil
+        guard revealed || wantsRestyleAfterComposition else { return }
+        wantsRestyleAfterComposition = false
         DispatchQueue.main.async { [weak self] in self?.onCompositionEnded?() }
     }
 
@@ -3263,9 +3273,13 @@ struct NoteEditorView: NSViewRepresentable {
     var paperColor: NSColor? = nil
     /// 源码模式：整篇露源码（issue #119 剪藏的 Markdown 档）。
     ///
-    /// 只改「怎么画」（块级 / 行内标记全部按原宽显示、装饰不画），**不动正文、不动撤销栈**；
-    /// 由外层视图按阅读档位传进来。`nil` 以外的默认值 false 与现有调用完全一致。
-    var showsSource: Bool = false
+    /// 只改「怎么画」（块级 / 行内标记全部按原宽显示、装饰不画），**不动正文、不动撤销栈**。
+    /// `nil`（默认）= 不接管：笔记 / 日记 / 待办照旧用 `⌘/` 在本地来回切；
+    /// 非 nil = 由外层按阅读档位驱动（剪藏），`⌘/` 走 `onToggleSourceModeRequest`，不直接改视图。
+    var showsSource: Bool? = nil
+    /// `⌘/` 的接线。nil = 旧行为（本地切 `showsSource`，不动外层状态）。
+    /// 剪藏传它把 `⌘/` 接回三档档位（阅读版 ↔ Markdown）：档位是唯一真相，下一次 update 不会翻回。
+    var onToggleSourceModeRequest: (() -> Void)? = nil
     /// 高度跟着正文走。给 SwiftUI 的 `sizeThatFits` 用，气泡里不需要内层滚动（issue #50）。
     var autoHeight: Bool = false
     /// 折叠预览最多露几行（issue #102 第 4 条）。nil = 不折叠，按完整正文返回高度。
@@ -3380,7 +3394,7 @@ struct NoteEditorView: NSViewRepresentable {
         textView.typingAttributes = Theme.typingAttributes()
         textView.string = currentText
         // 剪藏的 Markdown 档：一建视图就是源码态（issue #119）。
-        textView.showsSource = showsSource
+        textView.showsSource = showsSource ?? false
         context.coordinator.wire(textView: textView)
         textView.onOpenWikiLink = { [weak coordinator = context.coordinator] title in
             coordinator?.handleOpenLink(title)
@@ -3427,7 +3441,8 @@ struct NoteEditorView: NSViewRepresentable {
         // 所以只改底色；不传 `paperColor` 的调用仍跟着系统 `textBackgroundColor`。
         // 剪藏的 Markdown 档 / 阅读版切换（issue #119）：只改画法，不碰正文与撤销栈。
         // 重排走 `restyle` 那一套（它自己处理组字期间让路），这里不直接改属性。
-        context.coordinator.syncSourceMode(showsSource)
+        // `showsSource == nil` = 不接管（笔记 / 日记 / 待办），不碰视图的源码开关。
+        if let showsSource { context.coordinator.syncSourceMode(showsSource) }
         if let paperColor {
             if scrollView.backgroundColor != paperColor { scrollView.backgroundColor = paperColor }
             if textView.backgroundColor != paperColor { textView.backgroundColor = paperColor }
@@ -3785,12 +3800,25 @@ struct NoteEditorView: NSViewRepresentable {
         /// 拆成单独一个方法是为了能单测（SwiftUI 的 `Context` 造不出来）：用例改 `parent.showsSource`
         /// 再调它（`updateNSView` 同一条路）。组字期间 `restyle` 自己会让路，这里不另写一套。
         ///
-        /// - Returns: 这一次真的改了开关并重排了。
+        /// 组字期间属性不能动（I01–I04），但档位得记下：让 `EditorTextView` 在组字结束后
+        /// （`unmarkText` 取消组字不走 `textDidChange`）补一次重排，否则会停在旧档属性。
+        /// 源 → 渲染后还要把插入点吸附出刚压宽的前缀（渲染态前缀不得成为插入点落点）。
+        ///
+        /// - Returns: 这一次真的改了开关（属性可能因组字而稍后才重排）。
         @discardableResult
         func syncSourceMode(_ showsSource: Bool) -> Bool {
             guard let textView, textView.showsSource != showsSource else { return false }
             textView.showsSource = showsSource
+            let before = restyleCount
             restyle(force: true)
+            guard restyleCount != before else {
+                // 组字中，属性未动：记一笔，等组字结束补排。
+                textView.wantsRestyleAfterComposition = true
+                return true
+            }
+            // 源 → 渲染：前缀刚被压宽。restyle 期间 `isApplyingStyles` 让选区吸附让了路，
+            // 且选区没变、不会自己触发吸附：这里补一次（只动选区，不改正文 / 撤销栈）。
+            if !showsSource { snapSelectionToCollapsedPrefix() }
             return true
         }
 
@@ -3896,9 +3924,17 @@ struct NoteEditorView: NSViewRepresentable {
             textView.canUndoAction = { [weak self] in self?.canUndo ?? false }
             textView.canRedoAction = { [weak self] in self?.canRedo ?? false }
             textView.onToggleSourceMode = { [weak self, weak textView] in
-                guard let textView else { return }
+                guard let self, let textView else { return }
+                if let request = self.parent.onToggleSourceModeRequest {
+                    // 剪藏：三档档位是唯一真相，`⌘/` 只提交切档请求，不改本地视图。
+                    // 下一次 `updateNSView` 会把 `showsSource` 同步成新档位，不会翻回去。
+                    request()
+                    return
+                }
+                // 外层接管了源码显示（`showsSource != nil`）却没接 `⌘/`：宁可不动作，也不把两处状态写岔。
+                guard self.parent.showsSource == nil else { return }
                 textView.showsSource.toggle()
-                self?.restyle(force: true)
+                self.restyle(force: true)
             }
             textView.onImageWidthChanged = { [weak self] maxWidth in
                 self?.refitInlineImages(maxWidth: maxWidth)
@@ -3912,8 +3948,14 @@ struct NoteEditorView: NSViewRepresentable {
                 DispatchQueue.main.async { report(width) }
             }
             textView.onCompositionEnded = { [weak self] in
-                // 组字结束（尤其是取消）：把组字期间临时露出的表格源码折回去。
-                self?.restyle(force: true)
+                // 组字结束（尤其是取消）：把组字期间临时露出的表格源码折回去，
+                // 并把组字期间挂起的档位切换（issue #119）落地。
+                guard let self, let textView = self.textView else { return }
+                let before = self.restyleCount
+                self.restyle(force: true)
+                guard self.restyleCount != before else { return }
+                // 源 → 渲染：前缀刚重新压宽，插入点可能还在里面；补一次吸附（与光标移动同一规则）。
+                if !textView.showsSource { self.snapSelectionToCollapsedPrefix() }
             }
             // 任务行复选框：正文不动，回调交给上层写任务笔记（§6.4）。
             textView.onTaskToggle = { [weak self] taskId, status in
@@ -4481,6 +4523,8 @@ struct NoteEditorView: NSViewRepresentable {
             isApplyingStyles = true
             defer { isApplyingStyles = false }
             restyleCount += 1
+            // 这一轮已经把挂起的档位重排落地（含组字结束后的补排）。
+            textView.wantsRestyleAfterComposition = false
 
             let text = storage.string
             lastPublishedText = text

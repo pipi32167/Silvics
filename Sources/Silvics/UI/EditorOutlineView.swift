@@ -11,6 +11,16 @@ struct EditorOutlineJump {
     var movesCaret: Bool = false
 }
 
+/// 编辑区内大纲栏的布局尺寸。大纲视图的 frame 与外部按它算「正文列左缘偏移」共用这一份。
+enum EditorOutlineLayout {
+    /// 大纲栏宽（`EditorOutlineView` 的 frame）。
+    static let width: CGFloat = 156
+    /// 大纲栏与正文之间的分隔线宽（`Divider()` 在 macOS 上是 1 pt）。
+    static let dividerWidth: CGFloat = 1
+    /// 大纲在左侧时编辑器被推开的宽。
+    static var leftOffset: CGFloat { width + dividerWidth }
+}
+
 struct OutlinedEditorView: View {
     var editor: NoteEditorView
     let isOutlineVisible: Bool
@@ -83,7 +93,7 @@ private struct EditorOutlineView: View {
                 }
             }
         }
-        .frame(width: 156)
+        .frame(width: EditorOutlineLayout.width)
         .frame(maxHeight: .infinity, alignment: .topLeading)
         .background(Tokens.rail)
         .accessibilityIdentifier("editor-outline")

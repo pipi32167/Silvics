@@ -1,4 +1,5 @@
 import AppKit
+import SwiftUI
 import XCTest
 @testable import Silvics
 
@@ -398,6 +399,102 @@ final class Issue119ReadingModeTests: XCTestCase {
         XCTAssertEqual(inset, EditorColumnLayout.textBaseInset + EditorColumnLayout.linePadding, accuracy: 0.01)
     }
 
+    /// 旧窗口左侧大纲打开时：提示行要再添编辑器外侧的左偏移（取大纲配置 + 大纲栏布局宽，不写死 157）。
+    func testMarkdownHintOffsetsByLeftOutlineColumn() {
+        XCTAssertEqual(
+            ClipMarkdownHintGeometry.outlineOffset(outlineVisible: true, outlineSide: .left),
+            EditorOutlineLayout.leftOffset,
+            "左大纲：偏移 = 大纲栏宽 + 分隔线（与大纲视图的 frame 同源）"
+        )
+        XCTAssertGreaterThan(EditorOutlineLayout.leftOffset, 100, "左大纲真的把编辑器推开了")
+        XCTAssertEqual(EditorOutlineLayout.leftOffset, EditorOutlineLayout.width + EditorOutlineLayout.dividerWidth)
+        XCTAssertEqual(
+            ClipMarkdownHintGeometry.outlineOffset(outlineVisible: true, outlineSide: .right),
+            0, "右大纲在编辑器右边，不影响左缘"
+        )
+        XCTAssertEqual(
+            ClipMarkdownHintGeometry.outlineOffset(outlineVisible: false, outlineSide: .left),
+            0, "大纲隐藏：没偏移"
+        )
+
+        // 提示左缩 = 大纲偏移 + 正文列 contentInset；右缩不加偏移（否则正文宽的提示行被挤成 0 宽）。
+        let appearance = AppearanceSettings()
+        let body = "## 标题\n\n正文。\n"
+        let viewport: CGFloat = 763
+        let offset = EditorOutlineLayout.leftOffset
+        let plain = ClipMarkdownHintGeometry.insets(body: body, appearance: appearance, viewport: viewport)
+        let withOutline = ClipMarkdownHintGeometry.insets(
+            body: body, appearance: appearance, viewport: viewport, outlineOffset: offset
+        )
+        XCTAssertEqual(withOutline.leading, plain.leading + offset, accuracy: 0.01, "左大纲可见时提示左缘仍贴正文列")
+        XCTAssertEqual(withOutline.trailing, plain.trailing, accuracy: 0.01, "右缩不加左大纲偏移")
+        XCTAssertEqual(
+            ClipMarkdownHintGeometry.leadingInset(
+                body: body, appearance: appearance, viewport: viewport, outlineOffset: offset
+            ),
+            withOutline.leading, accuracy: 0.01
+        )
+        // 提示可用宽 = 正文可用宽（容器 viewport + 偏移 减两侧内缩 = viewport − 2×contentInset）。
+        XCTAssertEqual(
+            (viewport + offset) - withOutline.leading - withOutline.trailing,
+            viewport - plain.leading - plain.trailing,
+            accuracy: 0.01,
+            "左侧大纲场景下提示行仍占正文列宽，不会变成 0 宽"
+        )
+    }
+
+    /// 提示几何读当前显示的正文：编辑中新增 / 删掉宽表时，列宽变了提示也得跟着变（不能等保存）。
+    func testMarkdownHintFollowsWideTableInVisibleBody() {
+        let appearance = AppearanceSettings()
+        let plain = "## 标题\n\n正文一段。\n"
+        let wideTable = wideTableBody(columns: 12)
+        let viewport: CGFloat = 1100
+
+        let plainInset = ClipMarkdownHintGeometry.leadingInset(
+            body: plain, appearance: appearance, viewport: viewport
+        )
+        let wideInset = ClipMarkdownHintGeometry.leadingInset(
+            body: wideTable, appearance: appearance, viewport: viewport
+        )
+        let base = EditorColumnLayout.textBaseInset + EditorColumnLayout.linePadding
+        XCTAssertGreaterThan(plainInset, base + 10, "无宽表：列居中，提示跟着正文列缩进")
+        XCTAssertGreaterThan(wideInset, base, "12 列宽表把列撑宽，但仍居中（侧留白比普通正文小）")
+        XCTAssertLessThan(
+            wideInset, plainInset - 1,
+            "宽表撑开列后两侧留白变小，提示左缩必须跟着变（编辑态实时跟随）"
+        )
+        // 与编辑器自己算出来的列几何一致：宽表 body 的 contentInset 就是上面那个值。
+        let tableWidth = EditorColumnLayout.wideTableWidth(
+            blocks: TableLayout.blocks(in: wideTable),
+            text: wideTable,
+            cap: appearance.columnCap,
+            availableWidth: appearance.columnCap,
+            wrapEnabled: EditorTextView.defaultTableWrapEnabled
+        )
+        let geometry = EditorColumnLayout.geometry(
+            viewport: viewport,
+            cap: appearance.columnCap,
+            limitsLineWidth: true,
+            wideTableWidth: tableWidth
+        )
+        XCTAssertEqual(wideInset, geometry.contentInset, accuracy: 0.01)
+    }
+
+    /// 与 `EditorColumnLayoutTests` 同一份宽表样本：12 列，34 em 装不下，会撑开列宽。
+    private func wideTableBody(columns: Int) -> String {
+        let header = "| " + (1...columns).map { "列\($0)" }.joined(separator: " | ") + " |"
+        let delimiter = "| " + (1...columns).map { _ in "---" }.joined(separator: " | ") + " |"
+        return """
+        开头一段普通正文。
+
+        \(header)
+        \(delimiter)
+        \(header)
+
+        结尾一段普通正文。
+        """
+    }
+
     // MARK: - 三档控件的文案、标识与环境变量
 
     func testModeControlCopyAndIdentifiers() {
@@ -431,6 +528,107 @@ final class Issue119ReadingModeTests: XCTestCase {
         XCTAssertNil(ClipReadingMode.envValue("pdf"), "不认识的取值不猜默认档")
     }
 
+    // MARK: - 剪藏的 ⌘/：档位是唯一真相
+
+    /// `⌘/` 在剪藏里只在阅读版 ↔ Markdown 之间来回；原版无编辑器，不动。
+    func testCommandSlashMapsBetweenReaderAndMarkdown() {
+        XCTAssertEqual(ClipReadingModeShortcut.toggled(.reader), .markdown)
+        XCTAssertEqual(ClipReadingModeShortcut.toggled(.markdown), .reader)
+        XCTAssertEqual(ClipReadingModeShortcut.toggled(.original), .original, "原版是只读快照，没有编辑器")
+    }
+
+    /// 剪藏里 `⌘/` 不直接改 `textView.showsSource`，只提交切档请求；下一次同步跟新档位一致、不翻回。
+    func testCommandSlashRoutesToClipModeSwitchInsteadOfLocalToggle() {
+        final class Box { var mode = ClipReadingMode.reader; var calls = 0 }
+        let box = Box()
+        let body = "## 甲标题\n\n正文。\n"
+        let editor = makeEditor(body, showsSource: false, onToggleSource: {
+            box.calls += 1
+            box.mode = ClipReadingModeShortcut.toggled(box.mode)
+        })
+
+        // 阅读版按 ⌘/：只提交切档请求，不本地翻转。
+        editor.textView.onToggleSourceMode?()
+        XCTAssertEqual(box.calls, 1)
+        XCTAssertEqual(box.mode, .markdown)
+        XCTAssertFalse(editor.textView.showsSource, "本地开关不先翻（避免与档位脱节）")
+
+        // 下一帧 SwiftUI 把新档位同步进来：与档位一致，不翻回。
+        XCTAssertTrue(editor.coordinator.syncSourceMode(box.mode == .markdown))
+        XCTAssertTrue(editor.textView.showsSource)
+        XCTAssertFalse(editor.coordinator.syncSourceMode(true), "同一档位再同步不翻回")
+
+        // Markdown 档再按 ⌘/：回去阅读版。
+        editor.textView.onToggleSourceMode?()
+        XCTAssertEqual(box.calls, 2)
+        XCTAssertEqual(box.mode, .reader)
+        XCTAssertTrue(editor.textView.showsSource, "仍由档位驱动，不当场翻")
+        XCTAssertTrue(editor.coordinator.syncSourceMode(false))
+        XCTAssertFalse(editor.textView.showsSource)
+        XCTAssertTrue(isCompressed(editor.textView, at: 0), "回到阅读版：前缀重新压宽")
+    }
+
+    /// 非剪藏（`showsSource == nil`）不改既有 `⌘/` 行为：本地来回切源码模式，`updateNSView` 不接管。
+    func testCommandSlashKeepsLocalToggleForPlainNotes() {
+        let body = "## 甲标题\n\n正文。\n"
+        let editor = makeEditor(body) // showsSource: nil
+        XCTAssertTrue(isCompressed(editor.textView, at: 0))
+
+        editor.textView.onToggleSourceMode?()
+        XCTAssertTrue(editor.textView.showsSource, "笔记的 ⌘/ 照旧本地切")
+        XCTAssertGreaterThan(fontSize(editor.textView, at: 0) ?? 0, 1)
+        editor.textView.onToggleSourceMode?()
+        XCTAssertFalse(editor.textView.showsSource)
+
+        // `showsSource` 默认 nil = 外层不接管（updateNSView 不会用 false 把它压回去）。
+        let plain = NoteEditorView(
+            initialText: body,
+            text: body,
+            resolvedKeys: [],
+            mentions: [],
+            appearance: AppearanceSettings(),
+            onChange: { _ in },
+            completionProvider: { _, _ in [] },
+            onRequestNewNote: nil,
+            onOpenLink: { _ in }
+        )
+        XCTAssertNil(plain.showsSource)
+    }
+
+    /// 外层接管了 `showsSource` 却没接 `⌘/`：宁可不动作，也不要两处状态写岔。
+    func testCommandSlashIgnoredWhenSourceControlledWithoutRequest() {
+        let editor = makeEditor("## 甲标题\n\n正文。\n", showsSource: false)
+        editor.textView.onToggleSourceMode?()
+        XCTAssertFalse(editor.textView.showsSource)
+    }
+
+    // MARK: - 旧窗口来源条：窄栏折两行
+
+    /// 旧窗口编辑栏最小 320 pt：来源条要折成两行（变高），宽版保持一行；控件与动作不丢。
+    @MainActor
+    func testLegacyMetaBarWrapsToTwoRowsAtNarrowWidth() throws {
+        let clip = try makeClip()
+        let app = AppState(repo: repo)
+        app.select(clip.id)
+
+        func height(_ width: CGFloat) -> CGFloat {
+            let host = NSHostingView(
+                rootView: ClipReaderMetaBar(note: clip, refined: false)
+                    .environmentObject(app)
+                    .frame(width: width)
+            )
+            host.layoutSubtreeIfNeeded()
+            return host.fittingSize.height
+        }
+
+        let narrow = height(320)
+        let wide = height(900)
+        XCTAssertGreaterThan(narrow, wide + 4, "320 pt：折成两行（比一行高）")
+        XCTAssertLessThanOrEqual(narrow, 90, "两行不应撑成一大块")
+        XCTAssertGreaterThan(wide, 16, "宽版一行有内容的高度")
+        XCTAssertLessThanOrEqual(wide, 56, "宽版一行不高")
+    }
+
     // MARK: - Markdown 档：源码显示
 
     private struct Editor {
@@ -439,7 +637,12 @@ final class Issue119ReadingModeTests: XCTestCase {
         let coordinator: NoteEditorView.Coordinator
     }
 
-    private func makeEditor(_ text: String, editable: Bool = true) -> Editor {
+    private func makeEditor(
+        _ text: String,
+        editable: Bool = true,
+        showsSource: Bool? = nil,
+        onToggleSource: (() -> Void)? = nil
+    ) -> Editor {
         let window = NSWindow(
             contentRect: NSRect(x: 0, y: 0, width: 620, height: 420),
             styleMask: [.titled],
@@ -470,11 +673,14 @@ final class Issue119ReadingModeTests: XCTestCase {
             onChange: { _ in },
             completionProvider: { _, _ in [] },
             onRequestNewNote: nil,
-            onOpenLink: { _ in }
+            onOpenLink: { _ in },
+            showsSource: showsSource,
+            onToggleSourceModeRequest: onToggleSource
         )
         let coordinator = parent.makeCoordinator()
         coordinator.wire(textView: textView)
         coordinator.attach(textView: textView, scrollView: scrollView)
+        textView.showsSource = showsSource ?? false
         textView.setSelectedRange(NSRange(location: (text as NSString).length, length: 0))
         coordinator.restyle(force: true)
         textView.layoutSubtreeIfNeeded()
@@ -552,6 +758,125 @@ final class Issue119ReadingModeTests: XCTestCase {
         editor.coordinator.syncSourceMode(true)
         XCTAssertFalse(editor.textView.isEditable)
         XCTAssertTrue(editor.textView.isSelectable)
+    }
+
+    // MARK: - 切回阅读版：插入点不得留在压宽的前缀里
+
+    /// Markdown → 阅读版：源文态把插入点停在 `## ` 里合法（标记可见），
+    /// 切回渲染态后前缀被重新压宽，插入点必须按 `CollapsedPrefix` 规则吸附到正文起点；
+    /// 紧接着真键入（`insertText`）不得把标题写成 `#乙#`。
+    func testSwitchingBackToReaderSnapsCaretOutOfHeadingPrefix() {
+        let body = "## 甲标题\n\n正文一段。\n"
+        let editor = makeEditor(body)
+        XCTAssertTrue(editor.coordinator.syncSourceMode(true), "切 Markdown 档")
+        editor.textView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(editor.textView.insertionPrefixes.isEmpty, "夹具：源码态前缀不参与吸附")
+
+        // 插入点落在 `## ` 中间（两个 # 之间）。
+        editor.textView.setSelectedRange(NSRange(location: 1, length: 0))
+        XCTAssertEqual(editor.textView.selectedRange().location, 1, "夹具：源码态允许停在标记里")
+
+        XCTAssertTrue(editor.coordinator.syncSourceMode(false), "切回阅读版")
+        editor.textView.layoutSubtreeIfNeeded()
+        XCTAssertTrue(isCompressed(editor.textView, at: 0), "前缀重新压宽")
+        XCTAssertEqual(
+            editor.textView.selectedRange().location, ("## " as NSString).length,
+            "插入点要吸附到正文起点（`## ` 之后），不能停在压宽的前缀里"
+        )
+        XCTAssertEqual(editor.textView.string, body, "吸附只动选区，不改正文")
+
+        // 紧接着真键入：字落在正文起点，标题结构不被写坏。
+        editor.textView.insertText("乙", replacementRange: editor.textView.selectedRange())
+        XCTAssertEqual(editor.textView.string, "## 乙甲标题\n\n正文一段。\n", "键入不得写坏标题前缀")
+    }
+
+    /// 列表前缀 `- ` 同样：源码态插入点在 `-` 与空格之间，切回阅读版后要吸附到条目正文起点。
+    func testSwitchingBackToReaderSnapsCaretOutOfListPrefix() {
+        let body = "- 甲条目\n\n正文一段。\n"
+        let editor = makeEditor(body)
+        XCTAssertTrue(editor.coordinator.syncSourceMode(true))
+        editor.textView.layoutSubtreeIfNeeded()
+        editor.textView.setSelectedRange(NSRange(location: 1, length: 0))
+
+        XCTAssertTrue(editor.coordinator.syncSourceMode(false))
+        editor.textView.layoutSubtreeIfNeeded()
+        XCTAssertEqual(
+            editor.textView.selectedRange().location, ("- " as NSString).length,
+            "插入点吸收到列表正文起点"
+        )
+        editor.textView.insertText("乙", replacementRange: editor.textView.selectedRange())
+        XCTAssertEqual(editor.textView.string, "- 乙甲条目\n\n正文一段。\n", "列表标记与内容都完好")
+    }
+
+    /// 切回阅读版后选区端点落在前缀深处：按既有规则向外夹紧（整段前缀要么在里要么在外）。
+    func testSwitchingBackToReaderSnapsSelectionInsidePrefix() {
+        let body = "- 甲条目\n\n正文一段。\n"
+        let editor = makeEditor(body)
+        XCTAssertTrue(editor.coordinator.syncSourceMode(true))
+        editor.textView.setSelectedRange(NSRange(location: 0, length: 1)) // 只选了 `-`
+
+        XCTAssertTrue(editor.coordinator.syncSourceMode(false))
+        XCTAssertEqual(
+            editor.textView.selectedRange(), NSRange(location: 0, length: 2),
+            "选区端点藏在压宽前缀深处时按既有规则夹紧到整段前缀"
+        )
+    }
+
+    // MARK: - 组字期间切档：取消组字后补一次重排
+
+    /// 组字中切到 Markdown：组字期间属性不动（I01–I04），但按 Esc 取消组字后
+    /// （不走 `textDidChange`）属性最终要跟上新档：`##` 露出来。
+    func testSourceModeSwitchedDuringCompositionAppliesAfterCancel() {
+        let body = "## 甲标题\n\n正文一段。\n"
+        let editor = makeEditor(body)
+        XCTAssertTrue(isCompressed(editor.textView, at: 0), "夹具：阅读版 `##` 压宽")
+        editor.textView.setSelectedRange(NSRange(location: (body as NSString).length, length: 0))
+        editor.coordinator.restyle(force: true)
+
+        editor.textView.setMarkedText(
+            "nihao",
+            selectedRange: NSRange(location: 5, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(editor.textView.isComposingText, "夹具：确实在组字")
+
+        XCTAssertTrue(editor.coordinator.syncSourceMode(true), "组字中切到 Markdown")
+        XCTAssertTrue(editor.textView.showsSource, "开关要立刻记下（下一帧别再翻回去）")
+        XCTAssertTrue(isCompressed(editor.textView, at: 0), "组字期间属性不动（I01–I04 让路）")
+
+        // 取消组字（Esc）：不走 textDidChange。
+        editor.textView.unmarkText()
+        XCTAssertFalse(editor.textView.isComposingText)
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+
+        XCTAssertGreaterThan(
+            fontSize(editor.textView, at: 0) ?? 0, 1,
+            "取消组字后要补一次重排：`##` 不能再压着（档位已切到 Markdown）"
+        )
+        XCTAssertTrue(editor.textView.string.hasPrefix("## 甲标题\n\n正文一段。"), "正文结构没被碰坏")
+    }
+
+    /// 反方向：组字中切回阅读版，取消组字后前缀要重新压宽。
+    func testReaderSwitchedDuringCompositionAppliesAfterCancel() {
+        let body = "## 甲标题\n\n正文一段。\n"
+        let editor = makeEditor(body)
+        XCTAssertTrue(editor.coordinator.syncSourceMode(true))
+        editor.textView.layoutSubtreeIfNeeded()
+        XCTAssertGreaterThan(fontSize(editor.textView, at: 0) ?? 0, 1, "夹具：源码态 `##` 露出来")
+        editor.textView.setSelectedRange(NSRange(location: (body as NSString).length, length: 0))
+        editor.coordinator.restyle(force: true)
+
+        editor.textView.setMarkedText(
+            "nihao",
+            selectedRange: NSRange(location: 5, length: 0),
+            replacementRange: NSRange(location: NSNotFound, length: 0)
+        )
+        XCTAssertTrue(editor.coordinator.syncSourceMode(false), "组字中切回阅读版")
+        XCTAssertFalse(isCompressed(editor.textView, at: 0), "夹具：组字期间先不动属性（还是源码态）")
+
+        editor.textView.unmarkText()
+        RunLoop.current.run(until: Date().addingTimeInterval(0.2))
+        XCTAssertTrue(isCompressed(editor.textView, at: 0), "取消组字后前缀要重新压宽")
     }
 
     // MARK: - 调色：只用语义色，浅深各自过对比度

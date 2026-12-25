@@ -137,51 +137,116 @@ extension ClipReadingMode {
 ///
 /// 未覆盖：三档控件的键盘 Tab / Return 走查、真实点击与中文组字在 Markdown 档的交互，
 /// 交给 QA 在窗口通道验。
+
+// MARK: - Markdown 提示行的列几何
+
 /// Markdown 档提示行的列几何。
 ///
-/// 提示要压在正文左缘上，而正文左缘在优宽的列宽上限 / 宽表撑开 / 窄窗退回基础留白之间变。
-/// 这里与精修稿标题块（`RefinedModuleColumn.columnGeometry`）读同一份 `EditorColumnLayout`
-/// 算术：同 `viewport`、同 `AppearanceSettings`、同 `EditorStylePlan` 的宽表宽，不猜窗口偏移。
+/// 提示要压在正文左缘上，而正文左缘在优宽的列宽上限 / 宽表撑开 / 窄窗退回基础留白 /
+/// 旧窗口左侧大纲之间变。这里与精修稿标题块（`RefinedModuleColumn.columnGeometry`）读同一份
+/// `EditorColumnLayout` 算术：同 `viewport`、同 `AppearanceSettings`、同
+/// `EditorStylePlan` 的宽表宽；左大纲只加一个实测的容器偏移，不猜窗口也不写死栏宽。
 enum ClipMarkdownHintGeometry {
 
-    /// 一条 Markdown 正文的提示行要留多少左缩（= 正文左缘）。
+    /// 编辑器左侧被大纲占掉的宽（只有大纲可见且在左边时非 0）。
+    ///
+    /// 取实际配置（`OutlinedEditorView` 自己用的 `isOutlineVisible` / `outlineSide`）与
+    /// 大纲栏的布局尺寸（`EditorOutlineLayout`，与大纲视图的 frame 同源），不猜窗口也不写死 157。
+    /// 大纲在右边 / 隐藏都返回 0。
+    static func outlineOffset(
+        outlineVisible: Bool,
+        outlineSide: AppearanceSettings.OutlineSide
+    ) -> CGFloat {
+        guard outlineVisible, outlineSide == .left else { return 0 }
+        return EditorOutlineLayout.leftOffset
+    }
+
+    /// 提示行的左右内缩。
+    ///
+    /// `leading = outlineOffset + 正文列 contentInset`，`trailing = 正文列 contentInset`：
+    /// 左大纲在编辑器左侧，只把左缩推过去；右边仍按正文列收。两边都加会把正文宽的提示行挤成 0 宽。
+    struct Insets: Equatable {
+        var leading: CGFloat
+        var trailing: CGFloat
+    }
+
+    /// 一条 Markdown 正文的提示行要留多少左右缩。
     ///
     /// - Parameters:
-    ///   - body: 当前正文（宽表撑开要读它）。
+    ///   - body: 当前显示的正文（宽表撑开要读它；编辑态是草稿，否则是落库正文）。
     ///   - appearance: 外观设置（字号 → 34 em 上限、列宽上限开关）。
     ///   - viewport: 正文列可见宽（编辑器 `onViewportWidthChange` 报上来的那个值）。
+    ///   - outlineOffset: 编辑器外侧的左侧偏移（= `outlineOffset(containerWidth:...)`）。
     ///   - wrapEnabled: 表格折行开关。与 `EditorColumnLayout.wideTableWidth` 同一口径。
-    /// - Returns: 与 `EditorColumnLayout.Geometry.contentInset` 同值；`viewport` 还没报上来（≤ 1）
-    ///   时退回基础留白 + line padding。
+    /// - Returns: `leading = outlineOffset + contentInset`，`trailing = contentInset`；
+    ///   `viewport` 还没报上来（≤ 1）时 contentInset 退回基础留白 + line padding。
+    static func insets(
+        body: String,
+        appearance: AppearanceSettings,
+        viewport: CGFloat,
+        outlineOffset: CGFloat = 0,
+        wrapEnabled: Bool = EditorTextView.defaultTableWrapEnabled
+    ) -> Insets {
+        let offset = max(0, outlineOffset)
+        let contentInset: CGFloat
+        if viewport > 1 {
+            let cap = appearance.columnCap
+            let tableWidth: CGFloat = appearance.lineWidthEnabled
+                ? EditorColumnLayout.wideTableWidth(
+                    blocks: EditorStylePlan.plan(for: body).tables,
+                    text: body,
+                    cap: cap,
+                    availableWidth: EditorColumnLayout.normalTextWidth(
+                        viewport: viewport,
+                        cap: cap,
+                        limitsLineWidth: true
+                    ),
+                    wrapEnabled: wrapEnabled
+                )
+                : 0
+            contentInset = EditorColumnLayout.geometry(
+                viewport: viewport,
+                cap: cap,
+                limitsLineWidth: appearance.lineWidthEnabled,
+                wideTableWidth: tableWidth
+            ).contentInset
+        } else {
+            contentInset = EditorColumnLayout.textBaseInset + EditorColumnLayout.linePadding
+        }
+        return Insets(leading: offset + contentInset, trailing: contentInset)
+    }
+
+    /// 提示行左缩（= 正文左缘）：`insets(...).leading`。
     static func leadingInset(
         body: String,
         appearance: AppearanceSettings,
         viewport: CGFloat,
+        outlineOffset: CGFloat = 0,
         wrapEnabled: Bool = EditorTextView.defaultTableWrapEnabled
     ) -> CGFloat {
-        guard viewport > 1 else {
-            return EditorColumnLayout.textBaseInset + EditorColumnLayout.linePadding
-        }
-        let cap = appearance.columnCap
-        let tableWidth: CGFloat = appearance.lineWidthEnabled
-            ? EditorColumnLayout.wideTableWidth(
-                blocks: EditorStylePlan.plan(for: body).tables,
-                text: body,
-                cap: cap,
-                availableWidth: EditorColumnLayout.normalTextWidth(
-                    viewport: viewport,
-                    cap: cap,
-                    limitsLineWidth: true
-                ),
-                wrapEnabled: wrapEnabled
-            )
-            : 0
-        return EditorColumnLayout.geometry(
+        insets(
+            body: body,
+            appearance: appearance,
             viewport: viewport,
-            cap: cap,
-            limitsLineWidth: appearance.lineWidthEnabled,
-            wideTableWidth: tableWidth
-        ).contentInset
+            outlineOffset: outlineOffset,
+            wrapEnabled: wrapEnabled
+        ).leading
+    }
+}
+
+// MARK: - 剪藏的 ⌘/（源码模式）
+
+/// 剪藏里按 `⌘/`：三档档位是唯一真相，只能在阅读版与 Markdown 之间来回。
+///
+/// 原版是只读快照、没有编辑器，按不到 `⌘/`；真被调到就返回原档（不动作）。
+/// 笔记 / 日记 / 待办不经过这里（它们 `NoteEditorView.showsSource == nil`，仍是旧的本地切换）。
+enum ClipReadingModeShortcut {
+    static func toggled(_ mode: ClipReadingMode) -> ClipReadingMode {
+        switch mode {
+        case .reader: return .markdown
+        case .markdown: return .reader
+        case .original: return .original
+        }
     }
 }
 
