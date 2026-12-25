@@ -1,0 +1,6 @@
+来源：二次独立复核 verdict "OK with notes"（前轮 2 P1 全部关闭），最终 HEAD 保持 c037878bb971c2717cd40b28da9429dcf47280eb。
+剩余 2 条非阻塞 P2（不伪造通过，记入偏差/未覆盖）：
+(a) 组字中切档、取消后主队列回调前立刻再次组字的极端时序，可能让属性补排延后到下次重排；无正文丢失。
+    主路径由 Issue119ReadingModeTests.testReaderSwitchedDuringCompositionAppliesAfterCancel /
+    testSourceModeSwitchedDuringCompositionAppliesAfterCancel 覆盖；极端时序未覆盖。
+(b) 旧窗口最小 320 pt 且把面板字号调到 18 pt 时，第二行档位 + 动作仍可能超出/裁切；默认字号（13.5 pt）已验证两行完整。
