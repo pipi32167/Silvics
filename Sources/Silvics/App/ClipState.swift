@@ -128,6 +128,9 @@ extension AppState {
 
     /// 删除剪藏。被引用时返回提示文案，交给界面确认。
     func deleteClip(id: String) {
+        // 正在补抓这一篇的任务作废：任务回来发现笔记没了，不许往 attachments/<id>/ 写孤儿快照。
+        clipSnapshotRefreshTokens[id] = nil
+        clipSnapshotRefreshes[id] = nil
         let refs = clipReferenceCount(id: id)
         do {
             try repo.delete(id: id)
@@ -152,6 +155,118 @@ extension AppState {
         } catch {
             notify("删除剪藏失败：\(error.localizedDescription)", level: .error)
         }
+    }
+
+    // MARK: - 阅读档位（issue #119）
+
+    /// 阅读档位跟着当前这一篇走：换成另一篇剪藏（或换成没有剪藏）时按设置重新初始化，
+    /// 不把上一篇的档位带过去；同一篇重新读库（外部替换）保持用户刚选的档位。
+    /// 只由 `AppState.current` 的 didSet 调用。
+    func syncClipReadingMode(for note: Note?) {
+        let clipID = (note?.type == NoteTypes.clipID) ? note?.id : nil
+        guard clipReadingModeNoteID != clipID else { return }
+        clipReadingModeNoteID = clipID
+        clipReadingMode = clipSettings.defaultReadingMode
+    }
+
+    /// 切换当前剪藏的阅读档位（阅读版 / 原版 / Markdown）。只影响这一篇，不改设置。
+    func setClipReadingMode(_ mode: ClipReadingMode) {
+        clipReadingMode = mode
+    }
+
+    // MARK: - 补抓原版（issue #119）
+
+    /// 某篇剪藏补抓原版的状态。没有记录时返回空闲。
+    func clipSnapshotRefresh(for id: String) -> ClipSnapshotRefresh {
+        clipSnapshotRefreshes[id] ?? ClipSnapshotRefresh()
+    }
+
+    /// 这篇剪藏磁盘上有没有原页快照。
+    func clipHasSnapshot(id: String) -> Bool {
+        ClipSnapshotStore.exists(noteID: id, vaultURL: repo.vaultURL)
+    }
+
+    /// 补抓原版：用剪藏里记的网址重新渲染一次，**只替换快照**。
+    ///
+    /// 不碰正文、标题、摘要、阅读状态，也不改 `updatedAt`：快照是附带文件，不是笔记内容。
+    ///
+    /// - 同一篇进行中重复调用不启动第二次（返回 `false`，状态不变）。
+    /// - 失败保留旧快照与旧界面，`clipSnapshotRefreshes[id].failure` 给可读原因。
+    /// - 抓取期间笔记被删掉（或这一篇被更新的一次任务顶替）：结果不落盘，不留孤儿文件。
+    /// - 成功：`completedRevision` +1，界面据此重读快照。
+    ///
+    /// - Returns: 这次调用是否真的启动了一次抓取。
+    @discardableResult
+    func refreshClipSnapshot(id: String) async -> Bool {
+        var state = clipSnapshotRefresh(for: id)
+        guard !state.isRunning else { return false }
+        guard let note = try? repo.clip(id: id) else {
+            state.failure = "这篇剪藏已经不在了"
+            clipSnapshotRefreshes[id] = state
+            return false
+        }
+        guard let url = ClipSnapshotTarget.url(for: note) else {
+            state.failure = ClipSnapshotTarget.unavailableReason(for: note) ?? "这篇剪藏没有可重抓的网址"
+            clipSnapshotRefreshes[id] = state
+            return false
+        }
+
+        clipSnapshotRefreshCounter += 1
+        let token = clipSnapshotRefreshCounter
+        clipSnapshotRefreshTokens[id] = token
+        state.isRunning = true
+        state.failure = nil
+        state.warning = nil
+        clipSnapshotRefreshes[id] = state
+
+        let settings = clipSettings
+        let render = clipWebRender
+        var failure: String?
+        var warning: String?
+        var html: String?
+        do {
+            let captured = try await render(url, settings)
+            try Task.checkCancellation()
+            html = captured.snapshotHTML
+            if !captured.missingResources.isEmpty {
+                warning = "原版快照已更新，但 \(captured.missingResources.count) 个资源没拿到，离线打开时这些地方会留空。"
+            }
+        } catch is CancellationError {
+            failure = "已取消"
+        } catch {
+            failure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
+        }
+
+        // 回来后先对代次与库：笔记被删了、或被更新的一次任务顶替，都不许写快照。
+        guard clipSnapshotRefreshTokens[id] == token else { return true }
+        let stillExists = (try? repo.clip(id: id)) != nil
+        let previous = clipSnapshotRefresh(for: id)
+        var after = previous
+        after.isRunning = false
+        after.warning = nil
+        if !stillExists {
+            clipSnapshotRefreshTokens[id] = nil
+            after.failure = "这篇剪藏已经不在了"
+            clipSnapshotRefreshes[id] = after
+            return true
+        }
+        if let failure {
+            // 失败保留旧快照：一个字节都不碰。
+            after.failure = failure
+        } else if let html, !html.isEmpty {
+            do {
+                try ClipSnapshotStore.save(html: html, noteID: id, vaultURL: repo.vaultURL)
+                after.failure = nil
+                after.warning = warning
+                after.completedRevision = previous.completedRevision + 1
+            } catch {
+                after.failure = "原版快照没保存下来：\(error.localizedDescription)"
+            }
+        } else {
+            after.failure = "没有拿到原版快照"
+        }
+        clipSnapshotRefreshes[id] = after
+        return true
     }
 
     // MARK: - 设置与模型
@@ -239,18 +354,31 @@ extension AppState {
 
     /// 保存新建的剪藏。返回落库后的笔记。
     ///
-    /// 正文里的远程图片先下到 `<vault>/attachments/<note-id>/`，正文改成本地路径。
-    /// 下载失败只影响那一张图：保留原地址，保存照常成功。
+    /// 两件附带的事，各听一个设置：
+    ///
+    /// - `downloadImages` 开：正文里的远程图片先下到 `<vault>/attachments/<note-id>/`，正文改成本地路径；
+    ///   关：正文一个字节不改（远程地址原样留着），也不会多出本地文件。
+    ///   下载失败只影响那一张图：保留原地址，保存照常成功。
+    /// - `saveSnapshots` 开且有本次抓来的原页快照：存到 `attachments/<note-id>/original.html`（
+    ///   `ClipSnapshotStore` 原子写）。写失败**不**丢已保存的剪藏：给一条可操作警告，旧快照不动。
+    ///
+    /// 粘贴正文、导入文件与 PDF 没有网页快照，不会伪造一份。
     func saveClip(_ draft: ClipDraft) async throws -> Note {
         var value = draft
+        let settings = clipSettings
         let noteID = Note.makeId()
-        let localized = await ClipAttachments.localize(
-            body: value.body,
-            noteID: noteID,
-            vaultURL: repo.vaultURL,
-            fetcher: clipImageFetcher
-        )
-        value.body = localized.body
+
+        var localized = ClipAttachments.Result(body: value.body)
+        if settings.downloadImages {
+            localized = await ClipAttachments.localize(
+                body: value.body,
+                noteID: noteID,
+                vaultURL: repo.vaultURL,
+                fetcher: clipImageFetcher
+            )
+            value.body = localized.body
+        }
+
         let note: Note
         do {
             note = try repo.createClip(value, id: noteID)
@@ -263,14 +391,33 @@ extension AppState {
             }
             throw error
         }
+
+        // 落库之后才写快照：笔记 id 已确定，写失败也只影响附带文件。
+        var snapshotFailure: String?
+        if settings.saveSnapshots, let html = draft.snapshotHTML, !html.isEmpty {
+            do {
+                try ClipSnapshotStore.save(html: html, noteID: note.id, vaultURL: repo.vaultURL)
+            } catch {
+                snapshotFailure = error.localizedDescription
+            }
+        }
+
         refreshClips()
         loadAll()
         selection = note.id
         enterModule(.clips, scope: .clip(.unread))
         loadNote(id: note.id)
+
+        var trouble: [String] = []
         if !localized.skipped.isEmpty {
-            // 剪藏存下了（成功），但图片没落本地：带一条警告，别报成纯成功。
-            notify("已保存剪藏，\(localized.skipped.count) 张图片没能存到本地，正文里仍是原地址。", level: .warning)
+            trouble.append("\(localized.skipped.count) 张图片没能存到本地，正文里仍是原地址。")
+        }
+        if let snapshotFailure {
+            trouble.append("原版快照没保存下来（\(snapshotFailure)）。剪藏正文已经存好；在剪藏资料里点「补抓原版」可以再存一次。")
+        }
+        if !trouble.isEmpty {
+            // 剪藏存下了（成功），但附带的事没做完：带一条警告，别报成纯成功。
+            notify("已保存剪藏，" + trouble.joined(separator: " "), level: .warning)
         }
         return note
     }

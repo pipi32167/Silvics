@@ -156,6 +156,9 @@ struct ContextPanelView: View {
                 if let model = meta[ClipFields.aiModel], !model.isEmpty {
                     sourceRow("整理模型", model)
                 }
+                // 补抓原版：只针对有 http(s) 网址、不是 PDF 的剪藏（无网址 / PDF 不显示按钮）。
+                ClipSnapshotRefreshControl(note: clip, refined: false)
+                    .padding(.top, 3)
             }
         }
 

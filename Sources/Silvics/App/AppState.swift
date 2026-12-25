@@ -57,6 +57,8 @@ final class AppState: ObservableObject {
             // （issue #102 第 3 条：切笔记不取消请求）。
             guard oldValue?.id != current?.id else { return }
             loadAIConversation()
+            // 阅读档位跟着当前这一篇走：换成另一篇（或换回没有剪藏）就按设置重新初始化。
+            syncClipReadingMode(for: current)
         }
     }
     @Published private(set) var backlinks: [Backlink] = []
@@ -212,6 +214,24 @@ final class AppState: ObservableObject {
     @Published var clipEditingNoteID: String?
     /// 编辑中的草稿。键入由编辑器的 `onChange` 回填，落库只发生在退出编辑态。
     @Published var clipDraftBody: String = ""
+
+    /// 剪藏阅读档位（issue #119）：阅读版 / 原版 / Markdown。
+    ///
+    /// 只由 `setClipReadingMode(_:)`（用户切换）与 `syncClipReadingMode(for:)`（换篇按设置初始化）改。
+    /// 下一子任务的视图按它切三种模式。
+    @Published var clipReadingMode: ClipReadingMode = .reader
+    /// `clipReadingMode` 属于哪一篇。换一篇时按 `clipSettings.defaultReadingMode` 重新初始化。
+    var clipReadingModeNoteID: String?
+
+    /// 每篇剪藏「补抓原版」的状态（`ClipSnapshotRefresh`）。按 note.id 记：切换剪藏不影响结果归属。
+    @Published var clipSnapshotRefreshes: [String: ClipSnapshotRefresh] = [:]
+    /// 补抓原版的代次：删笔记时作废，在跑的任务回来也不许写快照。
+    var clipSnapshotRefreshTokens: [String: Int] = [:]
+    var clipSnapshotRefreshCounter: Int = 0
+    /// 网页渲染通道（新剪藏抓取与补抓原版共用）。单测换成桩：不建 `WKWebView`、不联网。
+    var clipWebRender: ClipPageFetch.Render = ClipPageFetch.webRender
+    /// 静态抓取通道（渲染失败时的回退）。单测换成桩。
+    var clipStaticFetch: ClipPageFetch.StaticFetch = ClipPageFetch.staticFetch
 
     /// 是否正在编辑剪藏正文。阅读视图按它决定可编辑与按钮文案。
     var isEditingClipBody: Bool { clipEditingNoteID != nil }
@@ -2281,6 +2301,12 @@ extension AppState {
         syncConflicts = conflicts
     }
 
+    /// 仅 DEBUG：单测注入同步设置。`saveSyncSettings` 会写 `UserDefaults.standard`（真实偏好），
+    /// 测试进程不能走那条路。
+    func debugSetSyncSettings(_ settings: SyncSettings) {
+        syncSettings = settings
+    }
+
 
     /// 仅 DEBUG：取证用，不经编辑器直接写一篇日记的正文。
     func debugSeedJournal(on date: String, body: String) {
@@ -2321,15 +2347,18 @@ extension AppState {
         do {
             _ = try repo.save(note)
             syncConflicts.removeAll { $0.noteId == conflict.noteId }
-            if syncSettings.isConfigured || !syncSettings.vaultPath.isEmpty {
-                let sync = VaultSync(repo: repo, settings: syncSettings)
-                let syncClips = syncSettings.syncClips
+            let settings = syncSettings
+            if settings.isConfigured || !settings.vaultPath.isEmpty {
+                let sync = VaultSync(repo: repo, settings: settings)
+                // 排除口径只在 `VaultSync.gitExcludes(for:)` / `gitUnstagePaths(for:)` 写一份：
+                // 「同步剪藏」「同步原页快照」两个开关都要生效，不能在这里自己拼。
+                let excludes = VaultSync.gitExcludes(for: settings)
+                let unstage = VaultSync.gitUnstagePaths(for: settings)
                 DispatchQueue.global(qos: .utility).async {
                     try? sync.exportAll()
                     let git = sync.git
-                    let excludes: [String] = syncClips
-                        ? []
-                        : [VaultFormat.noteDir(for: NoteTypes.clipID)]
+                    // 暂存区里可能残留旧版本或手工 `git add` 留下的文件，先撤下来（与同步同一条路径）。
+                    if !unstage.isEmpty { git.unstage(unstage) }
                     if git.isRepository(), git.hasLocalChanges(excluding: excludes) {
                         try? git.stageAll(excluding: excludes)
                         if git.stagedChangesExist() {

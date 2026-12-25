@@ -35,6 +35,8 @@ struct NewClipSheet: View {
     @State private var isSaving = false
     /// 扫描件、加密件改成粘贴后显示的提示。
     @State private var fallbackNote: String?
+    /// 正在抓取的那一次。取消或重开时作废：旧结果回来发现不是自己就不写界面。
+    @State private var ingestToken: Int = 0
     /// 正在往上拖东西。
     @State private var isDropTargeted = false
 
@@ -74,6 +76,10 @@ struct NewClipSheet: View {
             handleDrop(providers)
         }
         .interactiveDismissDisabled(phase == .preview)
+        .onDisappear {
+            // 面板关了：在跑的那一次结果不再写界面。
+            ingestToken &+= 1
+        }
         .onExitCommand {
             if phase == .preview {
                 if !isSaving { returnToInput() }
@@ -402,8 +408,10 @@ struct NewClipSheet: View {
         }
     }
 
+    /// 回输入态：作废在跑的那一次（返回、Esc 都会走到）。
     private func returnToInput() {
         errorText = nil
+        ingestToken &+= 1
         phase = .input
     }
 
@@ -421,24 +429,38 @@ struct NewClipSheet: View {
         fallbackNote = nil
         warnings = []
         let settings = app.clipSettings
-        switch await ClipFetchService.fetch(raw: raw, timeout: settings.fetchTimeout) {
-        case .failure(let error):
-            errorText = error.errorDescription
-            phase = .input
-        case .success(let page):
-            do {
-                phase = .working(page.isPDF ? "正在抽取 PDF 文字…" : "正在抽取正文…")
-                let outcome = try ClipIngest.outcome(fromPage: page)
-                var value = outcome.draft
-                warnings += outcome.warnings
-                if let warning = ClipIngest.shortBodyWarning(value.body) {
-                    warnings.append(warning)
-                }
-                value = await polish(value, settings: settings)
-                presentPreview(value)
-            } catch {
-                handleImportFailure(error, fallbackTitle: ClipIngest.pdfFileName(for: page.url))
+        let render = app.clipWebRender
+        let fetch = app.clipStaticFetch
+        ingestToken &+= 1
+        let token = ingestToken
+        do {
+            phase = .working("正在抓取网页…")
+            let outcome = try await ClipPageFetch.load(
+                raw: raw,
+                settings: settings,
+                render: render,
+                fetch: fetch
+            )
+            // 面板已经取消、重开或又开始了新的一次：旧结果不许覆盖新状态。
+            guard token == ingestToken, phase != .input else { return }
+            var value = outcome.ingest.draft
+            warnings += outcome.ingest.warnings
+            warnings += outcome.warnings
+            // 原页快照随草稿交给保存链路（听 `saveSnapshots`）。PDF 与粘贴没有快照。
+            value.snapshotHTML = outcome.snapshotHTML
+            phase = .working("正在抽取正文…")
+            if let warning = ClipIngest.shortBodyWarning(value.body) {
+                warnings.append(warning)
             }
+            value = await polish(value, settings: settings)
+            guard token == ingestToken, phase != .input else { return }
+            presentPreview(value)
+        } catch {
+            guard token == ingestToken, phase != .input else { return }
+            handleImportFailure(
+                error,
+                fallbackTitle: ClipIngest.pdfFileName(for: URL(string: raw) ?? URL(fileURLWithPath: "."))
+            )
         }
     }
 
@@ -448,6 +470,8 @@ struct NewClipSheet: View {
         warnings = []
         do {
             var value = try ClipIngest.draft(fromText: pastedBody, title: pastedTitle)
+            // 粘贴正文没有网页原版：不带快照，也不伪造一份。
+            value.snapshotHTML = nil
             if let existing = app.existingClip(forBody: value.body) {
                 warnings.append("内容与已剪藏的《\(existing.title)》相同，仍然可以再存一份。")
             }
@@ -471,6 +495,8 @@ struct NewClipSheet: View {
                 : "正在整理…")
             let outcome = try ClipIngest.outcome(fromFile: pickedFile)
             var value = outcome.draft
+            // 导入的文件没有网页原版（HTML 文件也没有）：不带快照。
+            value.snapshotHTML = nil
             warnings += outcome.warnings
             if let existing = app.existingClip(forBody: value.body) {
                 warnings.append("内容与已剪藏的《\(existing.title)》相同，仍然可以再存一份。")
@@ -549,7 +575,6 @@ struct NewClipSheet: View {
         previewTags = draft.tags
         phase = .preview
     }
-
     /// 保存。`saveClip` 会先把正文里的远程图片落到本地 vault，所以是异步的。
     private func save(useAI: Bool) async {
         guard phase == .preview, !isSaving, hasPreviewTitle, var draft else { return }

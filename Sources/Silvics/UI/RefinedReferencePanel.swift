@@ -509,6 +509,9 @@ private struct RefinedClipMaterialsPage: View {
                 }
             }
             .padding(.top, 2)
+            // 补抓原版：只针对有 http(s) 网址、不是 PDF 的剪藏（无网址 / PDF 不显示按钮）。
+            ClipSnapshotRefreshControl(note: clip, refined: true)
+                .padding(.top, 2)
         }
     }
 

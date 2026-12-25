@@ -71,8 +71,53 @@ struct ClipSettingsPane: View {
                             .foregroundStyle(Tokens.ink2)
                     }
                 }
+                Picker("默认阅读模式", selection: binding(\.defaultReadingMode)) {
+                    ForEach(ClipReadingMode.allCases, id: \.self) { mode in
+                        Text(mode.label).tag(mode)
+                    }
+                }
+                .pickerStyle(.menu)
+                Text("打开一篇剪藏时先进这一档；每一篇可以单独切。")
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             } header: {
                 Text("阅读")
+            }
+
+            Section {
+                Toggle(isOn: binding(\.saveSnapshots)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("保存原版快照")
+                        Text("新剪藏额外存一份离线网页（attachments/<剪藏>/original.html），原版那一档靠它排版。")
+                            .font(FormTypography.detail)
+                            .foregroundStyle(Tokens.ink2)
+                    }
+                }
+                Toggle(isOn: binding(\.downloadImages)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("下载文章图片")
+                        Text("正文里的远程图片存到本地 vault；关掉后正文与快照都保留原地址，断网时看不到图。")
+                            .font(FormTypography.detail)
+                            .foregroundStyle(Tokens.ink2)
+                    }
+                }
+                Toggle(isOn: binding(\.preserveFonts)) {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text("保留网页字体")
+                        Text(app.clipSettings.saveSnapshots
+                             ? "原版快照里内联网站字体。字体文件大，默认回退到系统字体。"
+                             : "先打开「保存原版快照」才能保留网页字体：字体存在快照里。")
+                            .font(FormTypography.detail)
+                            .foregroundStyle(Tokens.ink2)
+                    }
+                }
+                .disabled(!app.clipSettings.saveSnapshots)
+            } header: {
+                Text("原版快照")
+            } footer: {
+                Text("关掉「保存原版快照」后，已存下的原版不动；在剪藏资料里随时能「补抓原版」。")
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.ink2)
             }
 
             Section {

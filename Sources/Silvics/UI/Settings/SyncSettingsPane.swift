@@ -190,12 +190,27 @@ struct SyncSettingsPane: View {
                         .foregroundStyle(Tokens.ink2)
                 }
             }
+            Toggle(isOn: $draft.syncClipSnapshots) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("同步原版快照")
+                    Text(draft.syncClips
+                         ? "把剪藏的原版快照（attachments/<剪藏>/original.html）一起推到远端。默认关：快照大，不一定想上传。"
+                         : "先把「同步剪藏」打开才能同步原版快照：关掉同步剪藏时它跟着一起排除。")
+                        .font(FormTypography.detail)
+                        .foregroundStyle(Tokens.ink2)
+                }
+            }
+            .disabled(!draft.syncClips)
             LabeledContent("剪藏") {
                 Text("\(app.clipTotalCount) 条，\(draft.syncClips ? "已纳入同步" : "未纳入同步")")
                     .foregroundStyle(.secondary)
             }
         } header: {
             Text("剪藏")
+        } footer: {
+            Text("关掉同步的项只留本机：不导出、不提交。已经推上去的文件不会从远端历史里撤回。")
+                .font(FormTypography.detail)
+                .foregroundStyle(Tokens.ink2)
         }
     }
 

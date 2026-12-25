@@ -111,6 +111,12 @@ struct ClipDraft: Equatable {
     var status: ClipStatus = .unread
     var aiState: ClipAIState = .pending
     var aiModel: String = ""
+    /// 本次抓来的原页快照（自包含离线 HTML）。nil = 这次没有可保存的原版
+    /// （粘贴正文、导入文件、PDF 与渲染失败退静态）。
+    ///
+    /// 不写进 `clips/<id>.md`：快照由 `ClipSnapshotStore` 存成 `attachments/<id>/original.html`，
+    /// 只有保存链路读它（听 `ClipSettings.saveSnapshots`）。
+    var snapshotHTML: String? = nil
 }
 
 enum ClipError: LocalizedError, Equatable {
