@@ -1,5 +1,15 @@
 import Foundation
 
+/// 剪藏的阅读视图。存 `ClipSettings`，改完立即生效；也可以只在单篇上临时切换。
+enum ClipReadingMode: String, Codable, CaseIterable, Equatable {
+    /// 渲染后的阅读视图（默认）。
+    case reader
+    /// 原页快照：用保存下来的 HTML 还原原文排版。
+    case original
+    /// Markdown 源文。
+    case markdown
+}
+
 /// 剪藏的本机设置。存 UserDefaults，不进 vault。
 ///
 /// 这些是「怎么剪」的偏好，不是任何一篇剪藏的内容。改完立即生效，没有保存按钮。
@@ -15,6 +25,14 @@ struct ClipSettings: Codable, Equatable {
     var fetchTimeout: Int = 15
     /// 打开剪藏后自动标已读。
     var markReadOnOpen: Bool = true
+    /// 打开剪藏时默认进哪个视图。
+    var defaultReadingMode: ClipReadingMode = .reader
+    /// 保存剪藏时把原页 HTML 存一份到 vault（`attachments/<id>/original.html`）。
+    var saveSnapshots: Bool = true
+    /// 保存剪藏时把正文里的远程图片下到本地。
+    var downloadImages: Bool = true
+    /// 原页快照里保留原站字体。默认关：字体文件大且跨站不可信。
+    var preserveFonts: Bool = false
 
     static let defaultsKey = "silvics.clips.settings"
     static let allowedSummaryLimits = [150, 300, 500]
@@ -35,6 +53,12 @@ struct ClipSettings: Codable, Equatable {
         targetTagCount = try c.decodeIfPresent(Int.self, forKey: .targetTagCount) ?? fallback.targetTagCount
         fetchTimeout = try c.decodeIfPresent(Int.self, forKey: .fetchTimeout) ?? fallback.fetchTimeout
         markReadOnOpen = try c.decodeIfPresent(Bool.self, forKey: .markReadOnOpen) ?? fallback.markReadOnOpen
+        // 旧设置没有这四个键；不认识的阅读档位回落默认，不能把其它字段一起丢了。
+        let modeRaw = try? c.decode(String.self, forKey: .defaultReadingMode)
+        defaultReadingMode = modeRaw.flatMap(ClipReadingMode.init(rawValue:)) ?? fallback.defaultReadingMode
+        saveSnapshots = try c.decodeIfPresent(Bool.self, forKey: .saveSnapshots) ?? fallback.saveSnapshots
+        downloadImages = try c.decodeIfPresent(Bool.self, forKey: .downloadImages) ?? fallback.downloadImages
+        preserveFonts = try c.decodeIfPresent(Bool.self, forKey: .preserveFonts) ?? fallback.preserveFonts
         self = repaired()
     }
 

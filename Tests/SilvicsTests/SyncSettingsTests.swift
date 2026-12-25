@@ -21,6 +21,29 @@ final class SyncSettingsTests: XCTestCase {
         XCTAssertEqual(decoded.syncIntervalMinutes, 15, "只允许 5/10/15/30/60")
     }
 
+    func testClipSnapshotSyncDefaultsOffAndOldJSONKeepsItOff() throws {
+        XCTAssertFalse(SyncSettings().syncClipSnapshots, "原页快照默认不跟着推送")
+
+        // 0.17.15 及以前的设置：没有 syncClipSnapshots 这个键。
+        let old = #"{"syncClips":true,"remoteURL":"git@github.com:me/v.git"}"#
+        let decoded = try JSONDecoder().decode(SyncSettings.self, from: Data(old.utf8))
+        XCTAssertTrue(decoded.syncClips, "旧字段照常读")
+        XCTAssertFalse(decoded.syncClipSnapshots, "缺字段按关闭处理，向后兼容")
+
+        let on = try JSONDecoder().decode(SyncSettings.self, from: Data(#"{"syncClipSnapshots":true}"#.utf8))
+        XCTAssertTrue(on.syncClipSnapshots)
+        XCTAssertTrue(on.syncClips, "其它字段仍取默认")
+
+        // 存一次再读，开关不丢。
+        let suite = "sync-settings-snapshots-\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var settings = SyncSettings()
+        settings.syncClipSnapshots = true
+        settings.save(to: defaults)
+        XCTAssertTrue(SyncSettings.load(from: defaults).syncClipSnapshots)
+    }
+
     func testRemoteURLValidation() {
         var settings = SyncSettings()
         XCTAssertNil(settings.remoteURLProblem, "空串表示不配远端")

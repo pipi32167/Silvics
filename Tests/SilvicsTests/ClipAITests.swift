@@ -55,6 +55,66 @@ final class ClipSettingsTests: XCTestCase {
         ClipSettings.clear(from: defaults)
         XCTAssertEqual(ClipSettings.load(from: defaults), ClipSettings())
     }
+
+    // MARK: - 原页快照与阅读模式
+
+    func testSnapshotDisplayDefaults() {
+        let settings = ClipSettings()
+        XCTAssertEqual(settings.defaultReadingMode, .reader, "默认进阅读视图")
+        XCTAssertTrue(settings.saveSnapshots, "默认保存原页快照")
+        XCTAssertTrue(settings.downloadImages, "默认把远程图片下到本地")
+        XCTAssertFalse(settings.preserveFonts, "默认不保留原页字体")
+    }
+
+    func testOldSettingsJSONWithoutSnapshotFieldsKeepsDefaults() throws {
+        // 0.17.15 及以前只写这六个字段。
+        let json = #"{"autoSummarize":false,"titleStrategy":"never","summaryLimit":150,"targetTagCount":3,"fetchTimeout":10,"markReadOnOpen":false}"#
+        let decoded = try JSONDecoder().decode(ClipSettings.self, from: Data(json.utf8))
+        XCTAssertFalse(decoded.autoSummarize, "旧字段照常读")
+        XCTAssertEqual(decoded.titleStrategy, .never)
+        XCTAssertEqual(decoded.summaryLimit, 150)
+        XCTAssertEqual(decoded.targetTagCount, 3)
+        XCTAssertEqual(decoded.fetchTimeout, 10)
+        XCTAssertFalse(decoded.markReadOnOpen)
+        XCTAssertEqual(decoded.defaultReadingMode, .reader)
+        XCTAssertTrue(decoded.saveSnapshots)
+        XCTAssertTrue(decoded.downloadImages)
+        XCTAssertFalse(decoded.preserveFonts)
+    }
+
+    func testReadingModesRoundTrip() throws {
+        XCTAssertEqual(ClipReadingMode.allCases, [.reader, .original, .markdown])
+        for mode in ClipReadingMode.allCases {
+            var settings = ClipSettings()
+            settings.defaultReadingMode = mode
+            let data = try JSONEncoder().encode(settings)
+            XCTAssertEqual(try JSONDecoder().decode(ClipSettings.self, from: data).defaultReadingMode, mode)
+        }
+    }
+
+    func testUnknownReadingModeFallsBackWithoutLosingOtherFields() throws {
+        let json = #"{"defaultReadingMode":"pdf","saveSnapshots":false,"downloadImages":false,"preserveFonts":true}"#
+        let decoded = try JSONDecoder().decode(ClipSettings.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded.defaultReadingMode, .reader, "不认识的档位回落默认")
+        XCTAssertFalse(decoded.saveSnapshots)
+        XCTAssertFalse(decoded.downloadImages)
+        XCTAssertTrue(decoded.preserveFonts)
+    }
+
+    func testSnapshotFlagsSurviveSaveLoad() {
+        var settings = ClipSettings()
+        settings.defaultReadingMode = .original
+        settings.saveSnapshots = false
+        settings.downloadImages = false
+        settings.preserveFonts = true
+        settings.save(to: defaults)
+
+        let loaded = ClipSettings.load(from: defaults)
+        XCTAssertEqual(loaded.defaultReadingMode, .original)
+        XCTAssertFalse(loaded.saveSnapshots)
+        XCTAssertFalse(loaded.downloadImages)
+        XCTAssertTrue(loaded.preserveFonts)
+    }
 }
 
 final class ClipTagPolicyTests: XCTestCase {

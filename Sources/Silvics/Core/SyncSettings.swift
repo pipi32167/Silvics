@@ -16,6 +16,12 @@ struct SyncSettings: Codable, Equatable {
     var syncIntervalMinutes: Int = 15
     /// 是否把剪藏一起同步。关掉时导出跳过 clips/，导入也不拉剪藏。
     var syncClips: Bool = true
+    /// 是否把剪藏的原页快照（`attachments/<id>/original.html`）一起提交到 git。
+    ///
+    /// 默认关：原页 HTML 动辄几百 KB 到几 MB，不是每人都想把它们推到远端。
+    /// 只管这一份快照文件，同目录的图片（`attachments/` 其余文件）照旧同步；
+    /// 「同步剪藏」关掉时两者一起排除。旧设置没有这个键，按关处理。
+    var syncClipSnapshots: Bool = false
 
     var lastSyncedAt: Int64 = 0
     var lastMessage: String = ""
@@ -50,7 +56,7 @@ struct SyncSettings: Codable, Equatable {
 
     enum CodingKeys: String, CodingKey {
         case vaultPath, remoteURL, branch, authorName, authorEmail, sshKeyPath
-        case backgroundSync, syncIntervalMinutes, syncClips, lastSyncedAt, lastMessage
+        case backgroundSync, syncIntervalMinutes, syncClips, syncClipSnapshots, lastSyncedAt, lastMessage
     }
 
     init() {}
@@ -68,6 +74,8 @@ struct SyncSettings: Codable, Equatable {
         syncIntervalMinutes = try c.decodeIfPresent(Int.self, forKey: .syncIntervalMinutes)
             ?? fallback.syncIntervalMinutes
         syncClips = try c.decodeIfPresent(Bool.self, forKey: .syncClips) ?? fallback.syncClips
+        syncClipSnapshots = try c.decodeIfPresent(Bool.self, forKey: .syncClipSnapshots)
+            ?? fallback.syncClipSnapshots
         lastSyncedAt = try c.decodeIfPresent(Int64.self, forKey: .lastSyncedAt) ?? 0
         lastMessage = try c.decodeIfPresent(String.self, forKey: .lastMessage) ?? ""
         if !Self.allowedIntervals.contains(syncIntervalMinutes) {

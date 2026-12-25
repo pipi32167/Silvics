@@ -62,15 +62,38 @@ final class VaultSync {
         settings.syncClips || type != NoteTypes.clipID
     }
 
-    /// git 暂存时要排除的目录。关闭「同步剪藏」时 clips/ 一律不进提交。
+    /// git 状态判断与暂存要排除的 pathspec（`:(exclude)` 形态）。
     ///
-    /// 剪藏正文里的图片也落在 vault 的 `attachments/` 下，所以同一条开关一起管：
-    /// 剪藏不同步，它的附件也不该跟着推上去。
-    private var gitExcludes: [String] {
-        settings.syncClips
-            ? []
-            : [VaultFormat.noteDir(for: NoteTypes.clipID), ClipAttachments.dirName]
+    /// - 关闭「同步剪藏」：`clips/` 与整个 `attachments/`（剪藏图片 + 原页快照）都不进提交。
+    /// - 开着「同步剪藏」但关闭「同步原页快照」：只排除 `attachments/<id>/original.html`，
+    ///   同目录的普通图片照旧提交。
+    ///
+    /// 开关只决定**本机**暂存与「有没有改动」的判断：关掉后本机改、删快照不产生提交，
+    /// 重新打开才把积下的改动补推上去；已经推上去的快照不会从远端历史里被撤回。
+    /// 远端独有/改过的快照由 `resolveSnapshots` 逐个三方合并（无论开关都要保住远端最新树里那一份）。
+    /// 普通图片等其它附件文件不在这个处理范围：落后的设备做合并推送时走 `merge -s ours`，
+    /// 树取我方，远端新增而本机没落盘的附件文件会从远端最新提交上消失（旧提交仍可取回）。
+    static func gitExcludes(for settings: SyncSettings) -> [String] {
+        guard settings.syncClips else {
+            return [VaultFormat.noteDir(for: NoteTypes.clipID), ClipAttachments.dirName]
+        }
+        guard !settings.syncClipSnapshots else { return [] }
+        return [ClipSnapshotStore.gitExcludePathspec]
     }
+
+    /// 撤出暂存区用的正面 pathspec，与 `gitExcludes(for:)` 成对。
+    ///
+    /// 不能用排除形态：`git reset -- ':(exclude)…'` 的意思是「除它以外全部撤掉」。
+    static func gitUnstagePaths(for settings: SyncSettings) -> [String] {
+        guard settings.syncClips else {
+            return [VaultFormat.noteDir(for: NoteTypes.clipID), ClipAttachments.dirName]
+        }
+        guard !settings.syncClipSnapshots else { return [] }
+        return [ClipSnapshotStore.gitPathspec]
+    }
+
+    private var gitExcludes: [String] { Self.gitExcludes(for: settings) }
+    private var unstagePaths: [String] { Self.gitUnstagePaths(for: settings) }
 
     // MARK: - 导出
 
@@ -346,6 +369,8 @@ final class VaultSync {
         var importedNotes = 0
         var removedNotes = 0
         var templatesSynced = 0
+        /// 按三方合并写回 / 删除的原页快照份数。
+        var snapshotsSynced = 0
         var pushed = false
         var conflicts: [String] = []
         var notes: [String] = []
@@ -355,6 +380,7 @@ final class VaultSync {
             if importedNotes > 0 { parts.append("拉入 \(importedNotes) 篇") }
             if removedNotes > 0 { parts.append("远端删除 \(removedNotes) 篇") }
             if templatesSynced > 0 { parts.append("模板 \(templatesSynced) 份") }
+            if snapshotsSynced > 0 { parts.append("原页快照 \(snapshotsSynced) 份") }
             if exportedFiles > 0 { parts.append("写出 \(exportedFiles) 个文件") }
             if pushed { parts.append("已推送") }
             if !conflicts.isEmpty { parts.append("\(conflicts.count) 处冲突待处理") }
@@ -383,9 +409,10 @@ final class VaultSync {
             try git.setRemote(settings.remoteURL)
         }
 
-        // 关闭「同步剪藏」时，clips/ 既不进暂存，也不参与「有没有改动」的判断。
+        // 关闭「同步剪藏」或「同步原页快照」时，对应路径既不进暂存，也不参与「有没有改动」的判断。
+        // 暂存区里可能残留旧版本或手工 `git add` 留下的文件，先撤下来。
         let excludes = gitExcludes
-        if !excludes.isEmpty { git.unstage(excludes) }
+        if !unstagePaths.isEmpty { git.unstage(unstagePaths) }
         if git.hasLocalChanges(excluding: excludes) {
             try git.stageAll(excluding: excludes)
             if git.stagedChangesExist() {
@@ -412,6 +439,7 @@ final class VaultSync {
                 report.importedNotes += resolution.imported
                 report.removedNotes += resolution.removed
                 report.templatesSynced += resolution.templates
+                report.snapshotsSynced += resolution.snapshots
                 report.conflicts += resolution.conflicts
                 report.notes += resolution.notes
 
@@ -519,6 +547,7 @@ final class VaultSync {
         var imported = 0
         var removed = 0
         var templates = 0
+        var snapshots = 0
         var conflicts: [String] = []
         var notes: [String] = []
     }
@@ -540,6 +569,13 @@ final class VaultSync {
         result.templates = templates.changed
         result.conflicts += templates.conflicts
         result.notes += templates.notes
+
+        // 原页快照按文件逐个三方合并。合并提交走 `-s ours`（树取我方），不处理的话
+        // 远端新增/更新的 `attachments/<id>/original.html` 会被我们推正文时嫌掉。
+        let snapshots = try resolveSnapshots(git: git, branch: branch, baseRev: baseRev, changed: changed)
+        result.snapshots = snapshots.resolved
+        result.conflicts += snapshots.conflicts
+        result.notes += snapshots.notes
 
         var localById: [String: VaultFormat.Note] = [:]
         for note in try repo.vaultNotes() { localById[note.id] = note }
@@ -753,6 +789,161 @@ final class VaultSync {
             }
         }
         return (count, conflicts, notes)
+    }
+
+    // MARK: - 原页快照合并
+
+    /// 原页快照是否跟着本机一起同步：两个开关都要开。
+    ///
+    /// 关掉任一开关时，本机的快照文件一个字节都不碰（不写、不删、不暂存），
+    /// 只在 git 索引里保住远端那一份，免得 `merge -s ours` 把远端最新树上的快照冲掉。
+    private var snapshotsSynced: Bool { settings.syncClips && settings.syncClipSnapshots }
+
+    /// 把远端改过的原页快照（`attachments/<id>/original.html`）逐个文件处理。
+    ///
+    /// 为什么不能不管：合并提交走 `merge -s ours`（树取我方），远端新增/改过的快照如果不在索引里，
+    /// 推送的树里就没有它，会把远端最新树上的那份删掉；开着快照同步的设备也永远读不到另一台的快照。
+    ///
+    /// **开着快照同步**时按字节三方合并（base 取 `merge-base` 那一版，与笔记的 `.base/` 同口径）：
+    /// - 本机与远端相同：不动。
+    /// - 远端改/新增，本机没改（等于 base、或本机没有且无 base）：把远端字节写回本机并暂存。
+    /// - 两边都改（含两边各自新建不同的一份）：保留本机，远端那份写进 `.conflicts/` 并报冲突。
+    /// - 远端删、本机没改：跟着删；本机改过：保留本机并报冲突。
+    /// - 远端没改：不动本机（本机的改/删由同步开头那次提交带上去）。
+    ///
+    /// **关掉任一开关**时走 `preserveRemoteSnapshotsInIndex`：本机文件原样不动，
+    /// 只把远端那一份写进 git 索引（`update-index --cacheinfo`）或从索引拿掉，
+    /// 不从本地内容暂存。同路径本机与远端不同时，索引里是远端版本、工作区仍是本地内容。
+    ///
+    /// 任何一步读/写/留档失败都抛错中止同步（不合并、不推送）；**git 读失败绝不当成「远端删了」**。
+    private func resolveSnapshots(
+        git: GitClient,
+        branch: String,
+        baseRev: String,
+        changed: [String]
+    ) throws -> (resolved: Int, conflicts: [String], notes: [String]) {
+        let snapshotPaths = changed.filter { ClipSnapshotStore.noteID(fromRelativePath: $0) != nil }
+        guard !snapshotPaths.isEmpty else { return (0, [], []) }
+        guard snapshotsSynced else {
+            try preserveRemoteSnapshotsInIndex(git: git, branch: branch, baseRev: baseRev, paths: snapshotPaths)
+            return (0, [], [])
+        }
+
+        var resolved = 0
+        var conflicts: [String] = []
+        var notes: [String] = []
+        var staged: [String] = []
+
+        for path in snapshotPaths {
+            guard let noteID = ClipSnapshotStore.noteID(fromRelativePath: path) else { continue }
+            let localURL = vaultURL.appendingPathComponent(path)
+            let local = try readWorkingFile(localURL)
+            // `fileData` 只在「该版本里真没有这个文件」时返回 nil，读失败抛错。
+            let remote = try git.fileData(path: path, ref: "origin/\(branch)")
+            let base = try git.fileData(path: path, ref: baseRev)
+
+            switch (remote, local) {
+            case (nil, nil):
+                continue
+
+            case (nil, let local?):
+                // 远端删了。没有 base 无从判本机改没改：保留本机。
+                guard let base else { continue }
+                if local == base {
+                    // 本机没改：跟着删，删除也要进暂存（合并树里才真的没有它）。
+                    try FileManager.default.removeItem(at: localURL)
+                    staged.append(path)
+                    resolved += 1
+                    notes.append("删除原页快照")
+                } else {
+                    conflicts.append("《\(noteID)》原页快照远端已删除、本机有改动，已保留本机")
+                    try archiveSnapshotConflict(noteID: noteID, remote: nil, local: local)
+                }
+
+            case (let remote?, let local?):
+                if local == remote { continue }
+                if let base, remote == base { continue } // 远端没改：保留本机
+                guard let base, local == base else {
+                    // 两边都改（含各自新建不同的一份）：保留本机，远端那份留档。
+                    conflicts.append("《\(noteID)》原页快照两边都改了，保留本机，远端版本已留档")
+                    try archiveSnapshotConflict(noteID: noteID, remote: remote, local: local)
+                    continue
+                }
+                // 本机没改，取远端：写失败就抛出中止同步，不能留个缺快照的树继续推。
+                try VaultFormat.writeAtomic(remote, to: localURL)
+                staged.append(path)
+                resolved += 1
+                notes.append("拉入原页快照")
+
+            case (let remote?, nil):
+                // 本机没有：远端新增（无 base），或本机删了而远端改了。
+                if let base {
+                    if remote != base {
+                        // 本机删了、远端改了：尊重本机删除，远端新版本留档并报冲突。
+                        conflicts.append("《\(noteID)》原页快照远端有改动、本机已删除，已保留本机的删除，远端版本已留档")
+                        try archiveSnapshotConflict(noteID: noteID, remote: remote, local: nil)
+                    }
+                    continue
+                }
+                try VaultFormat.writeAtomic(remote, to: localURL)
+                staged.append(path)
+                resolved += 1
+                notes.append("拉入原页快照")
+            }
+        }
+
+        // 取远端 / 跟着删的几份单独放回暂存区：`stageAll(excluding:)` 可能跳过快照路径，
+        // 显式暂存保证合并树里是处理后的正确内容。
+        try git.stage(staged)
+        return (resolved, conflicts, notes)
+    }
+
+    /// 读工作区文件的原始字节。不存在返回 nil；存在但读失败抛错（不能当删除）。
+    private func readWorkingFile(_ url: URL) throws -> Data? {
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        return try Data(contentsOf: url)
+    }
+
+    /// 关闭快照同步（或同步剪藏）时保住远端树里的快照：**只动 git 索引，不碰本机文件**。
+    ///
+    /// - 远端有、相对 base 变了（或新出现）：`update-index --cacheinfo` 放远端那一份。
+    ///   不用 `git add`：那会把工作区里的本地内容暂存上去，把远端版本盖掉。
+    /// - 远端删了（base 里有）：`update-index --force-remove` 从索引拿掉，工作区文件不删。
+    /// - 远端没改：索引维持本机现状。
+    ///
+    /// git 读失败会抛错中止同步，不当成「远端删了」。
+    private func preserveRemoteSnapshotsInIndex(
+        git: GitClient,
+        branch: String,
+        baseRev: String,
+        paths: [String]
+    ) throws {
+        for path in paths {
+            let remote = try git.fileEntry(path: path, ref: "origin/\(branch)")
+            let base = try git.fileEntry(path: path, ref: baseRev)
+            if let remote {
+                guard base?.sha != remote.sha else { continue } // 远端没改
+                try git.updateIndex(mode: remote.mode, sha: remote.sha, path: path)
+            } else if base != nil {
+                try git.removeFromIndex([path])
+            }
+        }
+    }
+
+    /// 原页快照冲突留档：远端与本机各一份（有的才写），放 `.conflicts/`，不进 git。
+    /// 写失败抛错：不能把留档失败吞掉后继续推送，那等于把对面那份丢了。
+    private func archiveSnapshotConflict(noteID: String, remote: Data?, local: Data?) throws {
+        let stem = "snapshot-\(noteID).\(deviceShortId()).\(timestamp())"
+        if let remote {
+            try VaultFormat.writeAtomic(
+                remote, to: conflictsURL.appendingPathComponent("\(stem).remote.html")
+            )
+        }
+        if let local {
+            try VaultFormat.writeAtomic(
+                local, to: conflictsURL.appendingPathComponent("\(stem).local.html")
+            )
+        }
     }
 
     /// 模板冲突留档：两边原文各一份，路径能看出是哪一份模板。
