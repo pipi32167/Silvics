@@ -226,7 +226,14 @@ struct AgentTools {
         let hits = try notes.repo.search(query, limit: limit, includeJournal: true)
         guard !hits.isEmpty else { return "没有找到匹配「\(query)」的笔记。" }
         let lines = hits.map { hit -> String in
-            "[[\(hit.title)]]（类型：\(hit.type)）：\(hit.snippet)"
+            // 批注额外标出所属原文：光看批注正文不知道它在说哪篇。
+            var source = ""
+            if hit.type == NoteTypes.annotationID,
+               let note = try? notes.repo.note(id: hit.id),
+               let title = note.metaFields[AnnotationFields.sourceTitle], !title.isEmpty {
+                source = "，来源：\(title)"
+            }
+            return "[[\(hit.title)]]（类型：\(hit.type)\(source)）：\(hit.snippet)"
         }
         return "找到 \(hits.count) 篇：\n" + lines.joined(separator: "\n")
     }

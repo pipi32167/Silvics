@@ -441,15 +441,18 @@ struct GRDBNoteRepository: NoteRepository {
         let rowid = try Int64.fetchOne(db, sql: "SELECT rowid FROM note WHERE id = ?", arguments: [note.id])
         guard let rowid else { return }
         try db.execute(sql: "DELETE FROM note_fts WHERE rowid = ?", arguments: [rowid])
-        // 剪藏的摘要与标签不在正文里，补进全文索引，否则按摘要或标签搜不到。
+        // 不在正文里但要能搜到的字段：类型段里标为可搜索的键（剪藏摘要、批注引文与来源标题）
+        // 与元数据标签（剪藏），补进全文索引，否则按它们搜不到。
         var indexedBody = note.body
-        if !note.noteType.tagsInBody {
-            let meta = note.metaFields
-            var extras: [String] = []
-            if let summary = meta[ClipFields.summary], !summary.isEmpty { extras.append(summary) }
-            extras.append(contentsOf: note.tagNames)
-            if !extras.isEmpty { indexedBody += "\n" + extras.joined(separator: "\n") }
+        let meta = note.metaFields
+        var extras: [String] = []
+        for key in note.noteType.searchableMetaFields {
+            if let value = meta[key], !value.isEmpty { extras.append(value) }
         }
+        if !note.noteType.tagsInBody {
+            extras.append(contentsOf: note.tagNames)
+        }
+        if !extras.isEmpty { indexedBody += "\n" + extras.joined(separator: "\n") }
         try db.execute(
             sql: "INSERT INTO note_fts(rowid, title, body) VALUES (?, ?, ?)",
             arguments: [rowid, note.title, indexedBody]
@@ -460,51 +463,129 @@ struct GRDBNoteRepository: NoteRepository {
 
     /// 按类型集合搜索。每个模块只查自己的类型，不会串。
     func search(_ query: String, types: Set<String>, limit: Int = 50) throws -> [NoteSummary] {
+        try searchHits(query, types: types, limit: limit).map(\.summary)
+    }
+
+    /// 全文搜索并标出命中字段。标题、正文、批注的引文与来源标题、元数据标签都能命中。
+    ///
+    /// - 查询少于 3 个字时 trigram 分词器用不了，退回 `LIKE`；`LIKE` 路径覆盖同样的字段
+    ///   （标题、正文、`annotation.quote`、`annotation.sourceTitle`、`tags`）。
+    /// - 纯高亮（批注正文为空）默认不进搜索结果，`includingPureHighlights: true` 时包含。
+    /// - 空查询是取该类型的列表，不排纯高亮，`matchedFields` 为空。
+    func searchHits(
+        _ query: String,
+        types: Set<String>,
+        limit: Int = 50,
+        includingPureHighlights: Bool = false
+    ) throws -> [SearchHit] {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let types = types.sorted()
         guard !types.isEmpty else { return [] }
-        guard !q.isEmpty else { return try summaries().filter { types.contains($0.type) } }
+        guard !q.isEmpty else {
+            return try summaries()
+                .filter { types.contains($0.type) }
+                .map { SearchHit(summary: $0, matchedFields: [], quote: nil, sourceId: nil, sourceTitle: nil) }
+        }
         let typeFilter = "AND n.type IN (\(Self.typePlaceholders(count: types.count)))"
+        // 正文为空就不进搜索的类型（批注的纯高亮）默认挡掉。规则读描述符，不写类型名。
+        let hiddenEmptyTypes = includingPureHighlights
+            ? []
+            : types.filter { !NoteTypes.descriptor(for: $0).searchableWhenBodyEmpty }
+        let emptyBodyFilter = hiddenEmptyTypes.isEmpty
+            ? ""
+            : "AND NOT (n.type IN (\(Self.typePlaceholders(count: hiddenEmptyTypes.count))) AND trim(n.body) = '')"
         return try db.reader.read { conn in
             // trigram 分词器要求查询串至少 3 个字符；短查询退回 LIKE。
             let rows: [Row]
             if q.count >= 3 {
                 var arguments: [any DatabaseValueConvertible] = [Self.ftsQuery(q)]
                 arguments.append(contentsOf: types)
+                arguments.append(contentsOf: hiddenEmptyTypes)
                 arguments.append(limit)
                 rows = try Row.fetchAll(conn, sql: """
                     SELECT n.id AS id, n.title AS title, n.status AS status, n.body AS body,
-                           n.updatedAt AS updatedAt, n.type AS type
+                           n.meta AS meta, n.updatedAt AS updatedAt, n.type AS type
                     FROM note_fts f JOIN note n ON n.rowid = f.rowid
-                    WHERE note_fts MATCH ? \(typeFilter)
+                    WHERE note_fts MATCH ? \(typeFilter) \(emptyBodyFilter)
                     ORDER BY n.updatedAt DESC LIMIT ?
                     """, arguments: StatementArguments(arguments))
             } else {
-                var arguments: [any DatabaseValueConvertible] = ["%\(Self.likeEscaped(q))%", "%\(Self.likeEscaped(q))%"]
+                let pattern = "%\(Self.likeEscaped(q))%"
+                var arguments: [any DatabaseValueConvertible] = [pattern, pattern, pattern, pattern, pattern]
                 arguments.append(contentsOf: types)
+                arguments.append(contentsOf: hiddenEmptyTypes)
                 arguments.append(limit)
                 rows = try Row.fetchAll(conn, sql: """
-                    SELECT id, title, status, body, updatedAt, type FROM note n
-                    WHERE (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\') \(typeFilter)
-                    ORDER BY updatedAt DESC LIMIT ?
+                    SELECT n.id AS id, n.title AS title, n.status AS status, n.body AS body,
+                           n.meta AS meta, n.updatedAt AS updatedAt, n.type AS type
+                    FROM note n
+                    WHERE (n.title LIKE ? ESCAPE '\\'
+                        OR n.body LIKE ? ESCAPE '\\'
+                        OR n.tags LIKE ? ESCAPE '\\'
+                        OR json_extract(n.meta, '$.quote') LIKE ? ESCAPE '\\'
+                        OR json_extract(n.meta, '$.sourceTitle') LIKE ? ESCAPE '\\')
+                      \(typeFilter) \(emptyBodyFilter)
+                    ORDER BY n.updatedAt DESC LIMIT ?
                     """, arguments: StatementArguments(arguments))
             }
             let counts = try Self.backlinkCounts(conn)
             return rows.map { row in
-                let id: String = row["id"]
-                let body: String = row["body"]
-                return NoteSummary(
-                    id: id,
-                    title: row["title"],
-                    status: NoteStatus(rawValue: row["status"]) ?? .seedling,
-                    backlinkCount: counts[id] ?? 0,
-                    outgoingCount: 0,
-                    snippet: q.isEmpty ? Self.snippet(of: body) : Self.snippet(around: q, in: body),
-                    updatedAt: row["updatedAt"],
-                    type: row["type"] ?? NoteTypes.noteID
-                )
+                Self.searchHit(row: row, query: q, backlinkCounts: counts)
             }
         }
+    }
+
+    /// 一行搜索结果 → `SearchHit`。命中字段按真实内容判定：
+    /// 标题 → 引文 → 来源标题 → 正文（含剪藏摘要与标签）；一个都对不上时归到正文。
+    static func searchHit(
+        row: Row,
+        query: String,
+        backlinkCounts counts: [String: Int]
+    ) -> SearchHit {
+        let id: String = row["id"]
+        let title: String = row["title"]
+        let body: String = row["body"]
+        let meta = Note.metaFields(fromJSON: row["meta"] ?? "{}")
+        let quote = meta[AnnotationFields.quote] ?? ""
+        let sourceId = meta[AnnotationFields.sourceId] ?? ""
+        let sourceTitle = meta[AnnotationFields.sourceTitle] ?? ""
+
+        let titleHit = title.localizedCaseInsensitiveContains(query)
+        let bodyHit = body.localizedCaseInsensitiveContains(query)
+        let quoteHit = !quote.isEmpty && quote.localizedCaseInsensitiveContains(query)
+        let sourceHit = !sourceTitle.isEmpty && sourceTitle.localizedCaseInsensitiveContains(query)
+
+        var fields: [SearchHitField] = []
+        if titleHit { fields.append(.title) }
+        if quoteHit { fields.append(.quote) }
+        if sourceHit { fields.append(.sourceTitle) }
+        if bodyHit { fields.append(.body) }
+        if fields.isEmpty { fields = [.body] }
+
+        // 正文没命中而引文命中时，摘要取引文周围那一段，否则显示的是不相关的正文开头。
+        var snippetBase = body
+        if !bodyHit {
+            if quoteHit { snippetBase = quote } else if body.isEmpty { snippetBase = quote }
+        }
+        let snippet = Self.snippet(around: query, in: snippetBase)
+
+        let summary = NoteSummary(
+            id: id,
+            title: title,
+            status: NoteStatus(rawValue: row["status"] ?? "") ?? .seedling,
+            backlinkCount: counts[id] ?? 0,
+            outgoingCount: 0,
+            snippet: snippet,
+            updatedAt: row["updatedAt"],
+            type: row["type"] ?? NoteTypes.noteID
+        )
+        return SearchHit(
+            summary: summary,
+            matchedFields: fields,
+            quote: quote.isEmpty ? nil : quote,
+            sourceId: sourceId.isEmpty ? nil : sourceId,
+            sourceTitle: sourceTitle.isEmpty ? nil : sourceTitle
+        )
     }
 
     /// 旧签名：只分「含不含日记」。等导航改造收尾时删掉。
@@ -512,10 +593,12 @@ struct GRDBNoteRepository: NoteRepository {
         try search(query, types: Set(searchTypes(includeJournal: includeJournal)), limit: limit)
     }
 
-    /// 搜索范围对应的类型。主列表类型默认包含；日记可选。
+    /// 搜索范围对应的类型。主列表类型与批注默认包含；日记可选。
     func searchTypes(includeJournal: Bool) -> [String] {
         NoteTypes.all.values
-            .filter { $0.inMainList || (includeJournal && $0.id == NoteTypes.journalID) }
+            .filter {
+                $0.inGlobalSearch || (includeJournal && $0.id == NoteTypes.journalID)
+            }
             .map(\.id)
             .sorted()
     }

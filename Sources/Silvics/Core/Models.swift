@@ -382,6 +382,44 @@ struct TagCount: Identifiable, Equatable, Hashable {
     var id: String { name }
 }
 
+// MARK: - 搜索命中
+
+/// 一条搜索结果命中了哪些字段。批注在正文之外还有引文与来源标题，界面据此标「命中引文」「命中来源」。
+///
+/// 剪藏的摘要与标签也在 FTS 索引正文里，命中时归到 `body`。
+/// 类别顺序即展示优先级：标题 → 引文 → 来源 → 正文。
+enum SearchHitField: String, Equatable, Hashable, Sendable, CaseIterable {
+    case title
+    case quote
+    case sourceTitle
+    case body
+
+    /// 界面文案。
+    var label: String {
+        switch self {
+        case .title: return "命中标题"
+        case .quote: return "命中引文"
+        case .sourceTitle: return "命中来源"
+        case .body: return "命中正文"
+        }
+    }
+}
+
+/// 一条带命中字段的搜索结果。`summary` 与列表行兼容，批注另外带引文与来源。
+struct SearchHit: Identifiable, Equatable, Hashable {
+    var summary: NoteSummary
+    /// 命中的字段，按展示优先级排序；空查询（列表）时为空数组。
+    var matchedFields: [SearchHitField]
+    /// 批注的引文（`annotation.quote`）。非批注为 nil。
+    var quote: String?
+    /// 批注指向的原文 id（`annotation.sourceId`）。非批注为 nil。
+    var sourceId: String?
+    /// 批注指向的原文标题（`annotation.sourceTitle`）。非批注为 nil。
+    var sourceTitle: String?
+
+    var id: String { summary.id }
+}
+
 /// `⌘P` Quick Open 的一项。
 struct QuickOpenItem: Identifiable, Equatable, Hashable {
     var id: String
