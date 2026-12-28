@@ -58,6 +58,9 @@ final class VaultSync {
     }
 
     /// 某类型是否纳入同步。剪藏可以单独关掉，避免把长正文推上 git。
+    ///
+    /// 只按类型判：批注（`annotation`）不是剪藏，即使 `sourceId` 指向一篇剪藏，
+    /// 关掉「同步剪藏」时批注照常同步（正文与锚点留在 git，不会因源剪藏不同步而丢）。
     private func shouldSync(type: String) -> Bool {
         settings.syncClips || type != NoteTypes.clipID
     }
@@ -648,7 +651,21 @@ final class VaultSync {
                     continue
                 }
                 if base?.body == remote.body {
-                    continue  // 远端没改正文，保留本地
+                    // 远端没改正文（可能只改了 frontmatter）：正文保留本地，元数据仍要三方合并。
+                    // 直接 continue 会把对面只改 frontmatter 的修改弄丢（issue #120 批注按字段合并）。
+                    let merge = mergeMetadata(base: base, local: local, remote: remote)
+                    if !merge.conflicts.isEmpty {
+                        result.conflicts += merge.conflicts
+                        archiveConflict(local, remote: remote, id: id)
+                    }
+                    if merge.note != local {
+                        var kept = merge.note
+                        kept.body = local.body
+                        toImport.append(kept)
+                        result.imported += 1
+                        result.notes.append("合并《\(kept.title)》")
+                    }
+                    continue
                 }
                 // 两边都改了正文
                 if local.title != remote.title {
