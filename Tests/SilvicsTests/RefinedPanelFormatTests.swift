@@ -158,10 +158,11 @@ final class RefinedPanelFormatTests: XCTestCase {
 
     // MARK: - 页签映射
 
-    func testPanelTabsCoverThreePagesInOrder() {
-        XCTAssertEqual(RefinedPanelTab.allCases, [.links, .outline, .ai])
-        XCTAssertEqual(RefinedPanelTab.allCases.map(\.title), ["连接", "大纲", "AI"])
-        XCTAssertEqual(RefinedPanelTab.allCases.map(\.panel), [.details, .outline, .ai])
+    func testPanelTabsCoverFourPagesInOrder() {
+        XCTAssertEqual(RefinedPanelTab.allCases, [.links, .outline, .annotations, .ai])
+        XCTAssertEqual(RefinedPanelTab.allCases.map(\.title), ["连接", "大纲", "批注", "AI"])
+        XCTAssertEqual(RefinedPanelTab.allCases.map(\.panel), [.details, .outline, .annotations, .ai])
+        XCTAssertEqual(RefinedPanelTab.annotations.symbolName, "text.bubble")
     }
 
     func testPanelTabMapsEveryPersistedTab() {

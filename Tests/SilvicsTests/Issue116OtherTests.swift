@@ -77,7 +77,8 @@ final class Issue116OtherTests: XCTestCase {
         XCTAssertEqual(module.icon, "🗂")
         XCTAssertEqual(module.shortcutKey, "5")
         XCTAssertEqual(module.shortcutLabel, "⌘5")
-        XCTAssertEqual(AppModule.allCases.last, .other)
+        XCTAssertEqual(AppModule.allCases.map(\.shortcutKey), ["1", "2", "3", "4", "5", "6"])
+        XCTAssertEqual(AppModule.allCases.last, .annotation, "批注是第六个模块（issue #120）")
 
         XCTAssertEqual(OtherScope.all.title, "全部")
         XCTAssertEqual(OtherScope.untagged.title, "无标签")
