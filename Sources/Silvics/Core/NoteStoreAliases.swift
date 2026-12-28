@@ -123,8 +123,13 @@ extension GRDBNoteRepository {
                 journalScanMentions: journalScanMentions, in: conn
             )
         }
+        // 原文改名：指向它的批注里缓存的 `sourceTitle` 跟着改（`sourceId` 不变）。
+        // 批注也要跟正文一起回写文件，否则删库重建后搜不到新的来源标题。
+        let annotations = changed.isEmpty ? [] : try db.writer.write { conn in
+            try Self.refreshAnnotationSourceTitle(sourceId: noteId, newTitle: trimmed, in: conn)
+        }
         // 改名改了标题与正文，文件要跟着写，否则删库重建会退回旧标题。
-        try NoteWriter.flush(noteIds: changed, repo: self)
+        try NoteWriter.flush(noteIds: changed + annotations, repo: self)
         return changed.filter { $0 != noteId }.count
     }
 

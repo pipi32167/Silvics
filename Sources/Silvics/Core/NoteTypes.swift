@@ -35,6 +35,27 @@ struct NoteType: Equatable, Sendable {
 
     /// 文件名是否由日期派生（跨设备必须确定）。
     var idIsDateDerived: Bool { id == NoteTypes.journalID }
+
+    /// 全库搜索（不走模块范围）默认包含这个类型。
+    ///
+    /// 批注不在主列表（`inMainList = false`），但要能被全局搜索与 Agent 搜到。
+    var inGlobalSearch: Bool { inMainList || id == NoteTypes.annotationID }
+
+    /// 正文为空时是否仍进搜索结果。
+    ///
+    /// 批注的纯高亮（只有引文、没有正文）默认不混入普通搜索结果。
+    var searchableWhenBodyEmpty: Bool { id != NoteTypes.annotationID }
+
+    /// 类型段里也进全文索引的键。
+    ///
+    /// 剪藏的摘要、批注的引文与来源标题不在正文里，不补进 FTS 就搜不到。
+    var searchableMetaFields: [String] {
+        switch id {
+        case NoteTypes.clipID: return [ClipFields.summary]
+        case NoteTypes.annotationID: return [AnnotationFields.quote, AnnotationFields.sourceTitle]
+        default: return []
+        }
+    }
 }
 
 enum NoteTypes {
@@ -44,6 +65,7 @@ enum NoteTypes {
     static let clipID = "clip"
     static let taskID = "task"
     static let otherID = "other"
+    static let annotationID = "annotation"
 
     static let note = NoteType(
         id: noteID,
@@ -144,15 +166,42 @@ enum NoteTypes {
         metaFields: []
     )
 
+    /// 批注：阅读时对原文一段文字写的批注，一个批注一篇独立笔记，落 `annotations/<id>.md`。
+    ///
+    /// 指向原文只靠类型段里的 `sourceId` 与选区锚点，不在原文插任何标记；原文改名跟着 id，
+    /// 原文删除后批注独立保留。标题自动从正文首句生成、之后可手改，所以不套断言校验。
+    /// 批注自己可以写 `[[ ]]` 与 `#标签`，也进 `⌘P`；但数量多又不该被提及，
+    /// 所以不进提及、不进「全部」主列表、不计孤儿。
+    static let annotation = NoteType(
+        id: annotationID,
+        fileDir: "annotations",
+        titleEditable: true,
+        validatesTitle: false,
+        linkable: true,
+        emitsLinks: true,
+        isMentionTarget: false,
+        inMainList: false,
+        inQuickOpen: true,
+        countsAsOrphan: false,
+        scanMentions: false,
+        tagsInBody: true,
+        metaNamespace: AnnotationFields.namespace,
+        metaFields: AnnotationFields.allKeys
+    )
+
     static let all: [String: NoteType] = [
         note.id: note,
         journal.id: journal,
         clip.id: clip,
         task.id: task,
         other.id: other,
+        annotation.id: annotation,
     ]
 
     /// 允许互相改类型的类型：「笔记」与「其他」共用 `notes/`，移动不改文件位置。
+    ///
+    /// 批注转笔记另走 `GRDBNoteRepository.convertAnnotationToNote(id:)`：要校验标题、
+    /// 保留出处段，并接受文件从 `annotations/` 移到 `notes/`。
     static let movableTypeIDs: Set<String> = [noteID, otherID]
 
     /// 两种类型能不能互转。只有「笔记」与「其他」可以，其余一律拒绝。
