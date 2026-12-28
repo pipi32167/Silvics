@@ -143,11 +143,11 @@ final class Issue120AnnotationUITests: XCTestCase {
         XCTAssertEqual(Set(allRows.map(\.id)), Set([a.id, b.id, c.id, d.id, e.id]))
         let pureRow = try XCTUnwrap(allRows.first { $0.id == b.id })
         XCTAssertTrue(pureRow.detail.contains("纯高亮"), pureRow.detail)
-        XCTAssertTrue(pureRow.detail.contains("来源：来源甲"), pureRow.detail)
+        XCTAssertEqual(pureRow.detail, "纯高亮 · 引文乙 · 来源：来源甲", "摘要排在来源前")
         let deletedRow = try XCTUnwrap(allRows.first { $0.id == e.id })
         XCTAssertTrue(deletedRow.detail.contains("原文已删除"), deletedRow.detail)
         XCTAssertEqual(deletedRow.placement, .sourceDeleted)
-        XCTAssertTrue(deletedRow.detail.contains("来源：来源丁"), "原文删了仍显示缓存的来源标题")
+        XCTAssertEqual(deletedRow.detail, "原文已删除 · 来源删掉后独立保留 · 来源：来源丁", "原文删了仍显示缓存的来源标题")
 
         // 按来源：按来源标题分组，组内按原文位置升序，行里不重复写「来源：」
         app.applyScope(.annotation(.bySource))
@@ -164,7 +164,7 @@ final class Issue120AnnotationUITests: XCTestCase {
         app.applyScope(.annotation(.pending))
         XCTAssertEqual(app.visibleSummaries().map(\.id), [d.id])
         XCTAssertEqual(app.annotationRows().map(\.id), [d.id])
-        XCTAssertTrue(app.annotationRows().first?.detail.contains("待重新定位") ?? false)
+        XCTAssertEqual(app.annotationRows().first?.detail, "待重新定位 · 会失锚的批注 · 来源：来源丙")
         XCTAssertEqual(app.selection, d.id, "换范围后选中落到该范围第一条")
 
         // 标签：只认批注自己的标签，普通笔记里的同名标签不进批注标签表
@@ -208,7 +208,12 @@ final class Issue120AnnotationUITests: XCTestCase {
         app.searchQuery = "独特引文术语"
         let quoteRows = app.annotationRows()
         XCTAssertEqual(quoteRows.map(\.id), [annotation.id], "纯高亮默认不混入搜索结果")
-        XCTAssertTrue(quoteRows[0].detail.contains("命中引文"), quoteRows[0].detail)
+        XCTAssertEqual(
+            quoteRows[0].detail,
+            "命中引文 · 第一句做标题。命中正文关键词在此。 · 来源：独特来源标题原文",
+            "命中字段在最前，摘要排在来源前"
+        )
+        XCTAssertTrue(quoteRows[0].detail.hasPrefix("命中引文"), quoteRows[0].detail)
         XCTAssertTrue(quoteRows[0].detail.contains("来源：独特来源标题原文"), quoteRows[0].detail)
 
         // 命中来源
@@ -217,6 +222,7 @@ final class Issue120AnnotationUITests: XCTestCase {
         XCTAssertEqual(sourceRows.map(\.id), [annotation.id])
         XCTAssertTrue(sourceRows[0].detail.contains("命中来源"), sourceRows[0].detail)
         XCTAssertTrue(sourceRows[0].matchedLabels.contains("命中来源"))
+        XCTAssertTrue(sourceRows[0].detail.hasPrefix("命中来源 · "), sourceRows[0].detail)
 
         // 命中正文
         app.searchQuery = "命中正文关键词"
@@ -473,6 +479,7 @@ final class Issue120AnnotationUITests: XCTestCase {
             quote: "引文片段", body: "", sourceTitle: "来源标题",
             placement: .pendingRelocation, matchedLabels: [], groupedBySource: false
         )
+        XCTAssertEqual(pending, "待重新定位 · 纯高亮 · 引文片段 · 来源：来源标题", "摘要排在来源前")
         XCTAssertTrue(pending.contains("待重新定位"), pending)
         XCTAssertTrue(pending.contains("纯高亮"), pending)
         XCTAssertTrue(pending.contains("来源：来源标题"), pending)
@@ -483,9 +490,17 @@ final class Issue120AnnotationUITests: XCTestCase {
             placement: .located(NSRange(location: 0, length: 1)),
             matchedLabels: ["命中引文"], groupedBySource: true
         )
+        XCTAssertEqual(hit, "命中引文 · 批注正文")
         XCTAssertTrue(hit.contains("命中引文"), hit)
         XCTAssertFalse(hit.contains("来源："), "按来源分组时不重复写来源")
         XCTAssertTrue(hit.contains("批注正文"), hit)
+
+        // 顺序固定：命中字段 → 状态 → 摘要 → 来源
+        let ordered = AnnotationBrowse.detail(
+            quote: "引文片段", body: "批注正文", sourceTitle: "来源标题",
+            placement: .pendingRelocation, matchedLabels: ["命中来源"], groupedBySource: false
+        )
+        XCTAssertEqual(ordered, "命中来源 · 待重新定位 · 批注正文 · 来源：来源标题")
 
         let rows = [
             AnnotationListRow(id: "b", title: "第二", detail: "", sourceId: "s1", sourceTitle: "Beta", location: 20, placement: .pendingRelocation, matchedLabels: []),
@@ -497,6 +512,32 @@ final class Issue120AnnotationUITests: XCTestCase {
         XCTAssertEqual(groups[1].rows.map(\.id), ["a", "b"], "组内按原文位置升序")
 
         XCTAssertFalse(RefinedPanelFormat.annotationTime(0).isEmpty)
+    }
+
+    /// 来源条三态：状态文案（待重新定位 / 原文已删除）都只出现一次。
+    func testAnnotationSourceBarShowsStatusOnce() {
+        XCTAssertEqual(
+            AnnotationSourceBar.sourceLine("已被删除的原文笔记", placement: .sourceDeleted),
+            "已被删除的原文笔记",
+            "原文已删除由右侧状态给出，左侧不再重复"
+        )
+        XCTAssertFalse(
+            AnnotationSourceBar.sourceLine("来源标题", placement: .sourceDeleted).contains("原文已删除")
+        )
+        XCTAssertEqual(
+            AnnotationSourceBar.sourceLine("", placement: .sourceDeleted),
+            "来源",
+            "没有来源标题时退回「来源」，仍不重复状态"
+        )
+        XCTAssertEqual(
+            AnnotationSourceBar.sourceLine("会被改写的原文笔记", placement: .pendingRelocation),
+            "会被改写的原文笔记 · 待重新定位",
+            "待重新定位右侧是回到原文动作，状态只在这里出现一次"
+        )
+        XCTAssertEqual(
+            AnnotationSourceBar.sourceLine("来源标题", placement: .located(NSRange(location: 0, length: 1))),
+            "来源标题"
+        )
     }
 
     func testRefinedPanelAnnotationTabMetadataAndPersistence() {

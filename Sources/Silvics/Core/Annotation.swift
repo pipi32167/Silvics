@@ -300,7 +300,8 @@ enum AnnotationBrowse {
     }
 
     /// 列表行副信息（一行）：
-    /// 命中字段 → 状态 → 来源（按来源分组时不重复）→ 摘要。
+    /// 命中字段 → 状态 → 摘要（空正文写「纯高亮」）→ 来源（按来源分组时不重复）。
+    /// 摘要排在来源前面：254 pt 侧栏里长来源标题会把摘要挤出省略号。
     static func detail(
         quote: String,
         body: String,
@@ -320,11 +321,11 @@ enum AnnotationBrowse {
         if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             pieces.append("纯高亮")
         }
-        if !groupedBySource, !sourceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            pieces.append("来源：\(sourceTitle)")
-        }
         if !snippet.isEmpty {
             pieces.append(snippet)
+        }
+        if !groupedBySource, !sourceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pieces.append("来源：\(sourceTitle)")
         }
         return pieces.joined(separator: " · ")
     }

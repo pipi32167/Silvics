@@ -30,7 +30,7 @@ struct AnnotationSourceBar: View {
                         .help(quote)
                 }
                 if !sourceTitle.isEmpty || placement.isSourceDeleted {
-                    Text(sourceLine(sourceTitle, placement: placement))
+                    Text(Self.sourceLine(sourceTitle, placement: placement))
                         .font(PanelFont.meta())
                         .foregroundStyle(Tokens.ink2)
                         .lineLimit(1)
@@ -72,12 +72,13 @@ struct AnnotationSourceBar: View {
         return "「\(flat)」"
     }
 
-    private func sourceLine(_ title: String, placement: AnnotationPlacement) -> String {
+    /// 来源行只写来源标题；「原文已删除」由右侧状态单独给出，不在这里重复。
+    /// 「待重新定位」右侧是「回到原文」动作，所以状态只在这里出现一次。
+    static func sourceLine(_ title: String, placement: AnnotationPlacement) -> String {
         let name = title.isEmpty ? "来源" : title
         switch placement {
-        case .sourceDeleted: return "\(name) · 原文已删除"
         case .pendingRelocation: return "\(name) · 待重新定位"
-        case .located: return name
+        case .located, .sourceDeleted: return name
         }
     }
 }
