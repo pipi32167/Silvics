@@ -46,6 +46,7 @@ enum RefinedUI {
         switch raw {
         case "1", "open", "links", "details": return .details
         case "outline": return .outline
+        case "annotations": return .annotations
         case "ai": return .ai
         default: return nil
         }
@@ -329,6 +330,10 @@ struct RefinedNoteWindow: View {
         .onChange(of: app.current?.id) { _, _ in
             resetOutlineJump()
         }
+        // 右栏点了批注引文 / 「回到原文」：批注跳转优先，清掉上一条大纲跳转。
+        .onChange(of: app.annotationJump?.id) { _, _ in
+            if app.annotationJump != nil { outlineJump = nil }
+        }
         .onChange(of: app.nav.active) { _, _ in
             showsReferencePopover = false
             resetOutlineJump()
@@ -371,6 +376,7 @@ struct RefinedNoteWindow: View {
     /// - Parameter closesPopover: 窄窗传 true（跳完收起浮层，看得见落点）；宽窗保持页签打开。
     private func jump(to heading: OutlineHeading, closesPopover: Bool) {
         guard let note = app.current else { return }
+        app.clearAnnotationJump()
         outlineJump = RefinedPanelFormat.outlineJump(to: heading, in: note.body)
         if closesPopover, app.isNarrowWindow { showsReferencePopover = false }
     }
@@ -583,6 +589,7 @@ enum RefinedEditorFocus {
 /// （`taskBoardGroups`、`todoOverview`、`journalEntries`、`visibleClips`）。
 private struct RefinedSidebar: View {
     @EnvironmentObject private var app: AppState
+    @State private var annotationConvertError: String?
 
     private var module: AppModule { app.nav.active }
     private var isSearching: Bool {
@@ -617,6 +624,14 @@ private struct RefinedSidebar: View {
         // 用的是系统 `labelColor`：浅色外观下就是近黑，深绿底上读不出来。这一层只把
         // 系统色翻成深色外观；侧栏自己的文字色由 `RefinedStyle` 显式给。
         .environment(\.colorScheme, .dark)
+        .alert("不能转为笔记", isPresented: Binding(
+            get: { annotationConvertError != nil },
+            set: { if !$0 { annotationConvertError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(annotationConvertError ?? "")
+        }
     }
 
     // MARK: 模块
@@ -740,6 +755,12 @@ private struct RefinedSidebar: View {
                 ScopeEntry(title: OtherScope.all.title, count: app.otherCount, scope: .other(.all)),
                 ScopeEntry(title: OtherScope.untagged.title, count: app.otherUntaggedCount, scope: .other(.untagged)),
             ]
+        case .annotation:
+            return [
+                ScopeEntry(title: AnnotationScope.all.title, count: app.annotationCount, scope: .annotation(.all)),
+                ScopeEntry(title: AnnotationScope.bySource.title, count: app.annotationCount, scope: .annotation(.bySource)),
+                ScopeEntry(title: AnnotationScope.pending.title, count: app.annotationPendingCount, scope: .annotation(.pending)),
+            ]
         }
     }
 
@@ -753,6 +774,8 @@ private struct RefinedSidebar: View {
             return app.clipTags.first { $0.name == name }?.count ?? 0
         case .other(.tag(let name)):
             return app.otherTags.first { $0.name == name }?.count ?? 0
+        case .annotation(.tag(let name)):
+            return app.annotationTags.first { $0.name == name }?.count ?? 0
         default:
             return scopeEntries.first { $0.scope == app.nav.scope }?.count ?? 0
         }
@@ -763,13 +786,14 @@ private struct RefinedSidebar: View {
         case .notes: return app.tags.map { ($0.name, $0.count) }
         case .clips: return app.clipTags.map { ($0.name, $0.count) }
         case .other: return app.otherTags.map { ($0.name, $0.count) }
+        case .annotation: return app.annotationTags.map { ($0.name, $0.count) }
         case .journal, .tasks: return []
         }
     }
 
     private var searchHitCount: Int {
         switch module {
-        case .notes, .journal, .tasks, .other: return app.visibleSummaries().count
+        case .notes, .journal, .tasks, .other, .annotation: return app.visibleSummaries().count
         case .clips: return app.visibleClips.count
         }
     }
@@ -815,6 +839,7 @@ private struct RefinedSidebar: View {
         switch module {
         case .clips: return .clip(.tag(name))
         case .other: return .other(.tag(name))
+        case .annotation: return .annotation(.tag(name))
         default: return .note(.tag(name))
         }
     }
@@ -852,6 +877,10 @@ private struct RefinedSidebar: View {
         case .notes, .other:
             return app.visibleSummaries().map {
                 SidebarRowItem(id: $0.id, title: $0.title, detail: $0.snippet)
+            }
+        case .annotation:
+            return app.annotationRows().map {
+                SidebarRowItem(id: $0.id, title: $0.title, detail: $0.detail)
             }
         case .journal:
             if isSearching {
@@ -898,6 +927,13 @@ private struct RefinedSidebar: View {
             if app.nav.taskScope == .inline { return [] }
             return app.taskBoardGroups.flatMap { $0.rows.map(\.id) }
         }
+        if module == .annotation {
+            // 「按来源」列表按来源标题分组显示，上下键必须按屏幕顺序走，不能按后端的更新时间序。
+            if !isSearching, app.nav.annotationScope == .bySource {
+                return app.annotationSourceGroups().flatMap { $0.rows.map(\.id) }
+            }
+            return app.annotationRows().map(\.id)
+        }
         return rowItems.map(\.id)
     }
 
@@ -914,6 +950,8 @@ private struct RefinedSidebar: View {
                 LazyVStack(alignment: .leading, spacing: 0) {
                     if module == .tasks {
                         taskRows
+                    } else if module == .annotation {
+                        annotationRowsView
                     } else if rows.isEmpty {
                         hintRow(emptyListText)
                     } else {
@@ -951,6 +989,84 @@ private struct RefinedSidebar: View {
             .onChange(of: app.selection) { _, _ in revealSelection(proxy) }
             .onChange(of: selectableIDs) { _, _ in revealSelection(proxy) }
         }
+    }
+
+    // MARK: 批注列表
+
+    @ViewBuilder
+    private var annotationRowsView: some View {
+        if !isSearching, app.nav.annotationScope == .bySource {
+            let groups = app.annotationSourceGroups()
+            if groups.isEmpty {
+                hintRow(emptyListText)
+            } else {
+                ForEach(Array(groups.enumerated()), id: \.element.id) { index, group in
+                    annotationGroupHeader(group.title, count: group.rows.count)
+                    ForEach(group.rows) { row in
+                        annotationRow(row)
+                        if row.id != group.rows.last?.id { rowDivider }
+                    }
+                    if index < groups.count - 1 {
+                        Rectangle()
+                            .fill(RefinedStyle.sidebarHair)
+                            .frame(height: 1)
+                    }
+                }
+            }
+        } else {
+            let rows = app.annotationRows()
+            if rows.isEmpty {
+                hintRow(emptyListText)
+            } else {
+                ForEach(rows) { row in
+                    annotationRow(row)
+                    if row.id != rows.last?.id { rowDivider }
+                }
+            }
+        }
+    }
+
+    private func annotationGroupHeader(_ title: String, count: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(title)
+                .lineLimit(1)
+                .truncationMode(.tail)
+                .help(title)
+            Spacer(minLength: 6)
+            Text("\(count)")
+                .monospacedDigit()
+        }
+        .font(.system(size: 11, weight: .medium))
+        .foregroundStyle(RefinedStyle.sidebarInk2)
+        .padding(.horizontal, 16)
+        .padding(.top, 12)
+        .padding(.bottom, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func annotationRow(_ row: AnnotationListRow) -> some View {
+        Button {
+            app.select(row.id)
+        } label: {
+            RefinedListRow(title: row.title, detail: row.detail, isSelected: row.id == app.selection)
+        }
+        .buttonStyle(.plain)
+        .help([row.title, row.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
+        .id(row.id)
+        .contextMenu { annotationMenu(row.id) }
+    }
+
+    @ViewBuilder
+    private func annotationMenu(_ id: String) -> some View {
+        Button("独立打开") { app.openAnnotation(id: id) }
+        Button("回到原文") { _ = app.openAnnotationSource(id: id) }
+        Button("转为笔记") {
+            if let error = app.convertAnnotationToNoteWithError(id: id).error {
+                annotationConvertError = error
+            }
+        }
+        Divider()
+        Button("删除批注", role: .destructive) { app.deleteAnnotation(id: id) }
     }
 
     /// ↑↓ 移动选中。规则在 `RefinedSelection.step`（纯函数，有单测）。
@@ -996,6 +1112,8 @@ private struct RefinedSidebar: View {
             case .other:
                 Button("移到笔记") { app.moveNote(id: row.id, to: .notes) }
                 Button("删除条目", role: .destructive) { app.deleteNote(id: row.id) }
+            case .annotation:
+                annotationMenu(row.id)
             }
         }
     }
@@ -1183,6 +1301,19 @@ private struct RefinedSidebar: View {
             if case .tag = app.nav.otherScope, app.otherCount > 0 { return "这个标签下没有条目" }
             if case .untagged = app.nav.otherScope, app.otherCount > 0 { return "没有无标签的条目" }
             return app.otherCount == 0 ? "还没有其他条目。按 ⌘N 新建。" : "这个范围里没有条目"
+        case .annotation:
+            switch app.nav.annotationScope {
+            case .pending:
+                return app.annotationPendingCount == 0
+                    ? "没有待重新定位的批注。原文已删除的批注在「全部」里带标记显示。"
+                    : "这个范围里没有批注"
+            case .tag:
+                return "这个标签下没有批注"
+            case .all, .bySource:
+                return app.annotationCount == 0
+                    ? "还没有批注。在原文里选中文字右键「添加批注…」。"
+                    : "这个范围里没有批注"
+            }
         }
     }
 
@@ -1221,6 +1352,7 @@ private struct RefinedSidebar: View {
 
     /// 日记的模板占满中栏，底层没有列表，不摆新建行（与旧列表栏同一条规则）。
     private var showsNewRow: Bool {
+        if module == .annotation { return false }
         if module == .journal {
             switch app.nav.journalScope {
             case .templates: return false
@@ -1237,6 +1369,7 @@ private struct RefinedSidebar: View {
         case .clips: return "新建剪藏"
         case .tasks: return "新建待办"
         case .other: return "新建其他条目"
+        case .annotation: return "添加批注…"
         }
     }
 
@@ -1382,6 +1515,9 @@ private struct RefinedModuleColumn: View {
                     VStack(spacing: 0) {
                         titleBlock(note, viewport: viewport)
                         columnRule(note, viewport: viewport)
+                        if note.type == NoteTypes.annotationID {
+                            AnnotationSourceBar(note: note, refined: true)
+                        }
                         editor(for: note)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
@@ -1738,7 +1874,7 @@ private struct RefinedModuleColumn: View {
     /// 不用 `OutlinedEditorView`：这一版的大纲在右栏页签里，编辑区内不再留 156 pt 的侧栏。
     private func noteEditor(for note: Note) -> NoteEditorView {
         var editor = EditorPaneFactory.noteEditor(app: app, note: note, paperColor: RefinedStyle.paperNSColor)
-        editor.outlineJump = outlineJump
+        editor.outlineJump = app.annotationJump ?? outlineJump
         editor.onViewportWidthChange = { width in editorViewport = width }
         return editor
     }
@@ -1769,6 +1905,7 @@ private struct RefinedModuleColumn: View {
         case .clips: return "bookmark"
         case .tasks: return "checklist"
         case .other: return "tray"
+        case .annotation: return "text.bubble"
         }
     }
 
@@ -1785,6 +1922,10 @@ private struct RefinedModuleColumn: View {
             return "选一条待办，或按 ⌘N 新建"
         case .other:
             return app.otherCount == 0 ? "还没有其他条目。按 ⌘N 新建。" : "选一条其他条目"
+        case .annotation:
+            return app.annotationCount == 0
+                ? "还没有批注。在原文里选中文字右键「添加批注…」。"
+                : "选一条批注"
         }
     }
 }

@@ -1,0 +1,220 @@
+import AppKit
+import SwiftUI
+
+/// 批注详情上方的一条说明：引文 + 来源标题 + 「回到原文」/「原文已删除」（issue #120）。
+///
+/// 独立打开批注时，正文是批注自己的 Markdown；这条说明把「它评的是哪一段」摆在编辑器上方。
+/// 旧窗口与精修稿共用同一份，位置与配色取 `Tokens`。
+struct AnnotationSourceBar: View {
+    @EnvironmentObject private var app: AppState
+    let note: Note
+    var refined: Bool = false
+
+    private var anchor: AnnotationAnchor? { note.annotationAnchor }
+
+    var body: some View {
+        let quote = anchor?.quote ?? ""
+        let sourceTitle = app.annotationSourceTitle(for: note)
+        let placement = app.annotationPlacement(for: note)
+        HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+            Image(systemName: "quote.opening")
+                .font(.system(size: 11))
+                .foregroundStyle(Tokens.ink2)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                if !quote.isEmpty {
+                    Text(quoteText(quote))
+                        .font(refined ? PanelFont.label() : .system(size: 11))
+                        .foregroundStyle(Tokens.ink)
+                        .lineLimit(1)
+                        .help(quote)
+                }
+                if !sourceTitle.isEmpty || placement.isSourceDeleted {
+                    Text(sourceLine(sourceTitle, placement: placement))
+                        .font(PanelFont.meta())
+                        .foregroundStyle(Tokens.ink2)
+                        .lineLimit(1)
+                        .help(sourceTitle)
+                }
+            }
+            Spacer(minLength: Tokens.Space.sm)
+            switch placement {
+            case .sourceDeleted:
+                Text("原文已删除")
+                    .font(PanelFont.meta())
+                    .foregroundStyle(Tokens.ink2)
+                    .accessibilityLabel("原文已删除")
+            case .located, .pendingRelocation:
+                Button("回到原文") {
+                    app.openAnnotationSource(id: note.id)
+                }
+                .buttonStyle(.plain)
+                .font(PanelFont.meta())
+                .foregroundStyle(Tokens.accent)
+                .fixedSize()
+                .help(placement == .pendingRelocation
+                      ? "引文在原文里找不到，回到原文重新定位"
+                      : "打开来源笔记并选中这段引文")
+                .accessibilityIdentifier("annotation-return-to-source")
+            }
+        }
+        .padding(.horizontal, Tokens.Space.lg)
+        .padding(.vertical, Tokens.Space.sm)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Tokens.rail)
+        .accessibilityElement(children: .contain)
+    }
+
+    private func quoteText(_ quote: String) -> String {
+        let flat = quote
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        return "「\(flat)」"
+    }
+
+    private func sourceLine(_ title: String, placement: AnnotationPlacement) -> String {
+        let name = title.isEmpty ? "来源" : title
+        switch placement {
+        case .sourceDeleted: return "\(name) · 原文已删除"
+        case .pendingRelocation: return "\(name) · 待重新定位"
+        case .located: return name
+        }
+    }
+}
+
+/// 右栏批注正文的就地编辑框（issue #120）。
+///
+/// 用 `NSTextView` 而不是 `TextEditor`：要接住 `⌘↩` 保存（Enter 仍换行）、失焦保存，
+/// 以及「添加批注…」之后按 `focusToken` 把焦点交给刚建的那一条。
+struct AnnotationBodyEditor: NSViewRepresentable {
+    @Binding var text: String
+    /// 递增的聚焦信号。0 = 不请求焦点。
+    var focusToken: Int = 0
+    /// 失焦 / ⌘↩ 保存。
+    var onSave: (String) -> Void
+    /// 聚焦请求已经兑现（调用方据此清掉一次性的 focus token）。
+    var onFocus: (() -> Void)? = nil
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    func makeNSView(context: Context) -> NSScrollView {
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.autohidesScrollers = true
+        scroll.drawsBackground = false
+        scroll.borderType = .noBorder
+        scroll.hasHorizontalScroller = false
+
+        let textView = AnnotationInputTextView(frame: .zero)
+        textView.delegate = context.coordinator
+        textView.isRichText = false
+        textView.allowsUndo = true
+        textView.importsGraphics = false
+        textView.isAutomaticQuoteSubstitutionEnabled = false
+        textView.isAutomaticDashSubstitutionEnabled = false
+        textView.isAutomaticTextReplacementEnabled = false
+        textView.drawsBackground = false
+        textView.font = Theme.font(
+            ofSize: CGFloat(Theme.appearance.panelSize),
+            weight: .regular,
+            family: Theme.appearance.fontFamily
+        )
+        textView.textColor = NSColor(Tokens.ink)
+        textView.insertionPointColor = NSColor(Tokens.accent)
+        textView.textContainerInset = NSSize(width: 7, height: 6)
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.frame = NSRect(x: 0, y: 0, width: 240, height: 42)
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainer?.containerSize = NSSize(
+            width: 226, height: CGFloat.greatestFiniteMagnitude
+        )
+        textView.string = text
+        textView.onCommandSave = { [weak coordinator = context.coordinator] in
+            coordinator?.commitSave()
+        }
+        scroll.documentView = textView
+        context.coordinator.textView = textView
+        context.coordinator.lastFocusToken = 0
+        return scroll
+    }
+
+    func updateNSView(_ scrollView: NSScrollView, context: Context) {
+        context.coordinator.parent = self
+        guard let textView = scrollView.documentView as? AnnotationInputTextView else { return }
+        if !textView.hasMarkedText(), textView.string != text {
+            textView.string = text
+        }
+        if context.coordinator.lastFocusToken != focusToken {
+            context.coordinator.lastFocusToken = focusToken
+            if focusToken > 0 {
+                let onFocus = onFocus
+                DispatchQueue.main.async { [weak textView] in
+                    guard let textView, let window = textView.window else { return }
+                    window.makeFirstResponder(textView)
+                    textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+                    onFocus?()
+                }
+            }
+        }
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        guard let width = proposal.width, width > 1,
+              let textView = nsView.documentView as? NSTextView,
+              let layout = textView.layoutManager,
+              let container = textView.textContainer else { return nil }
+        container.containerSize = NSSize(width: max(1, width - 14), height: .greatestFiniteMagnitude)
+        textView.frame.size.width = width
+        layout.ensureLayout(for: container)
+        let used = layout.usedRect(for: container).height + 12
+        return CGSize(width: width, height: min(max(used, 42), 150))
+    }
+
+    final class Coordinator: NSObject, NSTextViewDelegate {
+        var parent: AnnotationBodyEditor
+        weak var textView: AnnotationInputTextView?
+        var lastFocusToken = 0
+        private var lastCommitted = ""
+
+        init(_ parent: AnnotationBodyEditor) {
+            self.parent = parent
+            self.lastCommitted = parent.text
+        }
+
+        func textDidChange(_ notification: Notification) {
+            guard let textView = notification.object as? NSTextView else { return }
+            if parent.text != textView.string { parent.text = textView.string }
+        }
+
+        func textDidEndEditing(_ notification: Notification) {
+            commitSave()
+        }
+
+        func commitSave() {
+            guard let textView else { return }
+            guard textView.string != lastCommitted else { return }
+            lastCommitted = textView.string
+            parent.text = textView.string
+            parent.onSave(textView.string)
+        }
+    }
+}
+
+/// 能接住 `⌘↩` 的输入框。Enter 仍由 `NSTextView` 换行。
+final class AnnotationInputTextView: NSTextView {
+    var onCommandSave: (() -> Void)?
+
+    override func keyDown(with event: NSEvent) {
+        let isReturn = event.keyCode == 36 || event.keyCode == 76
+            || event.charactersIgnoringModifiers == "\r"
+        if event.modifierFlags.contains(.command), isReturn {
+            onCommandSave?()
+            return
+        }
+        super.keyDown(with: event)
+    }
+}

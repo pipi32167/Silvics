@@ -89,8 +89,13 @@ struct RenameSheet: View {
     }
 
     /// 概念笔记套断言校验；剪藏按剪藏的规则（4–60 字，允许日期式标题）。
+    /// 批注标题不套断言（可以是短句），只要求非空且不超过 60 字。
     private var titleProblem: String? {
         guard !trimmed.isEmpty else { return "标题不能为空" }
+        if app.current?.type == NoteTypes.annotationID {
+            if trimmed.count > 60 { return "标题不超过 60 个字" }
+            return nil
+        }
         if app.current?.noteType.validatesTitle == false {
             if trimmed.count < 4 { return "标题至少 4 个字" }
             if trimmed.count > ClipTitle.maxLength { return "标题不超过 \(ClipTitle.maxLength) 个字" }

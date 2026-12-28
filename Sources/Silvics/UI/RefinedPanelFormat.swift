@@ -131,6 +131,14 @@ enum RefinedPanelFormat {
             .joined(separator: " · ")
     }
 
+    /// 批注右栏的时间标注（`yyyy-MM-dd HH:mm`）。纯函数，测试按固定时间戳验。
+    static func annotationTime(_ ms: Int64) -> String {
+        let formatter = DateFormatter()
+        formatter.locale = Locale(identifier: "zh_CN")
+        formatter.dateFormat = "yyyy-MM-dd HH:mm"
+        return formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
+    }
+
     private static func dayParts(_ raw: String) -> (year: Int, month: Int, day: Int)? {
         let parts = raw.split(separator: "-", omittingEmptySubsequences: false)
         guard parts.count == 3,
@@ -152,12 +160,14 @@ enum RefinedPanelFormat {
     }
 }
 
-/// 右栏三个页签的显示元数据（标题、图标、说明）。选择本身存 `AISettings.PanelTab`。
+/// 右栏四个页签的显示元数据（标题、图标、说明）。选择本身存 `AISettings.PanelTab`。
 ///
 /// 标题与图标留在界面层：`AISettings` 只负责把选择落盘，不认识 SF Symbol。
+/// 批注页签（issue #120）排在「大纲」之后、「AI」之前。
 enum RefinedPanelTab: String, CaseIterable {
     case links
     case outline
+    case annotations
     case ai
 
     /// 与设置里的页签一一对应。`details` 是旧名，界面上叫「连接」。
@@ -165,6 +175,7 @@ enum RefinedPanelTab: String, CaseIterable {
         switch self {
         case .links: return .details
         case .outline: return .outline
+        case .annotations: return .annotations
         case .ai: return .ai
         }
     }
@@ -173,6 +184,7 @@ enum RefinedPanelTab: String, CaseIterable {
         switch self {
         case .links: return "连接"
         case .outline: return "大纲"
+        case .annotations: return "批注"
         case .ai: return "AI"
         }
     }
@@ -181,6 +193,7 @@ enum RefinedPanelTab: String, CaseIterable {
         switch self {
         case .links: return "link"
         case .outline: return "list.bullet.indent"
+        case .annotations: return "text.bubble"
         case .ai: return "sparkles"
         }
     }
@@ -189,6 +202,7 @@ enum RefinedPanelTab: String, CaseIterable {
         switch self {
         case .links: return "反向链接、未链接提及、引用的笔记与悬空引用"
         case .outline: return "这篇笔记的 Markdown 标题，点一条跳到那一段"
+        case .annotations: return "这篇笔记的批注：点引文跳到那段，点正文就地编辑"
         case .ai: return "向 AI 提问"
         }
     }
@@ -215,6 +229,7 @@ enum RefinedPanelTab: String, CaseIterable {
         switch panel {
         case .details: return .links
         case .outline: return .outline
+        case .annotations: return .annotations
         case .ai: return .ai
         }
     }

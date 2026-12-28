@@ -196,6 +196,17 @@ final class EditorTextView: NSTextView {
 
     /// 当前笔记的未链接提及区间。`⌘⇧K` 按光标命中判定。
     var mentionRanges: [NSRange] = []
+    /// 当前笔记的批注锚点（issue #120）。组字期间 `refreshDecorationsDuringComposition`
+    /// 按它重算高亮（返回空 = 隐藏，组字结束后补排恢复）。
+    var annotationAnchors: [AnnotationAnchor] = []
+    /// 当前要画的批注高亮区间（UTF-16）。失锚的批注不在里面；组字期间为空。
+    var annotationRanges: [NSRange] = [] {
+        didSet {
+            if oldValue != annotationRanges { needsDisplay = true }
+        }
+    }
+    /// 右键「添加批注…」。只读视图（剪藏阅读版）也要能用。
+    var onAddAnnotation: (() -> Void)?
     /// Esc 时先通知补全面板。
     var onEscape: (() -> Bool)?
     /// `⌘⇧K`：把光标所在提及转成引用。返回 true 表示已处理。
@@ -244,6 +255,8 @@ final class EditorTextView: NSTextView {
             // 右键菜单的项按命中的那一行判，不是插入点。
             guard let line = menuItem.representedObject as? Int else { return false }
             return isEditable && isConvertibleTodoLine(line)
+        case #selector(addAnnotation(_:)):
+            return canAddAnnotationFromSelection
         default:
             return super.validateMenuItem(menuItem)
         }
@@ -257,6 +270,8 @@ final class EditorTextView: NSTextView {
             return canRedoAction?() ?? false
         case #selector(convertTodoToTask(_:)):
             return isEditable && canConvertTodoAtCaret
+        case #selector(addAnnotation(_:)):
+            return canAddAnnotationFromSelection
         default:
             return super.validateUserInterfaceItem(item)
         }
@@ -1839,10 +1854,26 @@ final class EditorTextView: NSTextView {
         onConvertTodoToTask?(line)
     }
 
-    /// 右键菜单：在 `NSTextView` 默认那套（剪切 / 拷贝 / 拼写）前面加「转为待办」。
+    /// 右键菜单：在 `NSTextView` 默认那套（剪切 / 拷贝 / 拼写）前面加「添加批注…」与「转为待办」。
+    ///
+    /// 只读视图（剪藏阅读版）没有「转为待办」，但仍可选中一段文字加批注（issue #120）。
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event)
-        guard isEditable, let menu else { return menu }
+        guard let menu else { return menu }
+        var insertAt = 0
+        if isSelectable, canAddAnnotationFromSelection {
+            let annotation = NSMenuItem(
+                title: "添加批注…",
+                action: #selector(addAnnotation(_:)),
+                keyEquivalent: ""
+            )
+            annotation.target = self
+            menu.insertItem(annotation, at: insertAt)
+            insertAt += 1
+            menu.insertItem(.separator(), at: insertAt)
+            insertAt += 1
+        }
+        guard isEditable else { return menu }
         let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
         let item = NSMenuItem(
             title: "转为待办",
@@ -1851,9 +1882,28 @@ final class EditorTextView: NSTextView {
         )
         item.target = self
         item.representedObject = index == NSNotFound ? nil : lineIndex(atCharacter: index)
-        menu.insertItem(item, at: 0)
-        menu.insertItem(.separator(), at: 1)
+        menu.insertItem(item, at: insertAt)
+        menu.insertItem(.separator(), at: insertAt + 1)
         return menu
+    }
+
+    /// 选区非空就能加批注（纯空白也不行）。
+    var canAddAnnotationFromSelection: Bool {
+        guard onAddAnnotation != nil, isSelectable else { return false }
+        let range = selectedRange()
+        guard range.length > 0 else { return false }
+        let ns = string as NSString
+        guard NSMaxRange(range) <= ns.length else { return false }
+        return !ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    /// 「添加批注…」菜单项（主菜单与右键菜单同一个动作）。
+    ///
+    /// 菜单项可用时只检查有选区；真点下去（主菜单不经过右键菜单那套校验）也交给
+    /// `AppState` 统一提示「先在正文里选中一段文字」，不静默失败。
+    @objc func addAnnotation(_ sender: Any?) {
+        guard isSelectable else { return }
+        onAddAnnotation?()
     }
 
     /// 字符偏移 → 行号。右键命中的那一行可能不是插入点所在行。
@@ -1989,6 +2039,54 @@ final class EditorTextView: NSTextView {
         label.text.draw(in: rect, withAttributes: attributes)
     }
 
+    /// 批注高亮（issue #120）：按锚点区间在正文背后画一条淡底色，左缘压 2 pt 主题色标记。
+    ///
+    /// 底色是主题色混纸面的实色（`Tokens.annotationHighlightNSColor`），左缘标记用主题色本身
+    /// （对纸面 ≥ 3∶1）。失锚的批注不在 `annotationRanges` 里，不画；组字期间该区间为空，也不画。
+    private func drawAnnotationHighlights(in rect: NSRect) {
+        guard !annotationRanges.isEmpty,
+              let manager = textLayoutManager,
+              let storage = textStorage,
+              storage.length > 0 else { return }
+        let origin = textContainerOrigin
+        let visible = visibleRect
+        let document = manager.documentRange
+        let fill = Tokens.annotationHighlightNSColor
+        let barColor = Tokens.annotationAccentBarNSColor
+        let lineFrames: [(fill: NSRect, bar: NSRect)] = annotationRanges.flatMap { range -> [(NSRect, NSRect)] in
+            guard range.length > 0, range.location >= 0, NSMaxRange(range) <= storage.length,
+                  let start = manager.location(document.location, offsetBy: range.location),
+                  let end = manager.location(start, offsetBy: range.length),
+                  let textRange = NSTextRange(location: start, end: end) else { return [] }
+            manager.ensureLayout(for: textRange)
+            var frames: [(NSRect, NSRect)] = []
+            manager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+                let box = frame.offsetBy(dx: origin.x, dy: origin.y)
+                guard box.width > 0, box.height > 0 else { return true }
+                let fillRect = NSRect(
+                    x: box.minX - 1,
+                    y: box.minY + 1,
+                    width: box.width + 2,
+                    height: max(1, box.height - 2)
+                )
+                guard fillRect.intersects(visible) else { return true }
+                let bar = NSRect(x: fillRect.minX, y: fillRect.minY, width: 2, height: fillRect.height)
+                frames.append((fillRect, bar))
+                return true
+            }
+            return frames
+        }
+        guard !lineFrames.isEmpty else { return }
+        fill.setFill()
+        for entry in lineFrames {
+            NSBezierPath(roundedRect: entry.fill, xRadius: 3, yRadius: 3).fill()
+        }
+        barColor.setFill()
+        for entry in lineFrames {
+            NSBezierPath(rect: entry.bar).fill()
+        }
+    }
+
     /// 代码块整块底色。
     ///
     /// 为什么不用 `.backgroundColor`：本视图是 TextKit 2（`usingTextLayoutManager: true`），
@@ -1998,6 +2096,7 @@ final class EditorTextView: NSTextView {
     override func drawBackground(in rect: NSRect) {
         super.drawBackground(in: rect)
         drawHorizontalOverflowHint(in: rect)
+        drawAnnotationHighlights(in: rect)
         drawCodeBlockBackgrounds()
         drawThematicBreakRules()
         drawInlineCodeBackgrounds()
@@ -2849,6 +2948,11 @@ final class EditorTextView: NSTextView {
         quoteMarks = plan.scan.quotes
         // 行尾空白标记同样按字符偏移画：组字期间不重算，圆点会停在组字前的位置（issue #80）。
         trailingWhitespaceMarks = TrailingWhitespace.marks(in: text, skipping: plan.spans.codeBlocks)
+        // 批注高亮同样按字符偏移画（issue #120 / 经验教训 13）：组字期间隐藏，
+        // 组字结束后的补排按新正文重算恢复（见 `AnnotationHighlights.ranges`）。
+        annotationRanges = AnnotationHighlights.ranges(
+            anchors: annotationAnchors, in: text, isComposing: true
+        )
     }
 
     /// 组合结束的兜底出口。`unmarkText` 与 `insertText` 都会走到，
@@ -3231,6 +3335,10 @@ struct NoteEditorView: NSViewRepresentable {
     var taskTable: TaskRowTable? = nil
     /// 当前笔记的未链接提及。画点状下划线，`⌘⇧K` 转换。
     let mentions: [MentionDecoration]
+    /// 当前笔记的批注锚点（issue #120）。画背景高亮；失锚不画；组字期间隐藏。
+    var annotationAnchors: [AnnotationAnchor] = []
+    /// 右键「添加批注…」的动作（选中正文后可用，只读剪藏阅读版也能用）。
+    var onAddAnnotation: (() -> Void)? = nil
     /// 外观设置。变化时重排样式（字号、行距、字体族）。
     let appearance: AppearanceSettings
     /// 字体装完后的重排计数（issue #60 字体安装）。字体文件不在外观设置里，
@@ -3320,7 +3428,8 @@ struct NoteEditorView: NSViewRepresentable {
             mentions: mentions,
             appearance: appearance,
             fontRevision: fontRevision,
-            taskTable: taskTable
+            taskTable: taskTable,
+            annotationAnchors: annotationAnchors
         )
     }
 
@@ -3410,6 +3519,9 @@ struct NoteEditorView: NSViewRepresentable {
         textView.onIndentLine = { [weak coordinator = context.coordinator] action in
             guard let coordinator else { return false }
             return coordinator.indentLine(action)
+        }
+        textView.onAddAnnotation = { [weak coordinator = context.coordinator] in
+            coordinator?.parent.onAddAnnotation?()
         }
 
         scrollView.documentView = textView
@@ -3517,11 +3629,15 @@ struct NoteEditorView: NSViewRepresentable {
         func scrollToOutlineHeading(_ jump: EditorOutlineJump?) {
             guard let jump, jump.id != lastOutlineJumpID, let textView else { return }
             lastOutlineJumpID = jump.id
+            let length = textView.string.utf16.count
             guard !textView.hasMarkedText(), !textView.isComposingText,
                   jump.source.utf16.elementsEqual(textView.string.utf16),
-                  jump.location >= 0, jump.location < textView.string.utf16.count else { return }
-            textView.scrollRangeToVisible(NSRange(location: jump.location, length: 1))
-            guard jump.movesCaret, textView.isEditable else { return }
+                  jump.location >= 0, jump.location < length,
+                  jump.length >= 0, jump.location + jump.length <= length else { return }
+            let range = NSRange(location: jump.location, length: jump.length)
+            textView.scrollRangeToVisible(NSRange(location: jump.location, length: max(1, jump.length)))
+            // 批注引文跳转带长度：只读的剪藏阅读版也要能选中那段引文。
+            guard jump.movesCaret, textView.isEditable || jump.length > 0 else { return }
             // 精修稿（issue #100）：大纲在右栏页签里，点一条要「落到那一段接着写」。
             // 点在右栏按钮上，焦点不在编辑器，所以插入点与键盘焦点一起交回去。
             // 排到下一轮：这里从 `updateNSView` 进来，正在布局途中。
@@ -3529,8 +3645,8 @@ struct NoteEditorView: NSViewRepresentable {
                 guard let self, let textView, textView.window != nil,
                       jump.source.utf16.elementsEqual(textView.string.utf16)
                 else { return }
-                textView.setSelectedRange(NSRange(location: jump.location, length: 0))
-                textView.window?.makeFirstResponder(textView)
+                textView.setSelectedRange(range)
+                if textView.isEditable { textView.window?.makeFirstResponder(textView) }
                 self.parent.onViewportChange?(textView.enclosingScrollView?.contentView.bounds.origin.y ?? 0, jump.location)
             }
         }
@@ -4678,6 +4794,12 @@ struct NoteEditorView: NSViewRepresentable {
             } : []
             textView.externalLinks = spans.externalLinks
             textView.mentionRanges = parent.mentions.map(\.range)
+            // 批注高亮（issue #120）：按当前正文定位锚点；失锚不画；组字期间由
+            // `refreshDecorationsDuringComposition` 清空，组字结束的补排在这里恢复。
+            textView.annotationAnchors = parent.annotationAnchors
+            textView.annotationRanges = AnnotationHighlights.ranges(
+                anchors: parent.annotationAnchors, in: text, isComposing: false
+            )
             // 自绘插入点与选区（issue #79 P2b）：重排后几何变了，接管状态要重算。
             textView.refreshTableCaretState()
         }

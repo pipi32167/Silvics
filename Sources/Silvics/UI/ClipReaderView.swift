@@ -106,7 +106,7 @@ struct ClipReaderView: View {
 
     /// 正文编辑器。`showsSource` 只改「怎么画」，正文、撤销栈、选区规则都不动。
     private func editor(showsSource: Bool) -> NoteEditorView {
-        NoteEditorView(
+        var editor = NoteEditorView(
             initialText: note.body,
             text: app.isEditingClipBody ? app.clipDraftBody : note.body,
             // 剪藏正文只靠 `updatedAt` 当外部改写的版本号：库里改了正文，读视图跟着重画。
@@ -114,6 +114,8 @@ struct ClipReaderView: View {
             liveText: { app.isEditingClipBody ? app.clipDraftBody : note.body },
             resolvedKeys: app.resolvedKeys,
             mentions: [],
+            annotationAnchors: app.annotationAnchors(forSource: note.id),
+            onAddAnnotation: { _ = app.createAnnotationFromSelection() },
             appearance: app.appearance,
             fontRevision: app.fontRevision,
             editable: app.isEditingClipBody,
@@ -138,6 +140,9 @@ struct ClipReaderView: View {
                 onViewportWidthChange?(width)
             }
         )
+        // 批注引文 / 「回到原文」跳进只读的剪藏阅读版时，把选区落到引文上（issue #120）。
+        editor.outlineJump = app.annotationJump
+        return editor
     }
 }
 

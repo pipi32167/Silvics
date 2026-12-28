@@ -251,6 +251,17 @@ final class AppState: ObservableObject {
     /// 「其他」的标签与无标签条目 id。只按 `type = other` 统计，与笔记、剪藏隔离。
     @Published private(set) var otherTags: [TagCount] = []
     @Published private(set) var otherUntaggedIds: Set<String> = []
+    /// 批注（issue #120）：全部批注笔记（含类型段锚点）、批注标签与按原文算出的定位状态。
+    @Published var annotationNotes: [Note] = []
+    @Published var annotationTags: [TagCount] = []
+    @Published var annotationPlacements: [String: AnnotationPlacement] = [:]
+    /// 「添加批注…」之后要求右栏聚焦某条批注的输入框。token 递增，同一 id 也能再触发一次。
+    @Published var annotationFocusRequest: AnnotationFocusRequest?
+    /// 跳到原文锚点的编辑器指令（点击右栏引文 / 「回到原文」）。编辑器按 source 比对，过期指令自动丢弃。
+    @Published var annotationJump: EditorOutlineJump?
+    /// 批注原文正文缓存（sourceId → body；缺键或 nil 表示原文已删除）。刷新时重算。
+    var annotationSourceBodies: [String: String?] = [:]
+    var annotationFocusSeq = 0
     @Published var isShowingQuickOpen: Bool = false
     /// 底部提示条的一行字。写入口只有 `notify(_:level:)`，清入口只有 `clearStatus()`。
     @Published private(set) var statusMessage: String?
@@ -680,6 +691,8 @@ final class AppState: ObservableObject {
             restoreSelection(from: taskBoardGroups.flatMap { $0.rows.map(\.id) })
         case .other:
             restoreSelection(from: visibleSummaries().map(\.id))
+        case .annotation:
+            restoreSelection(from: visibleSummaries().map(\.id))
         }
     }
 
@@ -754,6 +767,7 @@ final class AppState: ObservableObject {
             journalTemplateCount = JournalTemplates.templates(for: .journal, in: repo.vaultURL).count
             tags = try repo.allTags(types: repo.mainListTypes)
             refreshOtherScopeData()
+            refreshAnnotationData()
             refreshClips()
             resolvedKeys = Set(summaries.map { TextNormalizer.key($0.title) })
             taskRowTable = (try? repo.taskRowTable()) ?? .empty
@@ -764,6 +778,10 @@ final class AppState: ObservableObject {
             }
             if case .tag(let name) = nav.otherScope, !otherTags.contains(where: { $0.name == name }) {
                 nav.setScope(.other(.all))
+                persistNavigation()
+            }
+            if case .tag(let name) = nav.annotationScope, !annotationTags.contains(where: { $0.name == name }) {
+                nav.setScope(.annotation(.all))
                 persistNavigation()
             }
 
@@ -820,6 +838,34 @@ final class AppState: ObservableObject {
     }
 
     // MARK: - 导航落盘（issue #94 第 3 条）
+
+    // MARK: - 批注写入桥接（AppStateAnnotations.swift 用）
+    //
+    // `summaries` / `bodyRevision` 的 setter 与 `persistNavigation` 是 private（同文件），
+    // 批注的写入口在另一个文件里，只能从这里过。
+
+    func persistNavigationForAnnotation() {
+        persistNavigation()
+    }
+
+    /// 批注动作切模块：只换模块与落盘，不替用户另选一条（随后由调用方选中目标）。
+    func enterModuleForAnnotation(_ module: AppModule) {
+        nav.enter(module)
+        persistNavigation()
+    }
+
+    /// 批注新建 / 保存 / 删除之后刷新摘要与批注定位状态（当前正文不动）。
+    func refreshSummariesForAnnotation() {
+        summaries = (try? repo.summaries()) ?? summaries
+        refreshAnnotationData()
+    }
+
+    /// 当前打开的笔记就是刚刚改过的批注：接住新正文，让编辑器走外部改写。
+    func adoptAnnotationBodyEdit(_ saved: Note) {
+        current = saved
+        lastSavedBody = saved.body
+        bodyRevision &+= 1
+    }
 
     /// 把「停在哪一页」写进本机 UserDefaults。
     ///
@@ -967,6 +1013,8 @@ final class AppState: ObservableObject {
                 let ids = Set(otherSummaryIds(tagged: name))
                 return otherSummaries.filter { ids.contains($0.id) }
             }
+        case .annotation:
+            return visibleAnnotationSummaries()
         default:
             return []
         }
@@ -985,6 +1033,8 @@ final class AppState: ObservableObject {
             return Set(repo.mainListTypes)
         case .other:
             return [NoteTypes.otherID]
+        case .annotation:
+            return [NoteTypes.annotationID]
         }
     }
 
@@ -1048,6 +1098,8 @@ final class AppState: ObservableObject {
         case .clips: isShowingNewClip = true
         case .tasks: requestNewNote(isTask: true)
         case .other: requestNewNote(isOther: true)
+        case .annotation:
+            notify("在原文里选中一段文字，右键选择「添加批注…」。", level: .info)
         }
     }
 
@@ -1095,6 +1147,7 @@ final class AppState: ObservableObject {
         case .clips: return "新建剪藏…"
         case .tasks: return "新建待办…"
         case .other: return "新建其他条目…"
+        case .annotation: return "添加批注…"
         }
     }
 
@@ -1105,6 +1158,7 @@ final class AppState: ObservableObject {
         switch nav.active {
         case .tasks: return "没有选中待办"
         case .other: return "没有选中条目"
+        case .annotation: return "没有选中批注"
         default: return "没有选中笔记"
         }
     }
@@ -1117,12 +1171,36 @@ final class AppState: ObservableObject {
     /// 打开 Quick Open 选中的条目。条目属于「其他」时切到「其他」模块，
     /// 其余仍按原来的入口落在「笔记」模块（任务打开的仍是任务笔记本身）。
     func openQuickOpenItem(_ item: QuickOpenItem) {
-        let module: AppModule = item.type == NoteTypes.otherID ? .other : .notes
+        let module = Self.module(forNoteType: item.type)
         selectModule(module)
         if !visibleSummaries().contains(where: { $0.id == item.id }) {
-            applyScope(module == .other ? .other(.all) : .note(.all))
+            applyScope(Self.allScope(for: module))
         }
         if current?.id != item.id { select(item.id) }
+    }
+
+    /// 笔记类型 → 它归属的模块。⌘P 与「打开原文 / 独立打开批注」共用这一份。
+    static func module(forNoteType type: String) -> AppModule {
+        switch type {
+        case NoteTypes.otherID: return .other
+        case NoteTypes.annotationID: return .annotation
+        case NoteTypes.journalID: return .journal
+        case NoteTypes.clipID: return .clips
+        case NoteTypes.taskID: return .tasks
+        default: return .notes
+        }
+    }
+
+    /// 各模块的「全部」范围（切模块跳转时兜底用）。
+    static func allScope(for module: AppModule) -> ModuleScope {
+        switch module {
+        case .notes: return .note(.all)
+        case .journal: return .journal(.all)
+        case .clips: return .clip(.all)
+        case .tasks: return .task(.all)
+        case .other: return .other(.all)
+        case .annotation: return .annotation(.all)
+        }
     }
 
     func filteredSummaries() -> [NoteSummary] {
@@ -1713,6 +1791,7 @@ final class AppState: ObservableObject {
             summaries = try repo.summaries()
             orphanCount = try repo.orphanCount()
             refreshOtherScopeData()
+            refreshAnnotationData()
             resolvedKeys = Set(summaries.map { TextNormalizer.key($0.title) })
             selection = keepSelection
             if let id = keepSelection {

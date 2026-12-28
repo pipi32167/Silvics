@@ -1,0 +1,448 @@
+import AppKit
+import Foundation
+
+/// 「添加批注…」后要求右栏聚焦哪条批注的输入框。token 每次递增，同一条也能再次触发。
+struct AnnotationFocusRequest: Equatable {
+    var id: String
+    var token: Int
+}
+
+/// 批注的模块数据、右栏动作与「回到原文」（issue #120 阶段 B）。
+///
+/// 核心读写都在 `GRDBNoteRepository`（阶段 A），这里只做界面状态：
+/// 把批注按范围列出来、算「待重新定位 / 原文已删除」、发跳转与聚焦请求。
+@MainActor
+extension AppState {
+
+    // MARK: - 刷新与派生数据
+
+    /// 重新读全部批注、批注标签，并按原文正文算出每条批注的定位状态。
+    func refreshAnnotationData() {
+        let notes = (try? repo.annotations()) ?? annotationNotes
+        annotationNotes = notes
+        annotationTags = (try? repo.allTags(types: [NoteTypes.annotationID])) ?? annotationTags
+        var bodies: [String: String?] = [:]
+        var placements: [String: AnnotationPlacement] = [:]
+        for note in notes {
+            guard let anchor = note.annotationAnchor else {
+                placements[note.id] = .pendingRelocation
+                continue
+            }
+            let body: String?
+            if let cached = bodies[anchor.sourceId] {
+                body = cached
+            } else {
+                body = (try? repo.note(id: anchor.sourceId))?.body
+                bodies[anchor.sourceId] = body
+            }
+            placements[note.id] = anchor.placement(in: body)
+        }
+        annotationSourceBodies = bodies
+        annotationPlacements = placements
+    }
+
+    /// 全部批注的列表摘要（与 `summaries` 同一份顺序）。
+    var annotationSummaries: [NoteSummary] {
+        summaries.filter { $0.type == NoteTypes.annotationID }
+    }
+
+    var annotationCount: Int { annotationNotes.count }
+
+    var annotationPendingIds: Set<String> {
+        Set(annotationNotes.filter { annotationPlacements[$0.id] == .pendingRelocation }.map(\.id))
+    }
+
+    var annotationPendingCount: Int { annotationPendingIds.count }
+
+    var annotationDeletedCount: Int {
+        annotationNotes.filter { annotationPlacements[$0.id] == .sourceDeleted }.count
+    }
+
+    /// 某篇原文的批注，按原文位置升序（与 `repo.annotations(forSource:)` 同一口径）。
+    /// 没有位置（锚点不完整）的排最后；同位置按更新时间、再按 id。
+    func annotations(forSource sourceId: String) -> [Note] {
+        guard !sourceId.isEmpty else { return [] }
+        return annotationNotes
+            .filter { $0.annotationAnchor?.sourceId == sourceId }
+            .sorted { a, b in
+                let left = a.annotationAnchor?.location ?? Int.max
+                let right = b.annotationAnchor?.location ?? Int.max
+                if left != right { return left < right }
+                if a.updatedAt != b.updatedAt { return a.updatedAt < b.updatedAt }
+                return a.id < b.id
+            }
+    }
+
+    /// 编辑器高亮用的锚点。包含纯高亮（正文为空），定位由 `AnnotationHighlights` 算。
+    func annotationAnchors(forSource sourceId: String) -> [AnnotationAnchor] {
+        annotations(forSource: sourceId).compactMap(\.annotationAnchor)
+    }
+
+    /// 一条批注当前的定位状态。缓存没有时现查一次。
+    func annotationPlacement(for annotation: Note) -> AnnotationPlacement {
+        if let cached = annotationPlacements[annotation.id] { return cached }
+        guard let anchor = annotation.annotationAnchor else { return .pendingRelocation }
+        return anchor.placement(in: annotationSourceBody(forSource: anchor.sourceId))
+    }
+
+    /// 原文正文（nil = 原文已删除）。
+    func annotationSourceBody(forSource sourceId: String) -> String? {
+        if let cached = annotationSourceBodies[sourceId] { return cached }
+        return (try? repo.note(id: sourceId))?.body
+    }
+
+    /// 批注上缓存的来源标题（原文已删除时仍可显示）。
+    func annotationSourceTitle(for annotation: Note) -> String {
+        let cached = annotation.annotationAnchor?.sourceTitle
+            ?? annotation.metaFields[AnnotationFields.sourceTitle]
+            ?? ""
+        if !cached.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return cached }
+        if let anchor = annotation.annotationAnchor,
+           let source = try? repo.note(id: anchor.sourceId) {
+            return source.title
+        }
+        return ""
+    }
+
+    // MARK: - 列表模型（全部 / 按来源 / 待重新定位 / 标签 + 搜索）
+
+    /// 批注模块当前范围 / 搜索下的行。搜索时走 `searchHits`，带命中字段文案；
+    /// 纯高亮默认不混入搜索结果（与 Core 同一口径）。
+    func annotationRows() -> [AnnotationListRow] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            let hits = (try? repo.searchHits(
+                q, types: [NoteTypes.annotationID], includingPureHighlights: false
+            )) ?? []
+            return hits.map { hit in
+                if let note = annotationNotes.first(where: { $0.id == hit.id }) {
+                    return annotationRow(
+                        note: note,
+                        quote: hit.quote,
+                        sourceTitle: hit.sourceTitle,
+                        matched: hit.matchedFields,
+                        groupedBySource: false
+                    )
+                }
+                return annotationRow(
+                    id: hit.id,
+                    title: hit.summary.title,
+                    body: hit.summary.snippet,
+                    quote: hit.quote ?? "",
+                    sourceId: hit.sourceId ?? "",
+                    sourceTitle: hit.sourceTitle ?? "",
+                    location: Int.max,
+                    placement: .pendingRelocation,
+                    matched: hit.matchedFields,
+                    groupedBySource: false
+                )
+            }
+        }
+        let grouped = nav.annotationScope == .bySource
+        let notes: [Note]
+        switch nav.annotationScope {
+        case .all, .bySource:
+            notes = annotationNotes
+        case .pending:
+            notes = annotationNotes.filter { annotationPlacements[$0.id] == .pendingRelocation }
+        case .tag(let name):
+            let ids = Set(annotationSummaryIds(tagged: name))
+            notes = annotationNotes.filter { ids.contains($0.id) }
+        }
+        return notes.map { annotationRow(note: $0, quote: nil, sourceTitle: nil, matched: [], groupedBySource: grouped) }
+    }
+
+    /// 「按来源」的分组。只在未搜索时分组；搜索时返回单组扁平结果由列表直接铺。
+    func annotationSourceGroups() -> [AnnotationSourceGroup] {
+        AnnotationBrowse.sourceGroups(annotationRows())
+    }
+
+    /// 批注模块的可见摘要（选中、`visibleCount` 与范围计数共用一份）。
+    func visibleAnnotationSummaries() -> [NoteSummary] {
+        let q = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !q.isEmpty {
+            return (try? repo.search(q, types: [NoteTypes.annotationID])) ?? []
+        }
+        switch nav.annotationScope {
+        case .all:
+            return annotationSummaries
+        case .bySource:
+            let order = annotationRows().map(\.id)
+            let lookup = Dictionary(uniqueKeysWithValues: annotationSummaries.map { ($0.id, $0) })
+            return order.compactMap { lookup[$0] }
+        case .pending:
+            let ids = annotationPendingIds
+            return annotationSummaries.filter { ids.contains($0.id) }
+        case .tag(let name):
+            let ids = Set(annotationSummaryIds(tagged: name))
+            return annotationSummaries.filter { ids.contains($0.id) }
+        }
+    }
+
+    private func annotationRow(
+        note: Note,
+        quote: String?,
+        sourceTitle: String?,
+        matched: [SearchHitField],
+        groupedBySource: Bool
+    ) -> AnnotationListRow {
+        let anchor = note.annotationAnchor
+        let title = annotationSourceTitle(for: note)
+        return annotationRow(
+            id: note.id,
+            title: note.title,
+            body: note.body,
+            quote: quote ?? anchor?.quote ?? note.metaFields[AnnotationFields.quote] ?? "",
+            sourceId: anchor?.sourceId ?? "",
+            sourceTitle: sourceTitle ?? title,
+            location: anchor?.location ?? Int.max,
+            placement: annotationPlacement(for: note),
+            matched: matched,
+            groupedBySource: groupedBySource
+        )
+    }
+
+    private func annotationRow(
+        id: String,
+        title: String,
+        body: String,
+        quote: String,
+        sourceId: String,
+        sourceTitle: String,
+        location: Int,
+        placement: AnnotationPlacement,
+        matched: [SearchHitField],
+        groupedBySource: Bool
+    ) -> AnnotationListRow {
+        let labels = matched.map(\.label)
+        let detail = AnnotationBrowse.detail(
+            quote: quote,
+            body: body,
+            sourceTitle: sourceTitle,
+            placement: placement,
+            matchedLabels: labels,
+            groupedBySource: groupedBySource
+        )
+        return AnnotationListRow(
+            id: id,
+            title: title,
+            detail: detail,
+            sourceId: sourceId,
+            sourceTitle: sourceTitle,
+            location: location,
+            placement: placement,
+            matchedLabels: labels
+        )
+    }
+
+    private func annotationSummaryIds(tagged name: String) -> [String] {
+        (try? repo.summaries(tagged: name, types: [NoteTypes.annotationID]))?.map(\.id) ?? []
+    }
+
+    // MARK: - 添加与编辑
+
+    /// 当前窗口里的正文编辑器。优先正文一致的，再按 `EditorTextView` 类型找
+    /// （剪藏编辑态的草稿与落库正文可能差几个字，不能因此落到搜索框上）。
+    private func annotationEditorTextView(matching body: String) -> NSTextView? {
+        let windows = NSApp.keyWindow.map { [$0] } ?? []
+            + NSApp.windows.filter { $0.isVisible && $0.contentView != nil }
+        for window in windows {
+            guard let root = window.contentView else { continue }
+            var editors: [EditorTextView] = []
+            Self.collectEditorTextViews(in: root, into: &editors)
+            if let exact = editors.first(where: { $0.string == body }) { return exact }
+            if let editor = editors.first { return editor }
+        }
+        return nil
+    }
+
+    private static func collectEditorTextViews(in view: NSView, into out: inout [EditorTextView]) {
+        if let editor = view as? EditorTextView { out.append(editor) }
+        for sub in view.subviews { collectEditorTextViews(in: sub, into: &out) }
+    }
+
+    /// 选中正文添加批注（右键菜单、主菜单同一条路）。正文为空即纯高亮。
+    ///
+    /// 只读的剪藏阅读版也能用：选区取的是窗口里的编辑区；剪藏原版 HTML 快照没有正文编辑器，会提示没选到文字。
+    @discardableResult
+    func createAnnotationFromSelection() -> Note? {
+        guard let note = current else {
+            notify("先选一条笔记，再在正文里选中一段。", level: .warning)
+            return nil
+        }
+        guard let textView = annotationEditorTextView(matching: note.body) else {
+            notify("没找到编辑区，先在正文里选中一段文字。", level: .warning)
+            return nil
+        }
+        let range = textView.selectedRange()
+        guard range.length > 0 else {
+            notify("先在正文里选中一段文字。", level: .warning)
+            return nil
+        }
+        let full = textView.string as NSString
+        guard NSMaxRange(range) <= full.length else { return nil }
+        let picked = full.substring(with: range)
+        guard !picked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            notify("选中的是空白，不能添加批注。", level: .warning)
+            return nil
+        }
+        flushPendingSave()
+        let source = current ?? note
+        guard let anchor = AnnotationAnchor.capture(
+            in: textView.string, range: range, sourceId: source.id, sourceTitle: source.title
+        ) else {
+            notify("这段选区的锚点采不出来，没有添加批注。", level: .warning)
+            return nil
+        }
+        do {
+            let created = try repo.createAnnotation(anchor: anchor, body: "")
+            refreshSummariesForAnnotation()
+            selection = source.id
+            requestAnnotationFocus(created.id)
+            requestReferencePanel(.annotations)
+            notify("已添加批注，在右栏写批注内容。", level: .success)
+            return created
+        } catch {
+            notify("添加批注失败：\(error.localizedDescription)", level: .error)
+            return nil
+        }
+    }
+
+    /// 右栏就地保存批注正文。正文为空即退回纯高亮；不自动改标题。
+    @discardableResult
+    func saveAnnotationBody(id: String, body: String) -> Note? {
+        guard let existing = try? repo.annotation(id: id) else {
+            notify("找不到这条批注。", level: .warning)
+            return nil
+        }
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed != existing.body else { return existing }
+        do {
+            let saved = try repo.updateAnnotation(id: id, body: trimmed)
+            refreshSummariesForAnnotation()
+            if current?.id == id { adoptAnnotationBodyEdit(saved) }
+            return saved
+        } catch {
+            notify("保存批注失败：\(error.localizedDescription)", level: .error)
+            return nil
+        }
+    }
+
+    /// 让右栏某条批注的输入框拿焦点（「添加批注…」之后）。
+    func requestAnnotationFocus(_ id: String) {
+        annotationFocusSeq += 1
+        annotationFocusRequest = AnnotationFocusRequest(id: id, token: annotationFocusSeq)
+    }
+
+    /// 聚焦请求已经兑现：只清匹配的那一条，避免换笔记 / 重画列表时又抢一次焦点。
+    func consumeAnnotationFocus(id: String, token: Int) {
+        guard annotationFocusRequest?.id == id, annotationFocusRequest?.token == token else { return }
+        annotationFocusRequest = nil
+    }
+
+    // MARK: - 打开、回到原文、转为笔记、删除
+
+    /// 清掉挂起的批注跳转（改点大纲 / 换笔记时不让上一条指令再落到新正文上）。
+    func clearAnnotationJump() {
+        annotationJump = nil
+    }
+
+    /// 独立打开一条批注：切到批注模块并选中它。
+    func openAnnotation(id: String) {
+        flushPendingSave()
+        if nav.active != .annotation {
+            enterModuleForAnnotation(.annotation)
+        }
+        if !visibleSummaries().contains(where: { $0.id == id }) {
+            applyScope(.annotation(.all))
+        }
+        searchQuery = ""
+        if current?.id != id { select(id) }
+    }
+
+    /// 右栏点引文：正文滚到锚点并选中该范围；锚点失效时只提示，不跳到错误位置。
+    @discardableResult
+    func jumpToAnnotation(id: String) -> Bool {
+        // 当前原文可能刚敲了字还没落库：先存盘，按最新正文算位置。
+        flushPendingSave()
+        guard let annotation = try? repo.annotation(id: id),
+              let anchor = annotation.annotationAnchor
+        else {
+            notify("找不到这条批注。", level: .warning)
+            return false
+        }
+        guard let source = try? repo.note(id: anchor.sourceId) else {
+            notify("原文已删除，无法回到原文。", level: .warning)
+            return false
+        }
+        guard let range = anchor.resolvedRange(in: source.body) else {
+            notify("引文在原文里找不到，这条批注待重新定位。", level: .warning)
+            return false
+        }
+        jump(to: range, in: source)
+        return true
+    }
+
+    /// 批注页「回到原文」：打开来源笔记并选中锚点。原文已删除时返回 false 并提示。
+    @discardableResult
+    func openAnnotationSource(id: String) -> Bool {
+        jumpToAnnotation(id: id)
+    }
+
+    private func jump(to range: NSRange, in source: Note) {
+        let module = Self.module(forNoteType: source.type)
+        if nav.active != module {
+            enterModuleForAnnotation(module)
+        }
+        if !visibleSummaries().contains(where: { $0.id == source.id }) {
+            applyScope(Self.allScope(for: module))
+        }
+        if current?.id != source.id {
+            select(source.id)
+        }
+        annotationJump = EditorOutlineJump(
+            source: source.body,
+            location: range.location,
+            length: range.length,
+            movesCaret: true
+        )
+    }
+
+    /// 批注转为普通笔记。标题不合规时保留原件并提示原因（Core 抛 `invalidTitle`）。
+    @discardableResult
+    func convertAnnotationToNote(id: String) -> Note? {
+        convertAnnotationToNoteWithError(id: id).note
+    }
+
+    /// 与 `convertAnnotationToNote` 同一条路，另外把失败原因交给调用方（右栏弹错误说明）。
+    @discardableResult
+    func convertAnnotationToNoteWithError(id: String) -> (note: Note?, error: String?) {
+        flushPendingSave()
+        do {
+            let converted = try repo.convertAnnotationToNote(id: id)
+            loadAll()
+            if current?.id == id { loadNote(id: id) }
+            notify("已转为笔记《\(converted.title)》。", level: .success)
+            return (converted, nil)
+        } catch {
+            notify(error.localizedDescription, level: .error)
+            return (nil, error.localizedDescription)
+        }
+    }
+
+    /// 删除一条批注：只删批注，不动原文。
+    func deleteAnnotation(id: String) {
+        flushPendingSave()
+        do {
+            try repo.deleteAnnotation(id: id)
+            if selection == id {
+                selection = nil
+                current = nil
+            }
+            loadAll(selectFirst: nav.active == .annotation)
+            notify("已删除批注。", level: .success)
+        } catch {
+            notify("删除批注失败：\(error.localizedDescription)", level: .error)
+        }
+    }
+}

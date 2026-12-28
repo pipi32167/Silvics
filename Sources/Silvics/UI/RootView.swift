@@ -307,7 +307,7 @@ private struct ContentPane: View {
     @ViewBuilder
     var body: some View {
         switch app.nav.active {
-        case .notes, .clips, .tasks, .other:
+        case .notes, .clips, .tasks, .other, .annotation:
             // 待办的详情页下一步做，这一步选中任务就用编辑器打开任务笔记本身（计划 §10.4）。
             EditorPane()
         case .journal:
@@ -335,6 +335,10 @@ private struct EditorPane: View {
                 TaskDetailBar(note: note)
                 Divider()
             }
+            if let note = app.current, note.type == NoteTypes.annotationID {
+                AnnotationSourceBar(note: note)
+                Divider()
+            }
             if let note = app.current {
                 if note.type == NoteTypes.clipID {
                     ClipReaderView(note: note, isOutlineVisible: isOutlineVisible)
@@ -342,7 +346,8 @@ private struct EditorPane: View {
                 } else {
                     OutlinedEditorView(
                         editor: EditorPaneFactory.noteEditor(app: app, note: note),
-                        isOutlineVisible: isOutlineVisible
+                        isOutlineVisible: isOutlineVisible,
+                        externalJump: app.annotationJump
                     )
                     .id(note.id)
                 }
@@ -521,6 +526,7 @@ private struct EditorPane: View {
         case .clips: return "bookmark"
         case .tasks: return "checklist"
         case .other: return "tray"
+        case .annotation: return "text.bubble"
         }
     }
 
@@ -536,6 +542,8 @@ private struct EditorPane: View {
             return "选一条待办，或按 ⌘N 新建"
         case .other:
             return "选一条其他条目，或按 ⌘N 新建"
+        case .annotation:
+            return "选一条批注查看；在原文里选中文字右键「添加批注…」"
         }
     }
 }
@@ -592,6 +600,8 @@ enum EditorPaneFactory {
             resolvedKeys: app.resolvedKeys,
             taskTable: app.taskRowTable,
             mentions: app.mentionDecorations(),
+            annotationAnchors: app.annotationAnchors(forSource: note.id),
+            onAddAnnotation: { _ = app.createAnnotationFromSelection() },
             appearance: app.appearance,
             fontRevision: app.fontRevision,
             vaultURL: app.vaultURL,

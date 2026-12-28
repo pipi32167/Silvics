@@ -193,6 +193,14 @@ struct SilvicsApp: App {
                 .keyboardShortcut("q", modifiers: [.command, .shift])
                 .disabled(app.current == nil)
 
+                // 批注（issue #120）：沿响应链交给编辑器取选区，右键菜单与这里同一个动作。
+                // 键位选 ⌥⌘B：⌘⇧A 已是「编辑别名…」，⌘⇧M 已是「整理未链接提及…」。
+                Button("添加批注…") {
+                    NSApp.sendAction(#selector(EditorTextView.addAnnotation(_:)), to: nil, from: nil)
+                }
+                .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(app.current == nil)
+
                 Divider()
 
                 Button("整理未链接提及…") {

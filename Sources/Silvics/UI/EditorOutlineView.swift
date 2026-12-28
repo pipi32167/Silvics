@@ -4,6 +4,9 @@ struct EditorOutlineJump {
     let id = UUID()
     let source: String
     let location: Int
+    /// 要选中的长度（UTF-16）。0 = 只把插入点放到 `location`。
+    /// 批注「点引文 / 回到原文」会带引文长度，把整段引文选出来（issue #120）。
+    var length: Int = 0
     /// 跳过去后要不要把插入点放到那个标题上（并交回键盘焦点）。
     ///
     /// 原窗口编辑区内的大纲栏保持旧行为：只滚动，不动插入点。
@@ -24,11 +27,13 @@ enum EditorOutlineLayout {
 struct OutlinedEditorView: View {
     var editor: NoteEditorView
     let isOutlineVisible: Bool
+    /// 外部（批注引文 / 回到原文）下发的跳转。与大纲点选共用同一个 `outlineJump` 通道。
+    var externalJump: EditorOutlineJump? = nil
     @State private var jump: EditorOutlineJump?
 
     var body: some View {
         var editor = editor
-        editor.outlineJump = jump
+        editor.outlineJump = jump ?? externalJump
         return HStack(spacing: 0) {
             if isOutlineVisible, editor.appearance.outlineSide == .left {
                 outline(source: editor.currentText)
@@ -39,6 +44,12 @@ struct OutlinedEditorView: View {
                 Divider()
                 outline(source: editor.currentText)
             }
+        }
+        .onAppear {
+            if let externalJump { jump = externalJump }
+        }
+        .onChange(of: externalJump?.id) { _, _ in
+            if let externalJump { jump = externalJump }
         }
     }
 

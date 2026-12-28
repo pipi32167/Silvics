@@ -85,6 +85,8 @@ struct RefinedReferencePanel: View {
             } else {
                 RefinedOutlinePage(source: app.current?.body ?? "", onJump: onJumpHeading)
             }
+        case .annotations:
+            RefinedAnnotationsPage()
         case .ai:
             AIChatPanelView()
         }
@@ -739,6 +741,186 @@ private struct RefinedClipMaterialsPage: View {
         let formatter = DateFormatter()
         formatter.dateFormat = "yyyy-MM-dd HH:mm"
         return formatter.string(from: Date(timeIntervalSince1970: Double(ms) / 1000))
+    }
+}
+
+// MARK: - 批注
+
+/// 批注页（issue #120 / AN15）：当前笔记的批注，按原文位置升序。
+///
+/// 每条：引文（点它跳回正文并选中那段）、批注正文（就地编辑，Enter 换行，⌘↩ 或失焦保存）、
+/// 状态（待重新定位 / 原文已删除）、独立打开、回到原文、转为笔记与删除。
+/// 纯高亮（正文为空）同样列出，点输入框就能补写。
+private struct RefinedAnnotationsPage: View {
+    @EnvironmentObject private var app: AppState
+
+    private var annotations: [Note] {
+        guard let id = app.current?.id else { return [] }
+        return app.annotations(forSource: id)
+    }
+
+    var body: some View {
+        if app.current == nil {
+            RefinedPanelHint(text: "选一条笔记查看它的批注。")
+        } else if annotations.isEmpty {
+            RefinedPanelHint(
+                text: "这一条还没有批注。\n在正文里选中一段文字，右键选「添加批注…」或按 ⌥⌘B。"
+            )
+        } else {
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(Array(annotations.enumerated()), id: \.element.id) { index, note in
+                        AnnotationPanelRow(
+                            annotation: note,
+                            focusToken: app.annotationFocusRequest?.id == note.id
+                                ? app.annotationFocusRequest?.token ?? 0 : 0
+                        )
+                        if index < annotations.count - 1 { RefinedRowDivider() }
+                    }
+                }
+                .padding(.horizontal, 20)
+                .padding(.top, 22)
+                .padding(.bottom, 24)
+            }
+        }
+    }
+}
+
+/// 右栏里的一条批注。正文就地编辑，失焦或 `⌘↩` 保存。
+private struct AnnotationPanelRow: View {
+    @EnvironmentObject private var app: AppState
+    let annotation: Note
+    let focusToken: Int
+
+    @State private var draft: String = ""
+    @State private var isConfirmingDelete = false
+    @State private var convertError: String?
+
+    private var anchor: AnnotationAnchor? { annotation.annotationAnchor }
+    private var placement: AnnotationPlacement { app.annotationPlacement(for: annotation) }
+    private var quote: String {
+        let raw = anchor?.quote ?? annotation.metaFields[AnnotationFields.quote] ?? ""
+        return raw.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+    private var tags: [String] {
+        var seen = Set<String>()
+        return TagScanner.scan(annotation.body).map(\.name).filter { seen.insert($0).inserted }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            quoteButton
+            bodyEditor
+            metaLine
+            actions
+        }
+        .padding(.vertical, 4)
+        .onAppear { draft = annotation.body }
+        .alert("删除这条批注？", isPresented: $isConfirmingDelete) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) { app.deleteAnnotation(id: annotation.id) }
+        } message: {
+            Text("只删批注，不改原文。")
+        }
+        .alert("不能转为笔记", isPresented: Binding(
+            get: { convertError != nil },
+            set: { if !$0 { convertError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(convertError ?? "")
+        }
+    }
+
+    private var quoteButton: some View {
+        Button {
+            _ = app.jumpToAnnotation(id: annotation.id)
+        } label: {
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                RefinedQuoteText(text: quote)
+                Spacer(minLength: 8)
+                Image(systemName: "arrow.up.right")
+                    .font(.system(size: RefinedPanelFont.iconSize))
+                    .foregroundStyle(RefinedStyle.panelInk2)
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(quote.isEmpty)
+        .help(placement.isPending ? "引文在原文里找不到，待重新定位" : "在正文里选中这段引文")
+        .accessibilityLabel("定位引文：\(quote)")
+    }
+
+    private var bodyEditor: some View {
+        AnnotationBodyEditor(
+            text: $draft,
+            focusToken: focusToken,
+            onSave: { value in
+                _ = app.saveAnnotationBody(id: annotation.id, body: value)
+            },
+            onFocus: {
+                if focusToken > 0 { app.consumeAnnotationFocus(id: annotation.id, token: focusToken) }
+            }
+        )
+        .overlay(alignment: .topLeading) {
+            if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                Text("写批注…（留空即纯高亮）")
+                    .font(RefinedPanelFont.body)
+                    .foregroundStyle(RefinedStyle.panelInk2.opacity(0.75))
+                    .padding(.leading, 12)
+                    .padding(.top, 10)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+            }
+        }
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(RefinedStyle.panelHover)
+        )
+        .accessibilityLabel("批注正文")
+        .accessibilityIdentifier("annotation-body-\(annotation.id)")
+    }
+
+    private var metaLine: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            if let label = placement.label {
+                Text(label)
+                    .font(RefinedPanelFont.meta)
+                    .foregroundStyle(RefinedStyle.panelInk)
+                    .padding(.horizontal, 5)
+                    .padding(.vertical, 1)
+                    .background(Capsule().fill(Color.orange.opacity(0.18)))
+            }
+            if !tags.isEmpty {
+                Text(tags.map { "#\($0)" }.joined(separator: " "))
+                    .font(RefinedPanelFont.meta)
+                    .foregroundStyle(RefinedStyle.panelInk2)
+                    .lineLimit(1)
+            }
+            Spacer(minLength: 6)
+            Text(RefinedPanelFormat.annotationTime(annotation.updatedAt))
+                .font(RefinedPanelFont.meta)
+                .foregroundStyle(RefinedStyle.panelInk2)
+                .monospacedDigit()
+        }
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            Button("独立打开") { app.openAnnotation(id: annotation.id) }
+            Button("回到原文") { _ = app.openAnnotationSource(id: annotation.id) }
+            Button("转为笔记") {
+                let result = app.convertAnnotationToNoteWithError(id: annotation.id)
+                if let error = result.error { convertError = error }
+            }
+            Spacer(minLength: 6)
+            Button("删除") { isConfirmingDelete = true }
+        }
+        .buttonStyle(.plain)
+        .font(RefinedPanelFont.meta)
+        .foregroundStyle(RefinedStyle.panelAccent)
+        .accessibilityIdentifier("annotation-actions-\(annotation.id)")
     }
 }
 

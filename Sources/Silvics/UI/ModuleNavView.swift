@@ -204,6 +204,7 @@ struct ModuleNavView: View {
         case .clips: return "bookmark"
         case .tasks: return "checklist"
         case .other: return "tray"
+        case .annotation: return "text.bubble"
         }
     }
 
@@ -255,6 +256,27 @@ struct ModuleNavView: View {
                     scope: .other(.untagged)
                 ),
             ]
+        case .annotation:
+            return [
+                ScopeRow(
+                    title: AnnotationScope.all.title,
+                    symbol: "text.bubble",
+                    count: app.annotationCount,
+                    scope: .annotation(.all)
+                ),
+                ScopeRow(
+                    title: AnnotationScope.bySource.title,
+                    symbol: "square.stack.3d.up",
+                    count: app.annotationCount,
+                    scope: .annotation(.bySource)
+                ),
+                ScopeRow(
+                    title: AnnotationScope.pending.title,
+                    symbol: "exclamationmark.triangle",
+                    count: app.annotationPendingCount,
+                    scope: .annotation(.pending)
+                ),
+            ]
         }
     }
 
@@ -263,6 +285,7 @@ struct ModuleNavView: View {
         case .notes: return app.tags
         case .clips: return app.clipTags
         case .other: return app.otherTags
+        case .annotation: return app.annotationTags
         case .journal, .tasks: return []
         }
     }
@@ -271,6 +294,7 @@ struct ModuleNavView: View {
         switch app.nav.active {
         case .clips: return .clip(.tag(tag))
         case .other: return .other(.tag(tag))
+        case .annotation: return .annotation(.tag(tag))
         default: return .note(.tag(tag))
         }
     }
@@ -287,6 +311,7 @@ struct ModuleNavView: View {
         case .clips: return app.clipTotalCount
         case .tasks: return app.taskOpenCount
         case .other: return app.otherCount
+        case .annotation: return app.annotationCount
         }
     }
 }

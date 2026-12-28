@@ -56,12 +56,15 @@ struct ListPaneView: View {
                 ? app.todoOverview.count
                 : app.taskBoardGroups.reduce(0) { $0 + $1.rows.count }
         case .other: return rows.count
+        case .annotation: return rows.count
         }
     }
 
     /// 标题在列表行里拿到的宽度。行自己记不住（`List` 问行高那一趟按 0 宽摆行），
     /// 由这里收下再发回给行：见 `ListRowMetrics`。
     @State private var titleWidth: CGFloat = 0
+    /// 批注转笔记失败的原因（标题不合规等）。用弹窗说明，原件保留。
+    @State private var annotationConvertError: String?
 
     var body: some View {
         VStack(spacing: 0) {
@@ -114,6 +117,14 @@ struct ListPaneView: View {
             guard width > 0, abs(width - titleWidth) > 0.5 else { return }
             titleWidth = width
         }
+        .alert("不能转为笔记", isPresented: Binding(
+            get: { annotationConvertError != nil },
+            set: { if !$0 { annotationConvertError = nil } }
+        )) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(annotationConvertError ?? "")
+        }
     }
 
     /// 列表顶部的范围头：「未完成 5」。待办的未完成与全部两个范围不显示（见 `body`）。
@@ -137,6 +148,7 @@ struct ListPaneView: View {
 
     /// 日记的模板占满中栏，底层没有列表，不摆新建行。
     private var showsNewRow: Bool {
+        if app.nav.active == .annotation { return false }
         if app.nav.active == .journal {
             switch app.nav.journalScope {
             case .templates: return false
@@ -153,6 +165,7 @@ struct ListPaneView: View {
         case .clips: return "新建剪藏"
         case .tasks: return "新建待办"
         case .other: return "新建其他条目"
+        case .annotation: return "添加批注…"
         }
     }
 
@@ -208,6 +221,8 @@ struct ListPaneView: View {
     private var listRows: some View {
         if app.nav.active == .clips {
             clipRows
+        } else if app.nav.active == .annotation {
+            annotationListRows
         } else if !query.isEmpty {
             if rows.isEmpty {
                 emptyRow
@@ -387,6 +402,69 @@ struct ListPaneView: View {
         .padding(.vertical, Tokens.Space.sm)
     }
 
+    // MARK: - 批注列表（issue #120）
+
+    @ViewBuilder
+    private var annotationListRows: some View {
+        if !query.isEmpty {
+            let rows = app.annotationRows()
+            if rows.isEmpty {
+                emptyRow
+            } else {
+                ForEach(rows) { row in annotationListRow(row) }
+            }
+        } else if app.nav.annotationScope == .bySource {
+            let groups = app.annotationSourceGroups()
+            if groups.isEmpty {
+                emptyRow
+            } else {
+                ForEach(groups) { group in
+                    Text(group.title)
+                        .font(.system(size: Tokens.TypeScale.label.size, weight: .medium))
+                        .foregroundStyle(Tokens.ink2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                        .help(group.title)
+                        .listRowSeparator(.hidden)
+                        .padding(.top, Tokens.Space.sm)
+                    ForEach(group.rows) { row in annotationListRow(row) }
+                }
+            }
+        } else {
+            let rows = app.annotationRows()
+            if rows.isEmpty {
+                emptyRow
+            } else {
+                ForEach(rows) { row in annotationListRow(row) }
+            }
+        }
+    }
+
+    private func annotationListRow(_ row: AnnotationListRow) -> some View {
+        let isSelected = app.selection == row.id
+        return BrowsingRow(
+            title: row.title,
+            detail: row.detail,
+            symbol: row.placement.isPending || row.placement.isSourceDeleted
+                ? "exclamationmark.bubble" : "text.bubble",
+            isSelected: isSelected
+        )
+        .listRowBackground(selectionBackground(isSelected))
+        .help([row.title, row.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
+        .tag(row.id)
+        .contextMenu {
+            Button("独立打开") { app.openAnnotation(id: row.id) }
+            Button("回到原文") { _ = app.openAnnotationSource(id: row.id) }
+            Button("转为笔记") {
+                if let error = app.convertAnnotationToNoteWithError(id: row.id).error {
+                    annotationConvertError = error
+                }
+            }
+            Divider()
+            Button("删除批注", role: .destructive) { app.deleteAnnotation(id: row.id) }
+        }
+    }
+
     private func noteListRow(_ note: NoteSummary) -> some View {
         let isSelected = note.id == app.selection
         let isOther = note.type == NoteTypes.otherID
@@ -545,6 +623,19 @@ struct ListPaneView: View {
             if case .tag = app.nav.otherScope, app.otherCount > 0 { return "这个标签下没有条目" }
             if case .untagged = app.nav.otherScope, app.otherCount > 0 { return "没有无标签的条目" }
             return app.otherCount == 0 ? "还没有其他条目。按 ⌘N 新建。" : "这个范围里没有条目"
+        case .annotation:
+            switch app.nav.annotationScope {
+            case .pending:
+                return app.annotationPendingCount == 0
+                    ? "没有待重新定位的批注。原文已删除的批注在「全部」里带标记显示。"
+                    : "这个范围里没有批注"
+            case .tag:
+                return "这个标签下没有批注"
+            case .all, .bySource:
+                return app.annotationCount == 0
+                    ? "还没有批注。在原文里选中文字右键「添加批注…」。"
+                    : "这个范围里没有批注"
+            }
         }
     }
 }

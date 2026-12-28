@@ -73,6 +73,7 @@ enum DebugCapture {
         "issue102-demo", "issue102-stream", "issue102-long", "issue102-skills", "issue102-paste-link",
         "ai-agent-demo", "ai-agent-settings",
         "other-demo", "other-untagged", "other-tag",
+        "annotation-demo", "annotation-by-source", "annotation-pending", "annotation-tag",
         // 这个场景本身不写 vault 与库（只开设置窗、只读网络），但验收取证一律在沙箱里跑：
         // 把它也登记进同一道闸，白名单才不用逐行判「写不写」——issue #70 就是漏了这次判断。
         "websearch-demo",
@@ -482,6 +483,32 @@ enum DebugCapture {
                 seedOtherDemo(app)
                 app.selectModule(.other)
                 app.applyScope(.other(.tag("灵感")))
+                if let first = app.visibleSummaries().first { app.select(first.id) }
+            // issue #120：批注演示数据与三个范围。`annotation-demo` 停在原文并打开右栏批注页签，
+            // 直接能看到正文高亮与右栏批注列表；其余三个停在批注模块的对应范围。
+            case "module-annotation":
+                app.selectModule(.annotation)
+                app.applyScope(.annotation(.all))
+            case "annotation-demo":
+                seedAnnotationDemo(app)
+                if let source = app.summaries.first(where: { $0.title == "间隔重复与长期记忆" }) {
+                    app.select(source.id)
+                }
+                app.requestReferencePanel(.annotations)
+            case "annotation-by-source":
+                seedAnnotationDemo(app)
+                app.selectModule(.annotation)
+                app.applyScope(.annotation(.bySource))
+                if let first = app.visibleSummaries().first { app.select(first.id) }
+            case "annotation-pending":
+                seedAnnotationDemo(app)
+                app.selectModule(.annotation)
+                app.applyScope(.annotation(.pending))
+                if let first = app.visibleSummaries().first { app.select(first.id) }
+            case "annotation-tag":
+                seedAnnotationDemo(app)
+                app.selectModule(.annotation)
+                app.applyScope(.annotation(.tag("学习方法")))
                 if let first = app.visibleSummaries().first { app.select(first.id) }
             case "journal": app.selectModule(.journal); app.applyScope(.journal(.all))
             case "clips", "clip-unread": app.selectModule(.clips); app.applyScope(.clip(.unread))
@@ -2513,6 +2540,84 @@ enum DebugCapture {
         }
     }
 
+    /// 仅取证：`SILVICS_SHOW=annotation-*` 的批注演示数据（issue #120）。
+    ///
+    /// 一篇原文 + 三条批注（正文带标签、纯高亮、重复段落按上下文定位），
+    /// 另备一条待重新定位、一条原文已删除，用来拍范围与状态标记。
+    @MainActor
+    private static func seedAnnotationDemo(_ app: AppState) {
+        let existing = (try? app.repo.annotations().count) ?? 0
+        guard existing == 0 else {
+            app.loadAll()
+            return
+        }
+        let sourceTitle = "间隔重复与长期记忆"
+        let sourceBody = """
+        间隔重复的核心，是在快要遗忘的时刻重新回忆。
+
+        主动回忆比重读更有效：合上笔记，先试着自己讲一遍。
+
+        合上笔记，先试着自己讲一遍。
+
+        把难记的内容拆小，再按自己的节奏安排复习。
+        """
+        var source = Note.draft(title: sourceTitle)
+        source.body = sourceBody
+        guard let savedSource = try? app.repo.save(source) else { return }
+
+        let seeds: [(quote: String, body: String, backwards: Bool)] = [
+            ("主动回忆比重读更有效：合上笔记，先试着自己讲一遍", "主动回忆才是复习的主体；重读只是热身。 #学习方法", false),
+            ("把难记的内容拆小，再按自己的节奏安排复习", "", false),
+            ("合上笔记，先试着自己讲一遍", "重复段落在原文里出现两次，锚点按上下文落在原来那一处。 #锚点", true),
+        ]
+        for seed in seeds {
+            let ns = savedSource.body as NSString
+            let range = ns.range(of: seed.quote, options: seed.backwards ? .backwards : [])
+            guard range.location != NSNotFound,
+                  let anchor = AnnotationAnchor.capture(
+                      in: savedSource.body, range: range,
+                      sourceId: savedSource.id, sourceTitle: savedSource.title
+                  ) else { continue }
+            _ = try? app.repo.createAnnotation(anchor: anchor, body: seed.body)
+        }
+
+        // 待重新定位：原文还在，引文被改掉。
+        var pivot = Note.draft(title: "会被改写的原文笔记")
+        pivot.body = "第一段。\n\n会被改掉的引文。\n\n尾段。"
+        if let savedPivot = try? app.repo.save(pivot) {
+            let ns = savedPivot.body as NSString
+            let range = ns.range(of: "会被改掉的引文")
+            if range.location != NSNotFound,
+               let anchor = AnnotationAnchor.capture(
+                   in: savedPivot.body, range: range,
+                   sourceId: savedPivot.id, sourceTitle: savedPivot.title
+               ) {
+                _ = try? app.repo.createAnnotation(anchor: anchor, body: "原文改掉这句之后应该标成待重新定位。")
+            }
+            pivot = savedPivot
+            pivot.body = "第一段。\n\n这句已经被改写。\n\n尾段。"
+            _ = try? app.repo.save(pivot)
+        }
+
+        // 原文已删除：批注独立保留，标题用缓存的 sourceTitle。
+        var gone = Note.draft(title: "已被删除的原文笔记")
+        gone.body = "原文删掉后批注独立保留。"
+        if let savedGone = try? app.repo.save(gone) {
+            let ns = savedGone.body as NSString
+            let range = ns.range(of: "原文删掉后批注独立保留")
+            if range.location != NSNotFound,
+               let anchor = AnnotationAnchor.capture(
+                   in: savedGone.body, range: range,
+                   sourceId: savedGone.id, sourceTitle: savedGone.title
+               ) {
+                _ = try? app.repo.createAnnotation(anchor: anchor, body: "原文已删除，批注还在。 #批注")
+            }
+            try? app.repo.delete(id: savedGone.id)
+        }
+
+        app.loadAll()
+    }
+
     /// 仅取证：`SILVICS_SHOW=other-demo` / `other-untagged` / `other-tag` 的演示数据（issue #116）。
     ///
     /// 三篇带标签的其他条目 + 一篇无标签的，再放一篇普通笔记做对照：
@@ -3335,6 +3440,9 @@ enum DebugCapture {
                 app.restoreSelectionForActiveModule()
             case .other:
                 app.applyScope(.other(.all))
+                app.restoreSelectionForActiveModule()
+            case .annotation:
+                app.applyScope(.annotation(.all))
                 app.restoreSelectionForActiveModule()
             default:
                 break

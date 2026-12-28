@@ -571,6 +571,8 @@ struct ContextPanelView: View {
             return "选一条待办查看连接"
         case .other:
             return "选一条其他条目查看连接"
+        case .annotation:
+            return "选一条批注查看连接"
         }
     }
 
