@@ -115,6 +115,14 @@ final class DebugCaptureFlagsTests: XCTestCase {
         XCTAssertTrue(DebugCapture.writingPanels.contains("other-untagged"))
         XCTAssertTrue(DebugCapture.writingPanels.contains("other-tag"))
     }
+
+    /// 批注的取证场景（issue #120）都会播演示数据，一个都不能漏白名单。
+    func testAnnotationDemoPanelsAreGatedAsWrites() {
+        for panel in ["module-annotation", "annotation-demo", "annotation-by-source", "annotation-pending",
+                      "annotation-tag", "annotation-open", "annotation-search"] {
+            XCTAssertTrue(DebugCapture.writingPanels.contains(panel), "批注取证场景 \(panel) 没登记进沙箱闸")
+        }
+    }
 }
 
 /// 「库空就从 vault 重建」只能看**覆盖后的** vault。

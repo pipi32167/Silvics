@@ -436,6 +436,36 @@ final class Issue120AnnotationUITests: XCTestCase {
         XCTAssertTrue(app.visibleSummaries().contains { $0.id == annotation.id })
     }
 
+    /// 正文里的 `[[批注标题]]` 点开时不能只 `select`：批注不在笔记模块里，
+    /// 要切到批注模块并落到「全部」，与 `⌘P` 打开批注同一条路。
+    func testOpenTitleRoutesAnnotationToAnnotationModule() throws {
+        let source = try makeSource("引用批注的原文", body: "一段会被批注的文字。")
+        let annotation = try addAnnotation(to: source, quote: "会被批注的文字", body: "被正文链接的批注。")
+
+        let app = AppState(repo: repo)
+        // 批注模块先停在别的范围，再从笔记模块点引用，验证范围会被拉回「全部」。
+        app.selectModule(.annotation)
+        app.applyScope(.annotation(.tag("没有这个标签")))
+        app.selectModule(.notes)
+        app.select(source.id)
+        app.searchQuery = "搜不到批注的关键词"
+
+        app.openTitle(annotation.title)
+
+        XCTAssertEqual(app.nav.active, .annotation, "点 [[批注标题]] 要切到批注模块")
+        XCTAssertEqual(app.nav.annotationScope, .all, "批注不在当前范围时要落到「全部」")
+        XCTAssertEqual(app.searchQuery, "")
+        XCTAssertEqual(app.selection, annotation.id)
+        XCTAssertEqual(app.current?.id, annotation.id)
+        XCTAssertTrue(app.visibleSummaries().contains { $0.id == annotation.id })
+
+        // 普通笔记的引用仍只 select，不换模块。
+        app.selectModule(.notes)
+        app.openTitle(source.title)
+        XCTAssertEqual(app.nav.active, .notes)
+        XCTAssertEqual(app.selection, source.id)
+    }
+
     // MARK: - 列表模型与右栏格式
 
     func testAnnotationBrowseFormatAndSourceGroups() {

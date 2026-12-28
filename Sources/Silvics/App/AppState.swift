@@ -1883,6 +1883,12 @@ final class AppState: ObservableObject {
     func openTitle(_ rawTitle: String) {
         let key = TextNormalizer.key(rawTitle)
         if let existing = summaries.first(where: { TextNormalizer.key($0.title) == key }) {
+            // 批注不在「笔记」模块里，只 `select` 会停在原模块看不到选中。
+            // 走「独立打开批注」同一条路：切到批注模块、落到「全部」，与 `⌘P` 一致。
+            if existing.type == NoteTypes.annotationID {
+                openAnnotation(id: existing.id)
+                return
+            }
             select(existing.id)
             return
         }

@@ -74,6 +74,7 @@ enum DebugCapture {
         "ai-agent-demo", "ai-agent-settings",
         "other-demo", "other-untagged", "other-tag",
         "annotation-demo", "annotation-by-source", "annotation-pending", "annotation-tag",
+        "annotation-open", "annotation-search", "module-annotation",
         // 这个场景本身不写 vault 与库（只开设置窗、只读网络），但验收取证一律在沙箱里跑：
         // 把它也登记进同一道闸，白名单才不用逐行判「写不写」——issue #70 就是漏了这次判断。
         "websearch-demo",
@@ -487,8 +488,10 @@ enum DebugCapture {
             // issue #120：批注演示数据与三个范围。`annotation-demo` 停在原文并打开右栏批注页签，
             // 直接能看到正文高亮与右栏批注列表；其余三个停在批注模块的对应范围。
             case "module-annotation":
+                seedAnnotationDemo(app)
                 app.selectModule(.annotation)
                 app.applyScope(.annotation(.all))
+                if let first = app.visibleSummaries().first { app.select(first.id) }
             case "annotation-demo":
                 seedAnnotationDemo(app)
                 if let source = app.summaries.first(where: { $0.title == "间隔重复与长期记忆" }) {
@@ -509,6 +512,20 @@ enum DebugCapture {
                 seedAnnotationDemo(app)
                 app.selectModule(.annotation)
                 app.applyScope(.annotation(.tag("学习方法")))
+                if let first = app.visibleSummaries().first { app.select(first.id) }
+            // issue #120：独立批注页与批注搜索。（AN15 顶部来源条；AN07 / AN08 命中字段文案）
+            // `annotation-open` 打开一条锚点正常的批注（引文 + 来源 + 回到原文）；
+            // `annotation-search` 在批注模块搜「笔记」，同时命中引文（含「合上笔记」）与来源（来源标题带「笔记」）。
+            case "annotation-open":
+                seedAnnotationDemo(app)
+                if let target = app.annotationNotes.first(where: { $0.body.contains("主动回忆") }) {
+                    app.openAnnotation(id: target.id)
+                }
+            case "annotation-search":
+                seedAnnotationDemo(app)
+                app.selectModule(.annotation)
+                app.applyScope(.annotation(.all))
+                app.searchQuery = "笔记"
                 if let first = app.visibleSummaries().first { app.select(first.id) }
             case "journal": app.selectModule(.journal); app.applyScope(.journal(.all))
             case "clips", "clip-unread": app.selectModule(.clips); app.applyScope(.clip(.unread))
