@@ -79,6 +79,32 @@ enum Tokens {
         return Color(nsColor: palette.accent(dark).blended(withFraction: 0.12, of: ink) ?? ink)
     }
 
+    // MARK: - 批注高亮（issue #120）
+
+    /// 批注高亮的底色与左缘标记。底色是纸面混入主题色的实色（浅色 14%、深色 20%），
+    /// 左缘 2 pt 标记直接用主题色本身（对纸面 ≥ 3∶1）。`docs/设计-视觉规范.md` 有同一张表。
+    static func annotationHighlightColor(_ palette: Palette, dark: Bool) -> NSColor {
+        let paper = palette.paper(dark)
+        let accent = palette.accent(dark)
+        return paper.blended(withFraction: dark ? 0.20 : 0.14, of: accent) ?? paper
+    }
+
+    static var annotationHighlightNSColor: NSColor {
+        NSColor(name: "annotationHighlight") { appearance in
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return annotationHighlightColor(theme.palette, dark: dark)
+        }
+    }
+
+    static var annotationAccentBarNSColor: NSColor {
+        NSColor(name: "annotationAccentBar") { appearance in
+            let dark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            return theme.palette.accent(dark)
+        }
+    }
+
+    static var annotationHighlight: Color { Color(nsColor: annotationHighlightNSColor) }
+
     // MARK: - 字体
 
     /// 正文衬线族。标题、列表标题、阅读正文用它；控件仍用系统无衬线。

@@ -18,6 +18,8 @@ struct EditorStyleSnapshot: Equatable {
     var fontRevision = 0
     /// 任务行判定表（标题 → 目标笔记、任务 id → 状态）。`nil` 表示这一面不认任务行。
     var taskTable: TaskRowTable?
+    /// 当前笔记的批注锚点（issue #120）。正文与它都不变时不必重排；新增 / 删除 / 改锚点要重画。
+    var annotationAnchors: [AnnotationAnchor] = []
 }
 
 /// 一次 `updateNSView` 里外部正文做了什么。

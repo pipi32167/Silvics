@@ -23,8 +23,8 @@ struct AISettings: Codable, Equatable {
     var historyRounds: Int = 10
     /// 右栏当前页：`details`（连接）或 `ai`。
     ///
-    /// `outline` 是精修稿（issue #100）多出来的那个页签：大纲从编辑区搬进了右栏。
-    /// 原窗口的右栏只有前两个页签，读到 `outline` 时按「连接」显示（`ContextPanelView`）。
+    /// `outline`、`annotations` 是精修稿（issue #100 / #120）多出来的页签。
+    /// 原窗口的右栏只有「详情 / AI」两个页签，读到这两个值时按「连接」显示（`ContextPanelView`）。
     var panelTab: String = PanelTab.details.rawValue
     /// 启用工具检索与多轮推理。关掉就走纯问答（只带系统提示词与正文）。
     var agentEnabled: Bool = true
@@ -42,6 +42,8 @@ struct AISettings: Codable, Equatable {
     enum PanelTab: String, CaseIterable {
         case details
         case outline
+        /// 当前笔记的批注（issue #120），排在「大纲」之后、「AI」之前。
+        case annotations
         case ai
     }
 

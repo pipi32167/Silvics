@@ -125,19 +125,13 @@ struct AnnotationAnchor: Equatable, Sendable {
 
     /// 在当前原文里定位引文，返回 UTF-16 的 `NSRange`。找不到返回 nil（锚点失效，待重新定位）。
     ///
-    /// 顺序：
-    /// 1. 旧 `location` 处正好还是 `quote` → 直接用（没动过的重复段落仍落在原来那一处）。
-    /// 2. 全文找出所有 `quote` 出现处，按 `prefix` / `suffix` 匹配到的字符数择优；
-    ///    分不出高下时取离旧 `location` 最近的一处，还平手取靠前的一处。
+    /// 口径：**始终**枚举全文 `quote` 的所有出现处，按 `prefix` / `suffix` 匹配到的字符数择优；
+    /// 分不出高下时取离旧 `location` 最近的一处，还平手取靠前的一处。旧 `location` 命中同一段
+    /// 引文也只是一份候选：重复段落整体后移、旧位置恰好压住另一处相同文本时，仍按上下文选原来那处。
     func resolvedRange(in source: String) -> NSRange? {
         guard !quote.isEmpty else { return nil }
         let ns = source as NSString
         guard ns.length > 0 else { return nil }
-
-        if location >= 0, length > 0, location + length <= ns.length,
-           ns.substring(with: NSRange(location: location, length: length)) == quote {
-            return NSRange(location: location, length: length)
-        }
 
         let candidates = occurrences(of: quote, in: ns)
         guard let first = candidates.first else { return nil }
@@ -219,6 +213,146 @@ extension Note {
     /// 只有高亮、没写文字的批注（正文为空）。
     var isPureHighlight: Bool {
         type == NoteTypes.annotationID && body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+}
+
+/// 一条批注在界面上的定位状态（issue #120）。
+///
+/// 纯值：右侧面板与批注模块列表/范围共用，不碰 AppKit。
+enum AnnotationPlacement: Equatable, Hashable {
+    /// 原文还在，引文在原文里定位到了。
+    case located(NSRange)
+    /// 原文还在，但引文找不到了（待重新定位）。
+    case pendingRelocation
+    /// 原文已删除：批注独立保留，显示「原文已删除」。
+    case sourceDeleted
+
+    var isPending: Bool { self == .pendingRelocation }
+    var isSourceDeleted: Bool { self == .sourceDeleted }
+
+    /// 状态文案；定位成功时为 nil。
+    var label: String? {
+        switch self {
+        case .located: return nil
+        case .pendingRelocation: return "待重新定位"
+        case .sourceDeleted: return "原文已删除"
+        }
+    }
+}
+
+extension AnnotationAnchor {
+    /// 按原文正文（nil = 原文已删除）判这条批注落在哪。
+    func placement(in source: String?) -> AnnotationPlacement {
+        guard let source else { return .sourceDeleted }
+        guard let range = resolvedRange(in: source) else { return .pendingRelocation }
+        return .located(range)
+    }
+}
+
+/// 编辑器高亮用的纯函数（issue #120 / AN16）。
+///
+/// 组字期间返回空数组：组字是进行中的编辑，正文中间会变而 `restyle` 必须让路（经验教训 13），
+/// 按旧字符偏移画的高亮会停在错位置；组字结束后的补排按新正文重算并恢复。
+enum AnnotationHighlights {
+    /// 当前正文上要画高亮的区间（按起点升序）。
+    static func ranges(
+        anchors: [AnnotationAnchor],
+        in source: String,
+        isComposing: Bool
+    ) -> [NSRange] {
+        guard !isComposing else { return [] }
+        return anchors
+            .compactMap { $0.resolvedRange(in: source) }
+            .sorted { $0.location < $1.location }
+    }
+}
+
+/// 批注模块的一行（纯值）。`AppState` 组装，列表栏与新版侧栏只渲染。
+struct AnnotationListRow: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var detail: String
+    var sourceId: String
+    var sourceTitle: String
+    var location: Int
+    var placement: AnnotationPlacement
+    /// 搜索命中的字段文案（命中标题 / 命中引文 / 命中来源 / 命中正文）；非搜索为空。
+    var matchedLabels: [String]
+}
+
+/// 「按来源」分组的一组。
+struct AnnotationSourceGroup: Identifiable, Equatable {
+    var id: String
+    var title: String
+    var rows: [AnnotationListRow]
+}
+
+/// 批注模块列表的纯格式规则：摘要、来源/状态/命中文案、「按来源」分组。
+enum AnnotationBrowse {
+
+    /// 正文或引文压成一行摘要。空串返回空串。
+    static func snippet(_ text: String, limit: Int = 48) -> String {
+        let flat = text
+            .split(whereSeparator: { $0.isWhitespace })
+            .joined(separator: " ")
+        guard flat.count > limit else { return flat }
+        return String(flat.prefix(limit)) + "…"
+    }
+
+    /// 列表行副信息（一行）：
+    /// 命中字段 → 状态 → 来源（按来源分组时不重复）→ 摘要。
+    static func detail(
+        quote: String,
+        body: String,
+        sourceTitle: String,
+        placement: AnnotationPlacement,
+        matchedLabels: [String],
+        groupedBySource: Bool
+    ) -> String {
+        let snippet = snippet(body.isEmpty ? quote : body)
+        var pieces: [String] = []
+        if !matchedLabels.isEmpty {
+            pieces.append(matchedLabels.joined(separator: " / "))
+        }
+        if let status = placement.label {
+            pieces.append(status)
+        }
+        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pieces.append("纯高亮")
+        }
+        if !groupedBySource, !sourceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pieces.append("来源：\(sourceTitle)")
+        }
+        if !snippet.isEmpty {
+            pieces.append(snippet)
+        }
+        return pieces.joined(separator: " · ")
+    }
+
+    /// 按来源分组：组按来源标题（空标题排最后）、来源 id 排序；组内按原文位置升序。
+    static func sourceGroups(_ rows: [AnnotationListRow]) -> [AnnotationSourceGroup] {
+        let grouped = Dictionary(grouping: rows, by: \.sourceId)
+        return grouped.map { sourceId, rows in
+            let title = rows.first?.sourceTitle ?? ""
+            let sorted = rows.sorted { a, b in
+                if a.location != b.location { return a.location < b.location }
+                return a.id < b.id
+            }
+            return AnnotationSourceGroup(
+                id: sourceId,
+                title: title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                    ? "未记录来源" : title,
+                rows: sorted
+            )
+        }
+        .sorted { a, b in
+            let left = a.title == "未记录来源"
+            let right = b.title == "未记录来源"
+            if left != right { return !left }
+            let order = a.title.localizedStandardCompare(b.title)
+            if order != .orderedSame { return order == .orderedAscending }
+            return a.id < b.id
+        }
     }
 }
 
@@ -322,8 +456,10 @@ enum AnnotationTitle {
         return text
     }
 
+    /// 截断到 `maxLength` 字以内（省略号算一个字）。超长时留 `maxLength - 1` 字再加 `…`。
     private static func truncate(_ text: String) -> String {
         guard text.count > maxLength else { return text }
-        return String(text.prefix(maxLength)).trimmingCharacters(in: .whitespaces) + "…"
+        let head = String(text.prefix(maxLength - 1)).trimmingCharacters(in: .whitespaces)
+        return head + "…"
     }
 }
