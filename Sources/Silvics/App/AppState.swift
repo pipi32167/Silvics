@@ -214,6 +214,12 @@ final class AppState: ObservableObject {
     @Published var clipEditingNoteID: String?
     /// 编辑中的草稿。键入由编辑器的 `onChange` 回填，落库只发生在退出编辑态。
     @Published var clipDraftBody: String = ""
+    /// 每篇剪藏尚未确认落库的正文保存（在途或写盘失败待重试），按剪藏 id 记。
+    ///
+    /// 编辑会话只有一条，保存是异步的：切篇后结果还要按原 id 归属；同一篇重开编辑
+    /// 时从这里继承最新待保存 / 可恢复的草稿（issue #121）。只由 `ClipState.swift` 改。
+    var clipBodySaves: [String: ClipBodySave] = [:]
+    var clipBodySaveCounter: Int = 0
 
     /// 剪藏阅读档位（issue #119）：阅读版 / 原版 / Markdown。
     ///
