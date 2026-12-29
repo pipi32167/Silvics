@@ -146,25 +146,50 @@ extension AppState {
             )) ?? []
             return hits.map { hit in
                 if let note = annotationNotes.first(where: { $0.id == hit.id }) {
+                    let sourceTitle = hit.sourceTitle ?? annotationSourceTitle(for: note)
+                    let quote = hit.quote
+                        ?? note.annotationAnchor?.quote
+                        ?? note.metaFields[AnnotationFields.quote]
+                        ?? ""
+                    let contexts = AnnotationBrowse.searchContexts(
+                        query: q,
+                        matchedFields: hit.matchedFields,
+                        body: note.body,
+                        quote: quote,
+                        sourceTitle: sourceTitle,
+                        tags: note.tagNames
+                    )
                     return annotationRow(
                         note: note,
-                        quote: hit.quote,
-                        sourceTitle: hit.sourceTitle,
+                        quote: quote,
+                        sourceTitle: sourceTitle,
                         matched: hit.matchedFields,
-                        groupedBySource: false
+                        groupedBySource: false,
+                        searchContexts: contexts
                     )
                 }
+                let quote = hit.quote ?? ""
+                let sourceTitle = hit.sourceTitle ?? ""
+                let contexts = AnnotationBrowse.searchContexts(
+                    query: q,
+                    matchedFields: hit.matchedFields,
+                    body: hit.summary.snippet,
+                    quote: quote,
+                    sourceTitle: sourceTitle,
+                    tags: []
+                )
                 return annotationRow(
                     id: hit.id,
                     title: hit.summary.title,
                     body: hit.summary.snippet,
-                    quote: hit.quote ?? "",
+                    quote: quote,
                     sourceId: hit.sourceId ?? "",
-                    sourceTitle: hit.sourceTitle ?? "",
+                    sourceTitle: sourceTitle,
                     location: Int.max,
                     placement: .pendingRelocation,
                     matched: hit.matchedFields,
-                    groupedBySource: false
+                    groupedBySource: false,
+                    searchContexts: contexts
                 )
             }
         }
@@ -179,7 +204,15 @@ extension AppState {
             let ids = Set(annotationSummaryIds(tagged: name))
             notes = annotationNotes.filter { ids.contains($0.id) }
         }
-        return notes.map { annotationRow(note: $0, quote: nil, sourceTitle: nil, matched: [], groupedBySource: grouped) }
+        let rows = notes.map {
+            annotationRow(note: $0, quote: nil, sourceTitle: nil, matched: [], groupedBySource: grouped)
+        }
+        if grouped {
+            // 按来源分组时列表按组铺开；`annotationRows` 也按同一顺序展开，
+            // 上下键、可见摘要与屏幕行保持同一路（issue #121）。
+            return AnnotationBrowse.sourceGroups(rows).flatMap(\.rows)
+        }
+        return rows
     }
 
     /// 「按来源」的分组。只在未搜索时分组；搜索时返回单组扁平结果由列表直接铺。
@@ -214,7 +247,8 @@ extension AppState {
         quote: String?,
         sourceTitle: String?,
         matched: [SearchHitField],
-        groupedBySource: Bool
+        groupedBySource: Bool,
+        searchContexts: [AnnotationSearchContext] = []
     ) -> AnnotationListRow {
         let anchor = note.annotationAnchor
         let title = annotationSourceTitle(for: note)
@@ -228,7 +262,8 @@ extension AppState {
             location: anchor?.location ?? Int.max,
             placement: annotationPlacement(for: note),
             matched: matched,
-            groupedBySource: groupedBySource
+            groupedBySource: groupedBySource,
+            searchContexts: searchContexts
         )
     }
 
@@ -242,17 +277,26 @@ extension AppState {
         location: Int,
         placement: AnnotationPlacement,
         matched: [SearchHitField],
-        groupedBySource: Bool
+        groupedBySource: Bool,
+        searchContexts: [AnnotationSearchContext] = []
     ) -> AnnotationListRow {
         let labels = matched.map(\.label)
-        let detail = AnnotationBrowse.detail(
-            quote: quote,
-            body: body,
-            sourceTitle: sourceTitle,
-            placement: placement,
-            matchedLabels: labels,
-            groupedBySource: groupedBySource
-        )
+        let detail = matched.isEmpty
+            ? AnnotationBrowse.detail(
+                quote: quote,
+                body: body,
+                sourceTitle: sourceTitle,
+                placement: placement,
+                matchedLabels: labels,
+                groupedBySource: groupedBySource
+            )
+            : AnnotationBrowse.searchDetail(
+                body: body,
+                sourceTitle: sourceTitle,
+                placement: placement,
+                matchedLabels: labels,
+                groupedBySource: groupedBySource
+            )
         return AnnotationListRow(
             id: id,
             title: title,
@@ -261,7 +305,8 @@ extension AppState {
             sourceTitle: sourceTitle,
             location: location,
             placement: placement,
-            matchedLabels: labels
+            matchedLabels: labels,
+            searchContexts: searchContexts
         )
     }
 
