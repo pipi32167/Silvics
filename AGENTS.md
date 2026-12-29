@@ -26,7 +26,7 @@ Silvics：单人用的 macOS 原生笔记应用。笔记正文是 Markdown 纯�
 cd ~/work/dev/Silvics
 git worktree add ~/work/dev/Silvics-<issue关键字> -b <type>/<issue关键字> main
 cd ~/work/dev/Silvics-<issue关键字>
-# 构建、测试、取证、提交全在这个目录里做；用完 git worktree remove 清掉
+# 在这里改代码、提交。测试和取证使用下文的内置盘副本。
 ```
 
 为什么：主工作区会同时有别的 agent 或另一条线在写。踩过的坑：
@@ -39,6 +39,17 @@ cd ~/work/dev/Silvics-<issue关键字>
 - **只 `git add` 自己写过的路径**，不要 `git add -A` / `git add .`。提交前 `git status --short` 逐行确认。
 - 新 worktree 没有代理变量，SPM 会卡在 `Fetching from https://github.com/...`。构建前把 `DEVELOPER_DIR`、`HTTPS_PROXY`、`GIT_CONFIG_*` 按「环境」一节设好。
 - 收尾删掉 worktree：`git worktree remove ~/work/dev/Silvics-<issue关键字>`（分支留着，等合并后再删）。
+
+## 移动卷权限与内置盘空间（issue #121）
+
+**禁止让用户反复点击「允许」。** XCTest 会启动 Silvics，字体测试还会用 `#filePath` 读取源码旁的脚本。仅隔离库和 vault 仍可能触发 macOS 的移动卷访问弹窗。主 agent 和子任务都遵守以下规则。
+
+- 源仓库、worktree、长期缓存和验收归档留在外接盘。静态检查和文档修改无需创建内置盘副本。
+- 运行 Silvics、宿主测试、界面取证或含测试的发布脚本前，先用 `df -h /System/Volumes/Data` 查可用空间，用 `du -sh` 估算副本、依赖和构建峰值。空间不足就暂停运行，继续静态工作。禁止回退到外接盘启动或删除其他任务的文件。
+- 内置盘只放运行必需的文件。同一任务串行复用一套构建产物，切换版本先核对源码。普通测试不复制 Git 历史、旧构建目录或验收图库。各场景独立隔离库和 vault。
+- 启动前检查工作目录、源码、Swift 包、DerivedData、测试宿主、App 副本、库、vault、日志和截图的实际路径。任何一项指向移动卷都先修正。检查符号链接、Git alternates 和 Xcode 自定义构建位置。
+- 若仍弹窗，停止本次触发请求的进程并报告。不要自动点击、修改系统权限、重置授权或循环重试。不要退出用户正在用的 Silvics。
+- 本次进程退出后，由开发工具将报告和所需产物归档到外接盘。按全局清理规则核对归属、修改时间和进程占用，清理本次副本与构建产物，报告释放量和剩余空间。保留验收报告。
 
 ## 环境
 
@@ -68,32 +79,42 @@ export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.proxy GIT_CONFIG_VALUE_0=http://
 
 ## 命令
 
+以下示例用于已提交的待测版本。在对应 worktree 执行。未提交的改动须同步到副本并核对差异。已有内置盘副本时复用它。发布脚本需要 Git 历史，不能在源码快照里发布。
+
 ```bash
-# 生成工程。新增或删除 .swift 文件后必须重跑，否则报「找不到符号」。
-xcodegen generate
+# 每个任务只建一次。先检查空间。
+RUN=$(mktemp -d /private/tmp/silvics-run.XXXXXXXX) || exit 1
+git rev-parse HEAD > "$RUN/revision" || exit 1
+mkdir -p "$RUN/src/Support" || exit 1
+(set -o pipefail; git archive HEAD project.yml Sources Tests scripts | tar -x -C "$RUN/src") || exit 1
+cd "$RUN/src" || exit 1
+xcodegen generate || exit 1
+# 改动 Swift 文件清单后重新生成工程。本机 Xcode 需要显式指定绝对路径。
+BUILD="$RUN/build"
+args=(-project Silvics.xcodeproj -scheme Silvics -configuration Debug
+  -destination 'platform=macOS' -derivedDataPath "$BUILD"
+  -clonedSourcePackagesDirPath "$BUILD/SourcePackages"
+  SYMROOT="$BUILD/Build/Products" OBJROOT="$BUILD/Build/Intermediates.noindex"
+  DSTROOT="$BUILD/dst" CODE_SIGNING_ALLOWED=NO)
+xcodebuild "${args[@]}" -showBuildSettings > "$RUN/settings.log" || exit 1
+grep -E ' (SRCROOT|BUILD_DIR|TARGET_BUILD_DIR|SYMROOT|OBJROOT|DSTROOT|TEST_HOST) =' "$RUN/settings.log"
+```
 
-# 构建
-xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug \
-  -destination 'platform=macOS' -derivedDataPath .build \
-  CODE_SIGNING_ALLOWED=NO build
+测试前后分别记录空间。首次运行会生成依赖与构建缓存，不能只按源码大小估算。启动和播种只用下方隔离取证流程。
 
-# 测试。输出必须重定向，否则被系统日志淹没。
-xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug \
-  -destination 'platform=macOS' -derivedDataPath .build \
-  CODE_SIGNING_ALLOWED=NO test > /tmp/silvics-test.log 2>&1
-grep -E "Test Case.*(passed|failed)|TEST (SUCCEEDED|FAILED)" /tmp/silvics-test.log
+```bash
+# 确认路径都在内置盘后按需二选一。测试会自动构建。
+xcodebuild "${args[@]}" build > "$RUN/build.log" 2>&1
+# 在独立子 shell 执行，保留测试退出码。测试后按全局规则清理 XCTest 缓存。
+(result=0
+ xcodebuild "${args[@]}" test > "$RUN/test.log" 2>&1 || result=$?
+ grep -E 'Executed [0-9]+ tests|TEST (SUCCEEDED|FAILED)' "$RUN/test.log" || true
+ exit "$result")
+```
 
-# 产物（`-derivedDataPath` 生效，路径固定）。用 open <路径>，不要用 open -a <相对路径>。
-open .build/Build/Products/Debug/Silvics.app
+回到源码 worktree 后再按需生成图标。
 
-# 带演示数据启动。仅 DEBUG，且仅在库为空时生效，灌 21 条互相引用的笔记。
-rm -rf "$HOME/Library/Application Support/Silvics"
-open .build/Build/Products/Debug/Silvics.app --env SILVICS_SEED=1
-
-# 备份/同步：把库导成 vault 并推一次（面板里同样能点）
-open .build/Build/Products/Debug/Silvics.app \
-  --env SILVICS_VAULT=/tmp/vault --env SILVICS_REMOTE=/tmp/remote.git --env SILVICS_SYNC=1
-
+```bash
 # 重新生成 App 图标。.xcassets 在 sources 下自动收，不用重跑 xcodegen。
 swiftc -O -o /tmp/icongen tools/icon/draw.swift
 /tmp/icongen Sources/Silvics/Resources/Assets.xcassets /tmp/reports/silvics-icon
@@ -102,6 +123,8 @@ swiftc -O -o /tmp/icongen tools/icon/draw.swift
 **不要跑 `-configuration Release` 的测试。** 测试目标用 `@testable import`，Release 下报 `Unable to resolve Swift module dependency`。需要 Release 性能数字就单独 `swiftc -O` 编相关文件。
 
 ## 发布
+
+含测试的发布脚本也遵守上文的内置盘运行规则。
 
 版本号只由脚本写，不要手改 `project.yml` 里的 `CFBundleShortVersionString` / `CFBundleVersion`，也不要手打 tag。
 
@@ -210,16 +233,7 @@ UI → App → Core / EditorKit     反向依赖不允许
 
 ## 界面取证
 
-优先让 App 自己画窗口，不需要任何 TCC 权限：
-
-```bash
-open .build/Build/Products/Debug/Silvics.app \
-  --env SILVICS_CAPTURE=/tmp/reports/out.png \
-  --env SILVICS_SELECT=标题关键字 \
-  --env SILVICS_SHOW=quickopen|mentions|mentions-preview|alias|rename \
-  --env SILVICS_RENAME_TO=新标题 \
-  --env SILVICS_SELFTEST=convert
-```
+优先用下方隔离副本自绘窗口，无需录屏权限。设置 `SILVICS_CAPTURE` 指定内置盘输出路径。按场景传入 `SILVICS_SELECT`、`SILVICS_SHOW`、`SILVICS_RENAME_TO` 或 `SILVICS_SELFTEST`。
 
 - 多个可见窗口时输出 `out-0.png`、`out-1.png`。
 - `SILVICS_SELFTEST=convert` 合成一次 `⌘⇧K`，走真实 `keyDown` → `shouldChangeText` 链路。
@@ -251,25 +265,17 @@ open .build/Build/Products/Debug/Silvics.app \
 2. 只设 `SILVICS_VAULT` 等于没隔离。索引照样写真实库，真实库里就会出现演示笔记。
 3. 后台同步开关存在 UserDefaults（`silvics.sync.settings`），沙箱库隔离不了它。启动必须带 `SILVICS_NO_SYNC=1`。
 4. 播放演示数据（`SILVICS_SEED`、`SILVICS_SHOW=<场景>`）时，库与 vault 必须都在沙箱内。`DebugCapture` 自己再挡一层，不满足就拒绝播种并打印原因。
-5. **`SILVICS_VAULT` / `SILVICS_REMOTE` 会写真实 UserDefaults。** `applySyncFlags` 会把它们存进 `silvics.sync.settings`（沙箱库隔离不了），所以取证后必须把 `vaultPath` 改回 `~/Documents/Silvics Vault`：
+5. `SILVICS_VAULT` 和 `SILVICS_REMOTE` 会写入偏好。取证前备份真实偏好，按上文准备独立 bundle ID 的重签副本。事后核对真实路径，禁止用旧备份覆盖用户在取证期间的改动。
+6. 从内置盘启动。先将 `CAPTURE_EXE` 设为重签副本的可执行文件绝对路径。新建空沙箱即可播种，禁止删除真实库。
 
 ```bash
-cp ~/Library/Preferences/com.silvics.app.plist /tmp/prefs-backup.plist   # 先备份
-defaults read com.silvics.app silvics.sync.settings                      # 记住 remoteURL
-# 取证结束后用 python 改回 vaultPath，再 defaults write ... -data <hex>
-```
-
-取证前要备份这份 plist，事后核对 `vaultPath` 已改回真实目录。
-6. 取证的标准启动：
-
-```bash
-SANDBOX=/tmp/silvics-sandbox
-rm -rf "$SANDBOX"; mkdir -p "$SANDBOX"
-open .build/Build/Products/Debug/Silvics.app \
-  --env SILVICS_DB="$SANDBOX/silvics.sqlite" \
-  --env SILVICS_VAULT="$SANDBOX/vault" \
-  --env SILVICS_NO_SYNC=1 \
-  --env SILVICS_SHOW=<场景>
+SANDBOX=$(mktemp -d "${RUN:?先准备内置盘运行目录}/scene.XXXXXXXX") || exit 1
+mkdir "$SANDBOX/vault" || exit 1
+cd "$SANDBOX" || exit 1
+env SILVICS_DB="$SANDBOX/silvics.sqlite" SILVICS_VAULT="$SANDBOX/vault" \
+  SILVICS_NO_SYNC=1 SILVICS_CAPTURE="$SANDBOX/out.png" SILVICS_SHOW=quickopen \
+  "${CAPTURE_EXE:?需先准备内置盘重签副本}" > "$SANDBOX/app.log" 2>&1 &
+CAPTURE_PID=$!
 ```
 
 7. 收尾要检查真实数据没被动过：`ls -la "$HOME/Library/Application Support/Silvics/"` 的修改时间、`defaults read com.silvics.app silvics.sync.settings` 里的 `vaultPath`、`git -C "$HOME/Documents/Silvics Vault" status --short` 为空、`git -C "$HOME/Documents/Silvics Vault" log --oneline -1` 没有新提交。
