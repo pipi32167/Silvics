@@ -166,8 +166,16 @@ extension GRDBNoteRepository {
     /// 只按键合并 `annotation:` 段里的锚点字段（保留未来版本写的未知键），正文、标题、
     /// 标签与双链一个字节都不动。选区必须还在原位，且引文能被上下文唯一确定；
     /// 歧义、选区失效或原文已删直接抛错，不静默错挂。
+    ///
+    /// `sourceBody` 是调用方手里的最新来源正文（例如剪藏「编辑正文」态还没落库的草稿；
+    /// 空串也算有效草稿）。不传时按库里的来源正文校验。仓库这一层同样按这份正文复验，
+    /// 不只依赖调用方前置检查。
     @discardableResult
-    func relocateAnnotation(id: String, anchor: AnnotationAnchor) throws -> Note {
+    func relocateAnnotation(
+        id: String,
+        anchor: AnnotationAnchor,
+        sourceBody: String? = nil
+    ) throws -> Note {
         guard var existing = try annotation(id: id) else {
             throw AnnotationError.notFound(id)
         }
@@ -175,7 +183,8 @@ extension GRDBNoteRepository {
         guard let source = try note(id: anchor.sourceId) else {
             throw AnnotationError.sourceMissing(anchor.sourceId)
         }
-        if let issue = AnnotationRelocation.verifyRelocation(anchor: anchor, in: source.body) {
+        let authoritativeBody = sourceBody ?? source.body
+        if let issue = AnnotationRelocation.verifyRelocation(anchor: anchor, in: authoritativeBody) {
             throw AnnotationError.invalidSelection(issue.message)
         }
         var resolved = anchor

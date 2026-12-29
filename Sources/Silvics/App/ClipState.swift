@@ -121,6 +121,9 @@ extension AppState {
             // 否则草稿永远比库里脏，下次退出又白写一遍库。
             if clipEditingNoteID == id { clipDraftBody = updated.body }
             refreshClips()
+            // 本地化可能改写了图片路径长度，按落库后的正文刷新批注定位；
+            // 只重算数据，不动当前笔记与别的剪藏编辑草稿（不跨笔记）。
+            refreshAnnotationData()
         } catch {
             notify("保存正文失败：\(error.localizedDescription)", level: .error)
         }

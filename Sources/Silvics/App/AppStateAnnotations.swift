@@ -47,6 +47,9 @@ extension AppState {
     // MARK: - 刷新与派生数据
 
     /// 重新读全部批注、批注标签，并按原文正文算出每条批注的定位状态。
+    ///
+    /// 剪藏「编辑正文」态时，当前这一篇的权威正文是 `clipDraftBody`（空串也算），
+    /// 定位不能拿库里尚未更新的旧正文算。
     func refreshAnnotationData() {
         let notes = (try? repo.annotations()) ?? annotationNotes
         annotationNotes = notes
@@ -58,17 +61,23 @@ extension AppState {
                 placements[note.id] = .pendingRelocation
                 continue
             }
-            let body: String?
+            let storedBody: String?
             if let cached = bodies[anchor.sourceId] {
-                body = cached
+                storedBody = cached
             } else {
-                body = (try? repo.note(id: anchor.sourceId))?.body
-                bodies[anchor.sourceId] = body
+                storedBody = (try? repo.note(id: anchor.sourceId))?.body
+                bodies[anchor.sourceId] = storedBody
             }
+            let body = isEditingClipSource(anchor.sourceId) ? clipDraftBody : storedBody
             placements[note.id] = anchor.placement(in: body)
         }
         annotationSourceBodies = bodies
         annotationPlacements = placements
+    }
+
+    /// 当前是否正在编辑这篇剪藏的正文。
+    private func isEditingClipSource(_ sourceId: String) -> Bool {
+        isEditingClipBody && clipEditingNoteID == sourceId
     }
 
     /// 全部批注的列表摘要（与 `summaries` 同一份顺序）。
@@ -79,13 +88,13 @@ extension AppState {
     var annotationCount: Int { annotationNotes.count }
 
     var annotationPendingIds: Set<String> {
-        Set(annotationNotes.filter { annotationPlacements[$0.id] == .pendingRelocation }.map(\.id))
+        Set(annotationNotes.filter { annotationPlacement(for: $0) == .pendingRelocation }.map(\.id))
     }
 
     var annotationPendingCount: Int { annotationPendingIds.count }
 
     var annotationDeletedCount: Int {
-        annotationNotes.filter { annotationPlacements[$0.id] == .sourceDeleted }.count
+        annotationNotes.filter { annotationPlacement(for: $0) == .sourceDeleted }.count
     }
 
     /// 某篇原文的批注，按原文位置升序（与 `repo.annotations(forSource:)` 同一口径）。
@@ -108,15 +117,20 @@ extension AppState {
         annotations(forSource: sourceId).compactMap(\.annotationAnchor)
     }
 
-    /// 一条批注当前的定位状态。缓存没有时现查一次。
+    /// 一条批注当前的定位状态。剪藏编辑态按最新草稿现算；其余用缓存，缺失时现查。
     func annotationPlacement(for annotation: Note) -> AnnotationPlacement {
-        if let cached = annotationPlacements[annotation.id] { return cached }
         guard let anchor = annotation.annotationAnchor else { return .pendingRelocation }
+        if isEditingClipSource(anchor.sourceId) {
+            // 草稿每次键入都在变，缓存可能还是旧正文的定位。
+            return anchor.placement(in: clipDraftBody)
+        }
+        if let cached = annotationPlacements[annotation.id] { return cached }
         return anchor.placement(in: annotationSourceBody(forSource: anchor.sourceId))
     }
 
-    /// 原文正文（nil = 原文已删除）。
+    /// 原文正文（nil = 原文已删除）。剪藏编辑态返回最新草稿（含空串）。
     func annotationSourceBody(forSource sourceId: String) -> String? {
+        if isEditingClipSource(sourceId) { return clipDraftBody }
         if let cached = annotationSourceBodies[sourceId] { return cached }
         return (try? repo.note(id: sourceId))?.body
     }
@@ -199,7 +213,7 @@ extension AppState {
         case .all, .bySource:
             notes = annotationNotes
         case .pending:
-            notes = annotationNotes.filter { annotationPlacements[$0.id] == .pendingRelocation }
+            notes = annotationNotes.filter { annotationPlacement(for: $0) == .pendingRelocation }
         case .tag(let name):
             let ids = Set(annotationSummaryIds(tagged: name))
             notes = annotationNotes.filter { ids.contains($0.id) }
@@ -335,7 +349,7 @@ extension AppState {
         for window in NSApp.windows where window.isVisible && window.contentView != nil {
             append(window)
         }
-        let expected = bodies.filter { !$0.isEmpty }
+        let expected = Set(bodies)
         guard !expected.isEmpty else { return (nil, false) }
         var matches: [EditorTextView] = []
         for window in windows {
@@ -468,13 +482,10 @@ extension AppState {
     /// 正式批注：非空正文才保存，标题由首句自动生成；同一输入会话重复提交只建一条。
     ///
     /// 打开与取消走草稿 API，不经过这里；只有明确的保存动作才落库。
+    /// 提交标记指向的记录必须仍然存在、正文一致且锚点仍是这个选区，否则视为旧标记。
     @discardableResult
     func createAnnotation(anchor: AnnotationAnchor, body: String) -> AnnotationMutationResult {
         let key = annotationDraftKey(for: anchor)
-        if let submitted = annotationDrafts.submission(for: key, kind: .annotation),
-           let existing = try? repo.annotation(id: submitted) {
-            return .saved(existing)
-        }
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else {
             let message = "批注内容为空，没有保存。"
@@ -483,6 +494,13 @@ extension AppState {
         }
         let prepared = resolveNewAnnotation(anchor: anchor, key: key, bodyToKeep: body)
         guard let resolved = prepared.anchor else { return prepared.failure! }
+        if let submitted = annotationDrafts.submission(for: key, kind: .annotation),
+           let existing = try? repo.annotation(id: submitted),
+           existing.body == trimmed,
+           existing.annotationAnchor?.matchesSelection(of: anchor) == true {
+            notify("这条批注已经保存过了，没有重复添加。", level: .info)
+            return .saved(existing)
+        }
         do {
             let created = try repo.createAnnotation(anchor: resolved, body: trimmed)
             annotationDrafts.clearBodyKeepSubmission(for: key)
@@ -499,15 +517,26 @@ extension AppState {
     }
 
     /// 纯高亮：明确的「高亮」动作，立即保存空正文、标题取引文；重复动作只建一条。
+    ///
+    /// 提交标记必须指向一条仍是纯高亮、且锚点与本次选区一致的记录；记录被补写成批注
+    /// 或已重新关联到别处时，旧标记作废，按当前选区正常处理并给出提示。
     @discardableResult
     func createHighlight(anchor: AnnotationAnchor) -> AnnotationMutationResult {
         let key = annotationDraftKey(for: anchor)
-        if let submitted = annotationDrafts.submission(for: key, kind: .highlight),
-           let existing = try? repo.annotation(id: submitted) {
-            return .saved(existing)
-        }
         let prepared = resolveNewAnnotation(anchor: anchor, key: key, bodyToKeep: nil)
         guard let resolved = prepared.anchor else { return prepared.failure! }
+        if let submitted = annotationDrafts.submission(for: key, kind: .highlight),
+           let existing = try? repo.annotation(id: submitted),
+           existing.isPureHighlight,
+           existing.annotationAnchor?.matchesSelection(of: anchor) == true {
+            notify("这段文字已经有高亮了，没有重复添加。", level: .info)
+            return .saved(existing)
+        }
+        if let existing = existingPureHighlight(matching: anchor) {
+            annotationDrafts.recordSubmission(annotationId: existing.id, kind: .highlight, for: key)
+            notify("这段文字已经有高亮了，没有重复添加。", level: .info)
+            return .saved(existing)
+        }
         do {
             let created = try repo.createAnnotation(anchor: resolved, body: "")
             annotationDrafts.recordSubmission(annotationId: created.id, kind: .highlight, for: key)
@@ -518,6 +547,15 @@ extension AppState {
             let message = "添加高亮失败：\(error.localizedDescription)"
             notify(message, level: .error)
             return .failed(message)
+        }
+    }
+
+    /// 同一原文里已存在的同选区纯高亮（忽略缓存的来源标题）。
+    private func existingPureHighlight(matching anchor: AnnotationAnchor) -> Note? {
+        guard !anchor.sourceId.isEmpty, !anchor.quote.isEmpty else { return nil }
+        let notes = (try? repo.annotations(forSource: anchor.sourceId)) ?? []
+        return notes.first { note in
+            note.isPureHighlight && note.annotationAnchor?.matchesSelection(of: anchor) == true
         }
     }
 
@@ -534,7 +572,8 @@ extension AppState {
             notify(message, level: .warning)
             return .rejected(message)
         }
-        if current?.id == anchor.sourceId, !flushPendingSave() {
+        let editingSource = isEditingClipSource(anchor.sourceId)
+        if !editingSource, current?.id == anchor.sourceId, !flushPendingSave() {
             let message = "原文保存失败，暂时不能重新关联，请重试。"
             notify(message, level: .error)
             return .failed(message)
@@ -544,14 +583,17 @@ extension AppState {
             notify(message, level: .warning)
             return .rejected(message)
         }
-        if let issue = AnnotationRelocation.verifyRelocation(anchor: anchor, in: source.body) {
+        let authoritativeBody = editingSource ? clipDraftBody : source.body
+        if let issue = AnnotationRelocation.verifyRelocation(anchor: anchor, in: authoritativeBody) {
             notify(issue.message, level: .warning)
             return .rejected(issue.message)
         }
         var resolved = anchor
         resolved.sourceTitle = source.title
         do {
-            let saved = try repo.relocateAnnotation(id: id, anchor: resolved)
+            let saved = try repo.relocateAnnotation(
+                id: id, anchor: resolved, sourceBody: authoritativeBody
+            )
             refreshSummariesForAnnotation()
             notify("已重新关联批注。", level: .success)
             return .saved(saved)
@@ -593,11 +635,9 @@ extension AppState {
             notify(message, level: .warning)
             return .rejected(message)
         }
-        var expectedBodies = [source.body]
-        if isEditingClipBody, clipEditingNoteID == source.id, !clipDraftBody.isEmpty {
-            expectedBodies.append(clipDraftBody)
-        }
-        let lookup = annotationEditorTextView(matching: expectedBodies, sourceId: source.id)
+        // 剪藏编辑态只认最新草稿（空串也算），不拿库里的旧正文当编辑器匹配依据。
+        let authoritativeBody = isEditingClipSource(source.id) ? clipDraftBody : source.body
+        let lookup = annotationEditorTextView(matching: [authoritativeBody], sourceId: source.id)
         guard let textView = lookup.textView else {
             let message = lookup.ambiguous
                 ? "原文同时在多个窗口里选中了不同内容，无法确定用哪一处重新关联；请只保留一个原文窗口再试。"
@@ -673,8 +713,10 @@ extension AppState {
         key: AnnotationDraftKey,
         bodyToKeep: String?
     ) -> (anchor: AnnotationAnchor?, failure: AnnotationMutationResult?) {
+        let editingSource = isEditingClipSource(anchor.sourceId)
         // 当前打开的就是来源：先把没落库的正文存下去，按最新正文校验选区。
-        if current?.id == anchor.sourceId, !flushPendingSave() {
+        // 剪藏「编辑正文」态的正文是 clipDraftBody，不落库、也不强制结束编辑。
+        if !editingSource, current?.id == anchor.sourceId, !flushPendingSave() {
             if let bodyToKeep { annotationDrafts.stash(body: bodyToKeep, for: key) }
             let message = "原文保存失败，批注草稿已保留，稍后重试。"
             notify(message, level: .error)
@@ -686,7 +728,8 @@ extension AppState {
             notify(message, level: .warning)
             return (nil, .rejected(message))
         }
-        if let issue = AnnotationRelocation.verifyNew(anchor: anchor, in: source.body) {
+        let authoritativeBody = editingSource ? clipDraftBody : source.body
+        if let issue = AnnotationRelocation.verifyNew(anchor: anchor, in: authoritativeBody) {
             if let bodyToKeep { annotationDrafts.stash(body: bodyToKeep, for: key) }
             let message = bodyToKeep == nil ? issue.message : "\(issue.message)草稿已保留。"
             notify(message, level: .warning)
@@ -744,11 +787,12 @@ extension AppState {
             notify("原文已删除，无法回到原文。", level: .warning)
             return false
         }
-        guard let range = anchor.resolvedRange(in: source.body) else {
+        let authoritativeBody = isEditingClipSource(anchor.sourceId) ? clipDraftBody : source.body
+        guard let range = anchor.resolvedRange(in: authoritativeBody) else {
             notify("引文在原文里找不到，这条批注待重新定位。", level: .warning)
             return false
         }
-        jump(to: range, in: source)
+        jump(to: range, in: source, body: authoritativeBody)
         return true
     }
 
@@ -758,19 +802,23 @@ extension AppState {
         jumpToAnnotation(id: id)
     }
 
-    private func jump(to range: NSRange, in source: Note) {
-        let module = Self.module(forNoteType: source.type)
-        if nav.active != module {
-            enterModuleForAnnotation(module)
-        }
-        if !visibleSummaries().contains(where: { $0.id == source.id }) {
-            applyScope(Self.allScope(for: module))
-        }
+    private func jump(to range: NSRange, in source: Note, body: String) {
+        // 原文已经打开（含剪藏「编辑正文」态）时只下发选区跳转，不切模块 / 不重选笔记，
+        // 免得 restoreSelectionForActiveModule 里的 select 结束编辑会话、丢掉未保存草稿。
         if current?.id != source.id {
-            select(source.id)
+            let module = Self.module(forNoteType: source.type)
+            if nav.active != module {
+                enterModuleForAnnotation(module)
+            }
+            if !visibleSummaries().contains(where: { $0.id == source.id }) {
+                applyScope(Self.allScope(for: module))
+            }
+            if current?.id != source.id {
+                select(source.id)
+            }
         }
         annotationJump = EditorOutlineJump(
-            source: source.body,
+            source: body,
             location: range.location,
             length: range.length,
             movesCaret: true

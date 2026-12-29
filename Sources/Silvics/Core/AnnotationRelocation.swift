@@ -16,15 +16,16 @@ enum AnnotationSelectionIssue: Equatable {
         case .staleSelection:
             return "原文已变化，选区不在原来的位置了，请重新选择文字。"
         case .ambiguous:
-            return "选区在原文里对应多处，无法唯一确定；请多选一点上下文再重新关联。"
+            return "选区在原文里对应多处，无法唯一确定；请扩大选区、多选一点上下文再添加批注，或重新关联。"
         }
     }
 }
 
 /// 批注选区的纯校验（issue #121）：新建与重新关联共用。
 ///
-/// 新建只要求选区还在原文原位；重新关联额外要求新引文能被上下文唯一确定，
-/// 上下文并列最高分时判歧义，绝不静默挑一处挂上去。
+/// 两者都要求选区还在原文原位，且引文 + 上下文能唯一确定这一处：
+/// 新建时若周期性重复、上下文并列最高分，写入前就拒绝并提示扩大选区，
+/// 避免先写出一条立刻失锚、看不见的高亮；重新关联同样绝不静默挂到另一处。
 enum AnnotationRelocation {
 
     /// 锚点是否还压在原位上的同一段引文；返回原 UTF-16 区间。
@@ -37,33 +38,31 @@ enum AnnotationRelocation {
         return range
     }
 
-    /// 新建批注前校验选区：空白、原文已变都不放行。
+    /// 新建 / 重新关联前校验选区：空白、原文已变、无法唯一确定都不放行。
+    ///
+    /// 判定口径唯一来源是 `AnnotationAnchor.candidates(in:)` / `resolution(in:)`：
+    /// 重叠出现处也要进候选，多处且上下文并列最高分判歧义，绝不静默挂到另一处。
     static func verifyNew(anchor: AnnotationAnchor, in source: String) -> AnnotationSelectionIssue? {
         guard !anchor.quote.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             return .emptySelection
         }
-        guard selectionRange(of: anchor, in: source) != nil else {
+        guard let selected = selectionRange(of: anchor, in: source) else {
             return .staleSelection
         }
-        return nil
-    }
-
-    /// 重新关联前校验：选区还在原位，且引文 + 上下文能唯一确定这一处。
-    ///
-    /// 判定口径唯一来源是 `AnnotationAnchor.candidates(in:)` / `resolution(in:)`：
-    /// 重叠出现处也要进候选，多处且上下文并列最高分判歧义，绝不静默挂到另一处。
-    static func verifyRelocation(anchor: AnnotationAnchor, in source: String) -> AnnotationSelectionIssue? {
-        if let issue = verifyNew(anchor: anchor, in: source) { return issue }
-        guard let selected = selectionRange(of: anchor, in: source) else { return .staleSelection }
         switch anchor.resolution(in: source) {
         case .resolved(let range) where range == selected:
             return nil
         case .ambiguous:
             return .ambiguous
         case .resolved, .unresolved:
-            // 选区本身能被定位却不是唯一最高分选中它：宁可要求重新选择，不挂到别处。
+            // 选区本身能被定位却不是唯一最高分选中它：宁可要求扩大选区，不挂到别处。
             return .ambiguous
         }
+    }
+
+    /// 重新关联前校验：与新建同一口径（原位 + 可被上下文唯一确定）。
+    static func verifyRelocation(anchor: AnnotationAnchor, in source: String) -> AnnotationSelectionIssue? {
+        verifyNew(anchor: anchor, in: source)
     }
 
 }

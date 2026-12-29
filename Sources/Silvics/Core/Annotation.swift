@@ -134,6 +134,16 @@ struct AnnotationAnchor: Equatable, Sendable {
 
     // MARK: - 定位
 
+    /// 两个锚点是否指向同一处原文选区。忽略缓存的来源标题（原文改名后它可能过期）。
+    func matchesSelection(of other: AnnotationAnchor) -> Bool {
+        sourceId == other.sourceId
+            && quote == other.quote
+            && prefix == other.prefix
+            && suffix == other.suffix
+            && location == other.location
+            && length == other.length
+    }
+
     /// 当前原文里的全部候选（含重叠出现处），按位置升序。
     ///
     /// 重叠也要枚举：同一段文字里可重叠出现多处时，只找不重叠的那一处会把选区认错。
@@ -214,37 +224,64 @@ struct AnnotationAnchor: Equatable, Sendable {
         return result
     }
 
-    /// 候选位置的上下文得分：`prefix` 与 `suffix` 各能对上多少个字符。
+    /// 候选位置的上下文得分：`prefix` 与 `suffix` 各能对上多少个组合字符。
+    ///
+    /// 只比对锚点记录的有限上下文（最多 `prefix` / `suffix` 自身的 UTF-16 长度），
+    /// 不把每个候选之前的整篇原文拷成字符串或数组；比对按组合字符序列前进，
+    /// 窗口边界不会把 emoji 或组合字符劈成两半。
     private func contextScore(for candidate: NSRange, in ns: NSString) -> Int {
         var score = 0
         if !prefix.isEmpty {
-            let before = ns.substring(with: NSRange(location: 0, length: candidate.location))
-            score += Self.commonSuffixLength(prefix, before)
+            score += Self.commonSuffixLength(prefix, in: ns, before: candidate.location)
         }
         if !suffix.isEmpty {
-            let afterStart = NSMaxRange(candidate)
-            let after = ns.substring(with: NSRange(location: afterStart, length: ns.length - afterStart))
-            score += Self.commonPrefixLength(suffix, after)
+            score += Self.commonPrefixLength(suffix, in: ns, from: NSMaxRange(candidate))
         }
         return score
     }
 
-    private static func commonSuffixLength(_ a: String, _ b: String) -> Int {
-        let x = Array(a)
-        let y = Array(b)
+    /// `prefix` 与原文 `..<end` 末尾的公共后缀长度，最多比 `prefix` 的 UTF-16 长度。
+    private static func commonSuffixLength(_ prefix: String, in ns: NSString, before end: Int) -> Int {
+        let prefixNS = prefix as NSString
+        var prefixEnd = prefixNS.length
+        var sourceEnd = min(end, ns.length)
+        let sourceLimit = max(0, sourceEnd - prefixNS.length)
         var count = 0
-        while count < x.count, count < y.count, x[x.count - 1 - count] == y[y.count - 1 - count] {
+        while prefixEnd > 0, sourceEnd > sourceLimit {
+            let pSeq = prefixNS.rangeOfComposedCharacterSequence(at: prefixEnd - 1)
+            let sSeq = ns.rangeOfComposedCharacterSequence(at: sourceEnd - 1)
+            // 两边都从组合字符末尾整块往前比；窗口边界切到一半就停，不拆字符。
+            guard NSMaxRange(pSeq) == prefixEnd,
+                  NSMaxRange(sSeq) == sourceEnd,
+                  sSeq.location >= sourceLimit,
+                  pSeq.length == sSeq.length,
+                  ns.substring(with: sSeq) == prefixNS.substring(with: pSeq) else { break }
             count += 1
+            prefixEnd = pSeq.location
+            sourceEnd = sSeq.location
         }
         return count
     }
 
-    private static func commonPrefixLength(_ a: String, _ b: String) -> Int {
-        let x = Array(a)
-        let y = Array(b)
+    /// `suffix` 与原文 `start...` 开头的公共前缀长度，最多比 `suffix` 的 UTF-16 长度。
+    private static func commonPrefixLength(_ suffix: String, in ns: NSString, from start: Int) -> Int {
+        let suffixNS = suffix as NSString
+        var suffixStart = 0
+        var sourceStart = max(0, min(start, ns.length))
+        let sourceLimit = min(ns.length, sourceStart + suffixNS.length)
         var count = 0
-        while count < x.count, count < y.count, x[count] == y[count] {
+        while suffixStart < suffixNS.length, sourceStart < sourceLimit {
+            let pSeq = suffixNS.rangeOfComposedCharacterSequence(at: suffixStart)
+            let sSeq = ns.rangeOfComposedCharacterSequence(at: sourceStart)
+            guard pSeq.location == suffixStart,
+                  sSeq.location == sourceStart,
+                  NSMaxRange(pSeq) <= suffixNS.length,
+                  NSMaxRange(sSeq) <= sourceLimit,
+                  pSeq.length == sSeq.length,
+                  ns.substring(with: sSeq) == suffixNS.substring(with: pSeq) else { break }
             count += 1
+            suffixStart = NSMaxRange(pSeq)
+            sourceStart = NSMaxRange(sSeq)
         }
         return count
     }
