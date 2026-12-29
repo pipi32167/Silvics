@@ -150,10 +150,11 @@ final class AnnotationPopoverController: NSObject {
         self.isExpanded = false
         if let local = localDrafts[key], !local.body.isEmpty {
             self.draft = local.body
-            if resolvedTarget.baseBody == nil { resolvedTarget.baseBody = local.baseBody }
+            // 草稿保存着起草时的基线正文：外部改过后重开仍要按原基线拦覆盖，不能用最新 mark.body 顶掉。
+            if let base = local.baseBody { resolvedTarget.baseBody = base }
         } else if let loaded = actions.loadDraft?(key), !loaded.body.isEmpty {
             self.draft = loaded.body
-            if resolvedTarget.baseBody == nil { resolvedTarget.baseBody = loaded.baseBody }
+            if let base = loaded.baseBody { resolvedTarget.baseBody = base }
             localDrafts[key] = loaded
         } else {
             self.draft = initialText

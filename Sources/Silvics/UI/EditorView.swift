@@ -230,6 +230,8 @@ final class EditorTextView: NSTextView {
     }
     /// 原文里待重新定位的批注（右键「重新关联批注」入口用）。
     var annotationPendingItems: [AnnotationEditorItem] = []
+    /// 当前正文对应的笔记 id（批注交互绑定的来源）。未接批注的面为 nil。
+    var annotationSourceId: String?
     /// 这一面是否启用选区批注交互（AI 气泡与 HTML 不启用）。
     var annotationInteractionEnabled = false
     /// 仅高亮（独立操作，不产草稿）。
@@ -3714,8 +3716,6 @@ struct NoteEditorView: NSViewRepresentable {
     let mentions: [MentionDecoration]
     /// 当前笔记的批注锚点（issue #120）。画背景高亮；失锚不画；组字期间隐藏。
     var annotationAnchors: [AnnotationAnchor] = []
-    /// 右键「添加批注…」的动作（选中正文后可用，只读剪藏阅读版也能用）。
-    var onAddAnnotation: (() -> Void)? = nil
     /// 当前原文的批注条目（含 ID、正文与定位状态）。由 `AppState` 组装。
     var annotationItems: [AnnotationEditorItem] = []
     /// 正文编辑器当前 noteID（锚点与动作都以它为准，不遍历窗口猜选区）。
@@ -3905,8 +3905,6 @@ struct NoteEditorView: NSViewRepresentable {
             guard let coordinator else { return false }
             return coordinator.indentLine(action)
         }
-        // onAddAnnotation 在 `wire` 里按是否接入批注浮层统一设：有浮层走就地输入，否则走旧回调。
-
         scrollView.documentView = textView
         context.coordinator.attach(textView: textView, scrollView: scrollView)
         context.coordinator.restyle(force: true)
@@ -3923,6 +3921,7 @@ struct NoteEditorView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? EditorTextView else { return }
+        textView.annotationSourceId = annotationSourceId
 
         // 批注条目变了（新建 / 补写 / 改正文）：即使正文与锚点都没变也要重画与更新查看数据。
         context.coordinator.syncAnnotationItems()
@@ -4433,6 +4432,7 @@ struct NoteEditorView: NSViewRepresentable {
         /// 接线：代理与撤销/重做四个回调。测试也走这里，避免测试另写一份。
         func wire(textView: EditorTextView) {
             textView.delegate = self
+            textView.annotationSourceId = parent.annotationSourceId
             textView.onWillChange = { [weak self] caret, inserted in
                 self?.willChangeText(caret: caret, inserted: inserted)
             }
@@ -4523,7 +4523,7 @@ struct NoteEditorView: NSViewRepresentable {
             } else {
                 annotationPopover = nil
                 textView.annotationInteractionEnabled = false
-                textView.onAddAnnotation = parent.onAddAnnotation
+                textView.onAddAnnotation = nil
                 textView.onHighlightSelection = nil
                 textView.onOpenAnnotationMarks = nil
                 textView.onEditAnnotation = nil

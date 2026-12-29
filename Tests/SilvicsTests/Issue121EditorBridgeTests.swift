@@ -204,20 +204,48 @@ final class Issue121EditorBridgeTests: XCTestCase {
         XCTAssertEqual(Set(marks.map(\.range)), [chosen.range])
     }
 
-    // MARK: - 并行存储（草稿 / 重关联）保持未接线，不伪造成功
+    // MARK: - 草稿与重关联已接真实 storage
 
-    func testDraftAndRelinkAreNotStubbedInLiveBridge() {
+    func testDraftAndRelinkAreWiredToStorage() throws {
+        let chosen = try selection()
         let actions = AnnotationEditorBridge.actions(app: app)
-        XCTAssertNil(actions.loadDraft, "草稿读取由并行 storage 提供，集成者绑定")
-        XCTAssertNil(actions.storeDraft)
-        XCTAssertNil(actions.clearDraft)
-        XCTAssertNil(actions.relinkAnnotation, "重关联 API 由并行 storage 提供，未接线禁用")
+        XCTAssertNotNil(actions.loadDraft, "草稿读取接 storage")
+        XCTAssertNotNil(actions.storeDraft)
+        XCTAssertNotNil(actions.clearDraft)
+        XCTAssertNotNil(actions.relinkAnnotation, "重关联接 storage")
+
+        let key = AnnotationPopoverDraftKey(selection: chosen)
+        let value = AnnotationPopoverDraftValue(body: "切走前草稿", baseBody: nil)
+        try XCTUnwrap(actions.storeDraft)(key, value)
+        XCTAssertEqual(app.restoreAnnotationDraft(for: chosen.anchor)?.body, "切走前草稿")
+        let loaded = try XCTUnwrap(try XCTUnwrap(actions.loadDraft)(key))
+        XCTAssertEqual(loaded.body, "切走前草稿")
+        try XCTUnwrap(actions.clearDraft)(key)
+        XCTAssertNil(app.restoreAnnotationDraft(for: chosen.anchor))
+        XCTAssertNil(try XCTUnwrap(actions.loadDraft)(key))
+
+        // 重新关联走 AppState：同一 ID 更新锚点。
+        let annotation = try repo.createAnnotation(anchor: chosen.anchor, body: "待重关联批注。")
+        var edited = try XCTUnwrap(try repo.note(id: source.id))
+        edited.body = "第一段。\n\n改写后的新引文。\n\n最后一段。"
+        _ = try repo.save(edited)
+        app.loadAll()
+        app.select(source.id)
+        let newRange = (edited.body as NSString).range(of: "改写后的新引文")
+        let newAnchor = try XCTUnwrap(AnnotationAnchor.capture(
+            in: edited.body, range: newRange, sourceId: source.id, sourceTitle: source.title
+        ))
+        let relinked = try XCTUnwrap(actions.relinkAnnotation)(annotation.id, newAnchor)
+        XCTAssertEqual(relinked, .saved(id: annotation.id))
+        XCTAssertEqual(try repo.annotation(id: annotation.id)?.annotationAnchor?.quote, "改写后的新引文")
+        XCTAssertEqual(try repo.annotations().count, 1)
     }
 
-    func testLiveBridgeTeardownStashesDraftOnlyLocallyWithoutStorage() throws {
+    func testLiveBridgeTeardownStashesDraftToStorageWithoutCreatingNote() throws {
         let chosen = try selection()
         let actions = AnnotationEditorBridge.actions(app: app)
         let controller = AnnotationPopoverController(actions: actions)
+        addTeardownBlock { controller.teardown() }
         controller.showToolbar(
             selection: chosen,
             anchorRect: NSRect(x: 80, y: 80, width: 100, height: 20),
@@ -230,5 +258,7 @@ final class Issue121EditorBridgeTests: XCTestCase {
         controller.escape()
         controller.teardown()
         XCTAssertEqual(try repo.annotations().count, 0, "Esc / 暂存不落批注")
+        XCTAssertEqual(app.restoreAnnotationDraft(for: chosen.anchor)?.body, "切走前草稿",
+                       "Esc 暂存落到真实 storage 离屏草稿")
     }
 }

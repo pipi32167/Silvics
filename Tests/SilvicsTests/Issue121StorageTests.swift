@@ -703,6 +703,7 @@ final class Issue121StorageTests: XCTestCase {
         app.select(source.id)
         let (window, editor) = makeWindowEditor(text: edited.body)
         defer { window.orderOut(nil) }
+        editor.annotationSourceId = source.id
         let range = (edited.body as NSString).range(of: "新选中的引文")
         editor.setSelectedRange(range)
 

@@ -205,11 +205,10 @@ struct AnnotationAnchor: Equatable, Sendable {
             let found = ns.range(of: quote, options: [], range: search)
             guard found.location != NSNotFound else { break }
             result.append(found)
-            let nextIndex = found.location + 1
-            guard nextIndex < ns.length else { break }
-            let sequence = ns.rangeOfComposedCharacterSequence(at: nextIndex)
-            let next = max(nextIndex, NSMaxRange(sequence))
-            guard next > cursor else { break }
+            // 允许重叠：相交的引文（例如「甲甲甲」里选后两个「甲」）也要进候选。
+            // 从命中起点前进一个组合字符边界，而不是跳过整段引文或跳过两个单元。
+            let next = NSMaxRange(ns.rangeOfComposedCharacterSequence(at: found.location))
+            guard next > cursor, next < ns.length else { break }
             cursor = next
         }
         return result

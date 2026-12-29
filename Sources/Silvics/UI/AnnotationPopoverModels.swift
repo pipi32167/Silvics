@@ -92,10 +92,10 @@ struct AnnotationSelection: Equatable {
     }
 }
 
-/// UI 侧的草稿键（与并行 storage 的 `App/AnnotationDraft.swift` 里 `AnnotationDraftKey` 区分命名）。
+/// UI 侧的草稿键（与 `App/AnnotationDraft.swift` 里落盘的 `AnnotationDraftKey` 区分命名）。
 ///
 /// 带完整选区指纹（引文 + prefix / suffix + UTF-16 位置长度）与来源，已有批注带 ID；
-/// 集成者据此调 storage 的草稿 API，跨笔记 / 改过选区都不会误恢复。
+/// `AnnotationEditorBridge` 据此调 storage 的草稿 API，跨笔记 / 改过选区都不会误恢复。
 struct AnnotationPopoverDraftKey: Hashable, Equatable {
     let sourceId: String
     let sourceTitle: String
@@ -130,7 +130,7 @@ struct AnnotationPopoverDraftKey: Hashable, Equatable {
         self.suffix = anchor.suffix
     }
 
-    /// 完整锚点（含上下文）；集成者把它交给 storage 的草稿 / 新建 API。
+    /// 完整锚点（含上下文）；桥接层把它交给 storage 的草稿 / 新建 API。
     var anchor: AnnotationAnchor {
         AnnotationAnchor(
             sourceId: sourceId,
@@ -150,8 +150,8 @@ struct AnnotationPopoverDraftValue: Equatable {
     var baseBody: String?
 }
 
-/// 批注浮层依赖的外部动作。新增动作（持久化、重关联）由并行存储实现，集成者绑定；
-/// 没绑定的动作在界面上禁用，不用假成功兜底。
+/// 批注浮层依赖的外部动作。由 `AnnotationEditorBridge` 绑定到 `AppState` 的存储与界面动作；
+/// 测试可注入替身；没绑定的动作在界面上禁用，不用假成功兜底。
 struct AnnotationEditorActions {
     var saveHighlight: ((AnnotationAnchor) -> AnnotationSaveResult)?
     var saveAnnotation: ((AnnotationSaveTarget, String) -> AnnotationSaveResult)?

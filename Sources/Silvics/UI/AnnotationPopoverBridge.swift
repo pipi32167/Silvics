@@ -1,21 +1,18 @@
 import AppKit
 import Foundation
 
-/// 编辑器批注交互的线上接线（基线版）。
+/// 编辑器批注交互与 `AppState` 的唯一接线（issue #121）。
 ///
-/// 本分支只接**基线已有**的 AppState / Core API，让独立分支可编译、可测。集成时必须把
-/// 这里的直接 repo 写入换成并行 storage 的受保护入口，不要保留绕过校验 / 防重复 / 冲突保护的写法：
-/// - `saveHighlight` → `AppState.createHighlight(anchor:)`
-/// - `saveAnnotation` new → `AppState.createAnnotation(anchor:body:)`
-/// - `saveAnnotation` existing → `AppState.saveAnnotationBody(id:body:expectedBaseBody: target.baseBody)`
-/// - `relinkAnnotation` → `AppState.relocateAnnotation(id:anchor:)`
-/// - `loadDraft/storeDraft/clearDraft` → storage 的 `beginAnnotationDraft` / `restoreAnnotationDraft` /
-///   `stashAnnotationDraft` / `clearAnnotationDraft`（新选区按 `key.anchor`，已有批注按 `key.annotationId`
-///   与 `value.baseBody`）。草稿与重关联现在保持 nil：界面自动禁用，不伪造成功。
-/// - `askAI` / `openAnnotation` / `revealAnnotation` 可直接沿用下面的现有 API。
+/// 新建 / 高亮 / 补写 / 草稿 / 重新关联 / 打开与 AI 引用全部走 `AppState` 的受保护入口：
+/// - 高亮：`createHighlight(anchor:)`，立即保存空正文。
+/// - 新建批注：`createAnnotation(anchor:body:)`，空内容拒绝、首句定标题、同一会话重复提交只建一条。
+/// - 已有批注：`saveAnnotationBody(id:body:expectedBaseBody:)`，拦截外部修改并保留同一 ID。
+/// - 草稿：新选区按 `key.anchor` 走 `begin/restore/stash/clearAnnotationDraft`；
+///   已有批注按 `key.annotationId` 与 `baseBody` 走 `forAnnotationID` 版本。
+/// - 重新关联：`relocateAnnotation(id:anchor:)`，歧义 / 失锚 / 跨来源拒绝。
 ///
-/// `AppState` 的 mutation 结果统一映射成 `AnnotationSaveResult`：`.saved(note)` → `.saved(id: note.id)`，
-/// 其余 `.rejected/.failed/.conflict/.notFound(message)` → `.failed(message)`（草稿与内容由控制器保留）。
+/// 返回统一映射成 `AnnotationSaveResult`：`.saved(note)` → `.saved(id: note.id)`，
+/// 其余 → `.failed(message)`，草稿与内容由浮层与存储保留，不伪造成功。
 @MainActor
 enum AnnotationEditorBridge {
 
@@ -38,40 +35,56 @@ enum AnnotationEditorBridge {
 
         actions.saveHighlight = { [weak app] anchor in
             guard let app else { return .failed(message: "应用状态已释放，高亮没有保存") }
-            app.flushPendingSave()
-            do {
-                let created = try app.repo.createAnnotation(anchor: anchor, body: "")
-                app.refreshSummariesForAnnotation()
-                app.notify("已高亮所选文字。", level: .success)
-                return .saved(id: created.id)
-            } catch {
-                let message = "高亮保存失败：\(error.localizedDescription)"
-                app.notify(message, level: .error)
-                return .failed(message: message)
-            }
+            return saveResult(app.createHighlight(anchor: anchor))
         }
 
         actions.saveAnnotation = { [weak app] target, body in
             guard let app else { return .failed(message: "应用状态已释放，批注没有保存") }
             if let id = target.annotationId {
-                // 已有批注走现有 AppState 入口（刷新摘要、当前批注正文与提示都由它负责）。
-                // 集成时换成 `saveAnnotationBody(id:body:expectedBaseBody:)` 接住冲突保护。
-                guard let saved = app.saveAnnotationBody(id: id, body: body) else {
-                    return .failed(message: "批注保存失败，内容已保留，可直接重试")
-                }
-                return .saved(id: saved.id)
+                return saveResult(app.saveAnnotationBody(
+                    id: id,
+                    body: body,
+                    expectedBaseBody: target.baseBody
+                ))
             }
-            app.flushPendingSave()
-            do {
-                let created = try app.repo.createAnnotation(anchor: target.anchor, body: body)
-                app.refreshSummariesForAnnotation()
-                app.notify("批注已保存。", level: .success)
-                return .saved(id: created.id)
-            } catch {
-                let message = "批注保存失败：\(error.localizedDescription)"
-                app.notify(message, level: .error)
-                return .failed(message: message)
+            return saveResult(app.createAnnotation(anchor: target.anchor, body: body))
+        }
+
+        actions.loadDraft = { [weak app] key in
+            guard let app else { return nil }
+            if let id = key.annotationId {
+                guard let draft = app.restoreAnnotationDraft(forAnnotationID: id),
+                      !draft.body.isEmpty else { return nil }
+                return AnnotationPopoverDraftValue(body: draft.body, baseBody: draft.baseBody)
             }
+            // 打开输入框就是新输入会话：清掉上次成功的提交标记，再返回可恢复草稿。
+            // 不清会把「重新打开同一选区写新批注」误判成上一次重复提交。
+            let body = app.beginAnnotationDraft(for: key.anchor)
+            guard !body.isEmpty else { return nil }
+            return AnnotationPopoverDraftValue(body: body, baseBody: nil)
+        }
+
+        actions.storeDraft = { [weak app] key, value in
+            guard let app else { return }
+            if let id = key.annotationId {
+                _ = app.stashAnnotationDraft(value.body, forAnnotationID: id, baseBody: value.baseBody)
+            } else {
+                _ = app.stashAnnotationDraft(value.body, for: key.anchor)
+            }
+        }
+
+        actions.clearDraft = { [weak app] key in
+            guard let app else { return }
+            if let id = key.annotationId {
+                app.clearAnnotationDraft(forAnnotationID: id)
+            } else {
+                app.clearAnnotationDraft(for: key.anchor)
+            }
+        }
+
+        actions.relinkAnnotation = { [weak app] id, anchor in
+            guard let app else { return .failed(message: "应用状态已释放，没有重新关联") }
+            return saveResult(app.relocateAnnotation(id: id, anchor: anchor))
         }
 
         actions.askAI = { [weak app] anchor in
@@ -99,12 +112,15 @@ enum AnnotationEditorBridge {
             app.requestAnnotationFocus(id)
         }
 
-        // 草稿持久化与重新关联：由并行 storage 提供 API，集成者注入这里。
-        // 未接线时界面自动禁用，不兜底假成功。
-        actions.loadDraft = nil
-        actions.storeDraft = nil
-        actions.clearDraft = nil
-        actions.relinkAnnotation = nil
         return actions
+    }
+
+    private static func saveResult(_ result: AnnotationMutationResult) -> AnnotationSaveResult {
+        switch result {
+        case .saved(let note):
+            return .saved(id: note.id)
+        case .rejected(let message), .failed(let message), .conflict(let message), .notFound(let message):
+            return .failed(message: message)
+        }
     }
 }

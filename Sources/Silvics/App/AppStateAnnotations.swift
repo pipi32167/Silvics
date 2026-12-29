@@ -316,71 +316,43 @@ extension AppState {
 
     // MARK: - 添加与编辑
 
-    /// 当前窗口里的正文编辑器。优先正文一致的，再按 `EditorTextView` 类型找
-    /// （剪藏编辑态的草稿与落库正文可能差几个字，不能因此落到搜索框上）。
-    private func annotationEditorTextView(matching body: String) -> NSTextView? {
-        let windows = NSApp.keyWindow.map { [$0] } ?? []
-            + NSApp.windows.filter { $0.isVisible && $0.contentView != nil }
+    /// 当前来源的正文编辑器：只认绑定到该 `sourceId` 且正文一致的 `EditorTextView`。
+    ///
+    /// 不在多个窗口里猜选区：同文不同来源按 `annotationSourceId` 区分；同一来源同时开着多个
+    /// 正文一致的编辑器（或同文多选区）视为歧义，调用方拒绝，不随便取第一个。
+    private func annotationEditorTextView(
+        matching bodies: [String],
+        sourceId: String
+    ) -> (textView: NSTextView?, ambiguous: Bool) {
+        guard !sourceId.isEmpty else { return (nil, false) }
+        var windows: [NSWindow] = []
+        func append(_ window: NSWindow?) {
+            guard let window, !windows.contains(where: { $0 === window }) else { return }
+            windows.append(window)
+        }
+        append(NSApp.keyWindow)
+        append(NSApp.mainWindow)
+        for window in NSApp.windows where window.isVisible && window.contentView != nil {
+            append(window)
+        }
+        let expected = bodies.filter { !$0.isEmpty }
+        guard !expected.isEmpty else { return (nil, false) }
+        var matches: [EditorTextView] = []
         for window in windows {
             guard let root = window.contentView else { continue }
             var editors: [EditorTextView] = []
             Self.collectEditorTextViews(in: root, into: &editors)
-            if let exact = editors.first(where: { $0.string == body }) { return exact }
-            if let editor = editors.first { return editor }
+            for editor in editors where editor.annotationSourceId == sourceId && expected.contains(editor.string) {
+                if !matches.contains(where: { $0 === editor }) { matches.append(editor) }
+            }
         }
-        return nil
+        if matches.count == 1 { return (matches[0], false) }
+        return (nil, matches.count > 1)
     }
 
     private static func collectEditorTextViews(in view: NSView, into out: inout [EditorTextView]) {
         if let editor = view as? EditorTextView { out.append(editor) }
         for sub in view.subviews { collectEditorTextViews(in: sub, into: &out) }
-    }
-
-    /// 选中正文添加批注（右键菜单、主菜单同一条路）。正文为空即纯高亮。
-    ///
-    /// 只读的剪藏阅读版也能用：选区取的是窗口里的编辑区；剪藏原版 HTML 快照没有正文编辑器，会提示没选到文字。
-    @discardableResult
-    func createAnnotationFromSelection() -> Note? {
-        guard let note = current else {
-            notify("先选一条笔记，再在正文里选中一段。", level: .warning)
-            return nil
-        }
-        guard let textView = annotationEditorTextView(matching: note.body) else {
-            notify("没找到编辑区，先在正文里选中一段文字。", level: .warning)
-            return nil
-        }
-        let range = textView.selectedRange()
-        guard range.length > 0 else {
-            notify("先在正文里选中一段文字。", level: .warning)
-            return nil
-        }
-        let full = textView.string as NSString
-        guard NSMaxRange(range) <= full.length else { return nil }
-        let picked = full.substring(with: range)
-        guard !picked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            notify("选中的是空白，不能添加批注。", level: .warning)
-            return nil
-        }
-        flushPendingSave()
-        let source = current ?? note
-        guard let anchor = AnnotationAnchor.capture(
-            in: textView.string, range: range, sourceId: source.id, sourceTitle: source.title
-        ) else {
-            notify("这段选区的锚点采不出来，没有添加批注。", level: .warning)
-            return nil
-        }
-        do {
-            let created = try repo.createAnnotation(anchor: anchor, body: "")
-            refreshSummariesForAnnotation()
-            selection = source.id
-            requestAnnotationFocus(created.id)
-            requestReferencePanel(.annotations)
-            notify("已添加批注，在右栏写批注内容。", level: .success)
-            return created
-        } catch {
-            notify("添加批注失败：\(error.localizedDescription)", level: .error)
-            return nil
-        }
     }
 
     /// 右栏就地保存批注正文。正文为空即退回纯高亮；不自动改标题。
@@ -600,28 +572,42 @@ extension AppState {
             notify(message, level: .warning)
             return .notFound(message)
         }
-        guard let source = try? repo.note(id: oldAnchor.sourceId) else {
+        guard let initialSource = try? repo.note(id: oldAnchor.sourceId) else {
             let message = "原文已删除，批注独立保留，无法重新关联。"
             notify(message, level: .warning)
             return .rejected(message)
         }
-        guard current?.id == source.id else {
+        guard current?.id == initialSource.id else {
             let message = "先回到原文并选中新文字，再重新关联。"
             notify(message, level: .warning)
             return .rejected(message)
         }
+        // 先落库当前未保存的正文，再按最新来源正文匹配编辑器，避免拿旧正文找不到当前编辑区。
         if !flushPendingSave() {
             let message = "原文保存失败，暂时不能重新关联，请重试。"
             notify(message, level: .error)
             return .failed(message)
         }
-        guard let textView = annotationEditorTextView(matching: source.body) else {
-            let message = "没找到原文编辑区，先选中新文字再重新关联。"
+        guard let source = try? repo.note(id: oldAnchor.sourceId) else {
+            let message = "原文已删除，批注独立保留，无法重新关联。"
             notify(message, level: .warning)
             return .rejected(message)
         }
+        var expectedBodies = [source.body]
+        if isEditingClipBody, clipEditingNoteID == source.id, !clipDraftBody.isEmpty {
+            expectedBodies.append(clipDraftBody)
+        }
+        let lookup = annotationEditorTextView(matching: expectedBodies, sourceId: source.id)
+        guard let textView = lookup.textView else {
+            let message = lookup.ambiguous
+                ? "原文同时在多个窗口里选中了不同内容，无法确定用哪一处重新关联；请只保留一个原文窗口再试。"
+                : "没找到原文编辑区，先选中新文字再重新关联。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        let text = textView.string
         let range = textView.selectedRange()
-        let full = textView.string as NSString
+        let full = text as NSString
         guard range.length > 0, NSMaxRange(range) <= full.length else {
             let message = "先在原文里选中一段新文字，再重新关联。"
             notify(message, level: .warning)
@@ -634,7 +620,7 @@ extension AppState {
             return .rejected(message)
         }
         guard let anchor = AnnotationAnchor.capture(
-            in: textView.string,
+            in: text,
             range: range,
             sourceId: source.id,
             sourceTitle: source.title
