@@ -500,8 +500,14 @@ enum AnnotationBrowse {
         return result
     }
 
+    /// 254 pt 列表一行约 16 个汉字：给「正文：」这类字段前缀（含冒号）与省略号留 4 字，
+    /// 剩下的宽度先保证关键词整词不掉出单行。
+    static let narrowRowCharBudget = 16
+    static let contextPrefixChars = 4
+
     /// 取关键词周围的上下文片段，保证关键词完整出现在结果里，且关键词尽量靠前
-    /// （254 pt 列表单行截断后仍能看出命中）。
+    /// （254 pt 列表单行截断后仍能看出命中）。长关键词自动收短前导，避免开头上下文把它挤出可视宽度；
+    /// 超长关键词允许在列表里折行或由外层省略号截断。
     static func matchContext(in text: String, query: String, leading: Int = 6, trailing: Int = 24) -> String {
         let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
         let flat = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
@@ -516,7 +522,10 @@ enum AnnotationBrowse {
             let maxChars = leading + trailing
             return flat.count > maxChars ? String(flat.prefix(maxChars)) + "…" : flat
         }
-        var start = max(0, found.location - max(0, leading))
+        let keywordWidth = q.count
+        let maxLeading = max(0, narrowRowCharBudget - contextPrefixChars - keywordWidth)
+        let effectiveLeading = min(max(0, leading), maxLeading)
+        var start = max(0, found.location - effectiveLeading)
         if start > 0 {
             let sequence = ns.rangeOfComposedCharacterSequence(at: start)
             if sequence.location < start { start = sequence.location }
@@ -533,6 +542,9 @@ enum AnnotationBrowse {
     }
 
     /// 搜索行的副信息：命中字段 → 状态 → 纯高亮标记 → 来源。上下文另由 `searchContexts` 给。
+    ///
+    /// 命中来源时上下文行已经给出完整的「来源：…」，254 pt 列表里 meta 再放一遍会被截成
+    /// 半截重复前缀；这时来源串留给上下文，meta 只留命中字段与状态。
     static func searchDetail(
         body: String,
         sourceTitle: String,
@@ -550,7 +562,9 @@ enum AnnotationBrowse {
         if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             pieces.append("纯高亮")
         }
-        if !groupedBySource, !sourceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        let sourceShownInContext = matchedLabels.contains(SearchHitField.sourceTitle.label)
+        if !groupedBySource, !sourceShownInContext,
+           !sourceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             pieces.append("来源：\(sourceTitle)")
         }
         return pieces.joined(separator: " · ")

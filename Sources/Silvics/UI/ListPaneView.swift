@@ -503,10 +503,11 @@ struct ListPaneView: View {
                         .lineLimit(1)
                 }
                 ForEach(Array(row.searchContexts.enumerated()), id: \.offset) { _, context in
+                    // 长关键词在窄列表里可折两行，避免开头上下文把命中词挤出可视宽。
                     Text(context.display)
                         .font(.system(size: Tokens.TypeScale.label.size))
                         .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(Tokens.ink2))
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
                 }
             }

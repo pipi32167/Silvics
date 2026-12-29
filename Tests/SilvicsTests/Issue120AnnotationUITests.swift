@@ -224,7 +224,10 @@ final class Issue120AnnotationUITests: XCTestCase {
         XCTAssertEqual(sourceRows.map(\.id), [annotation.id])
         XCTAssertTrue(sourceRows[0].detail.contains("命中来源"), sourceRows[0].detail)
         XCTAssertTrue(sourceRows[0].matchedLabels.contains("命中来源"))
-        XCTAssertTrue(sourceRows[0].detail.hasPrefix("命中来源 · "), sourceRows[0].detail)
+        XCTAssertTrue(sourceRows[0].detail.hasPrefix("命中来源"), sourceRows[0].detail)
+        XCTAssertFalse(sourceRows[0].detail.contains("来源："), "命中来源的上下文行已经给出来源，meta 不再重复：\(sourceRows[0].detail)")
+        let sourceContext = try XCTUnwrap(sourceRows[0].searchContexts.first { $0.field == .sourceTitle })
+        XCTAssertTrue(sourceContext.context.contains("独特来源标题"), sourceContext.context)
 
         // 命中正文
         app.searchQuery = "命中正文关键词"

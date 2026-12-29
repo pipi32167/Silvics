@@ -1491,10 +1491,11 @@ private struct RefinedListRow: View {
                         .truncationMode(.tail)
                 }
                 ForEach(Array(contexts.enumerated()), id: \.offset) { _, context in
+                    // 命中字段上下文最多两行：长关键词在 254 pt 里可以折行，不丢掉关键词。
                     Text(context.display)
                         .font(.system(size: 11))
                         .foregroundStyle(RefinedStyle.sidebarInk2)
-                        .lineLimit(1)
+                        .lineLimit(2)
                         .truncationMode(.tail)
                 }
             }

@@ -828,6 +828,33 @@ final class Issue121IntegrationTests: XCTestCase {
 
     // MARK: - R06：搜索上下文、导出、转笔记与既有入口
 
+    func testR06SearchKeepsEditorFocusSelectionAndDraftOnCurrentNote() throws {
+        let body = "当前阅读的正文。\n\n选中的一段在这里。\n\n结尾。"
+        let source = try makeSource("正在读的原文", body: body)
+        let hit = try makeSource("命中来源笔记", body: "命中词正文。")
+        app.select(source.id)
+        let editor = makeLiveEditor(note: source)
+        let range = (body as NSString).range(of: "选中的一段在这里")
+        editor.textView.setSelectedRange(range)
+        editor.window.makeFirstResponder(editor.textView)
+        app.bodyDidChange(body + "\n未保存草稿")
+        let draft = try XCTUnwrap(app.current?.body)
+
+        app.searchQuery = "命中词"
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(app.visibleSummaries().map(\.id), [hit.id])
+        XCTAssertEqual(app.selection, source.id, "输入搜索词不自动切走正在读的笔记")
+        XCTAssertEqual(app.current?.id, source.id)
+        XCTAssertEqual(app.current?.body, draft, "未保存草稿不被动掉")
+        XCTAssertEqual(editor.textView.selectedRange(), range, "正文选区保留")
+        XCTAssertTrue(editor.window.firstResponder === editor.textView, "焦点留在正文")
+
+        // 明确选择命中项才换走，换走前先把未保存草稿落库。
+        app.select(hit.id)
+        XCTAssertEqual(app.selection, hit.id)
+        XCTAssertEqual(try repo.note(id: source.id)?.body, draft)
+    }
+
     func testR06SearchContextsAndExportAfterBridgeSave() throws {
         let source = try makeSource(
             "集成搜索来源标题很特别",

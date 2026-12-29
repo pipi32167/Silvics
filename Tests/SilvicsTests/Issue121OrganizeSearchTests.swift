@@ -214,6 +214,84 @@ final class Issue121OrganizeSearchTests: XCTestCase {
         XCTAssertTrue(context.context.contains("关键词"), context.context)
     }
 
+    // MARK: - R06 搜索展示：254 pt 列表去重、保全关键词、搜索不自动切走
+
+    /// 命中来源时上下文行已经给出完整「来源：…」，meta 不再重复来源串；状态与命中字段保留。
+    func testR06SourceHitMetaSkipsRepeatedSourceWhenContextShowsIt() throws {
+        let source = try makeSource("被删除的原文笔记", body: "引文在这里。\n\n别处。")
+        let annotation = try addAnnotation(to: source, quote: "引文在这里", body: "批注正文。")
+        // 让原文引文失效：状态变成「待重新定位」，验证去重后状态与命中字段仍保留。
+        var edited = try XCTUnwrap(try repo.note(id: source.id))
+        edited.body = "原文改掉了这段引文。"
+        _ = try repo.save(edited)
+
+        let app = AppState(repo: repo)
+        app.selectModule(.annotation)
+        app.searchQuery = "原文笔记"
+        let row = try XCTUnwrap(app.annotationRows().first { $0.id == annotation.id })
+        XCTAssertTrue(row.matchedLabels.contains("命中来源"), "\(row.matchedLabels)")
+        XCTAssertTrue(row.detail.hasPrefix("命中来源"), row.detail)
+        XCTAssertTrue(row.detail.contains("待重新定位"), "状态保留：\(row.detail)")
+        XCTAssertFalse(row.detail.contains("来源："), "来源由上下文行给出，meta 不重复：\(row.detail)")
+        let sourceContext = try XCTUnwrap(row.searchContexts.first { $0.field == .sourceTitle })
+        XCTAssertTrue(sourceContext.display.hasPrefix("来源："), sourceContext.display)
+        XCTAssertTrue(sourceContext.context.contains("原文笔记"), sourceContext.context)
+
+        // 命中引文时来源不在命中上下文里，meta 仍保留来源。
+        app.searchQuery = "引文在这里"
+        let quoteRow = try XCTUnwrap(app.annotationRows().first { $0.id == annotation.id })
+        XCTAssertTrue(quoteRow.matchedLabels.contains("命中引文"), "\(quoteRow.matchedLabels)")
+        XCTAssertTrue(quoteRow.detail.contains("来源：被删除的原文笔记"), quoteRow.detail)
+    }
+
+    /// 长关键词前少留前导：254 pt 单行按约 16 字算，「正文：」+ 前导 + 整词不能把词挤出可视宽度。
+    func testR06LongKeywordKeepsWholeTokenInsideNarrowListWidth() {
+        let token = "集成唯一词121"
+        let body = "第一句自测标题。正文\(token)\n第二行 [[自测目标]] #自测标签"
+        let context = AnnotationBrowse.matchContext(in: body, query: token)
+        XCTAssertTrue(context.contains(token), context)
+        let display = "正文：" + context
+        let found = (display as NSString).range(of: token)
+        XCTAssertNotEqual(found.location, NSNotFound)
+        XCTAssertLessThanOrEqual(
+            NSMaxRange(found), 16,
+            "关键词整词要落在前 16 字内，254 pt 列表单行不截掉它：\(display)"
+        )
+    }
+
+    /// 搜索只过滤列表，不自动切走正在读的笔记；未保存正文与本地批注草稿都保留。
+    /// 之后走正常结果选择路径（侧栏行 / 上下键都走 `app.select`）才打开实际命中项。
+    func testR06SearchKeepsCurrentNoteThenNormalResultSelectionOpensHit() throws {
+        let source = try makeSource("正在阅读的原文", body: "正在阅读的原文里有引文。")
+        let reading = try addAnnotation(to: source, quote: "正在阅读的原文", body: "无关的阅读批注。")
+        let hit = try addAnnotation(to: source, quote: "正在阅读的原文", body: "命中搜索词121的批注。")
+        let app = AppState(repo: repo)
+        app.selectModule(.annotation)
+        app.applyScope(.annotation(.all))
+        app.select(reading.id)
+        app.bodyDidChange("阅读中的草稿正文还没保存。")
+        let anchor = try captureAnchor(for: source, quote: "正在阅读的原文")
+        app.stashAnnotationDraft("本地批注草稿", for: anchor)
+        let beforeSelection = app.selection
+        let beforeBody = app.current?.body
+
+        app.searchQuery = "搜索词121"
+        let rows = app.annotationRows()
+        XCTAssertEqual(rows.map(\.id), [hit.id])
+        XCTAssertEqual(app.selection, beforeSelection, "输入搜索词不自动切走正在读的笔记")
+        XCTAssertEqual(app.current?.id, beforeSelection)
+        XCTAssertEqual(app.current?.body, beforeBody, "尚未落库的正文草稿保留")
+        XCTAssertEqual(app.restoreAnnotationDraft(for: anchor)?.body, "本地批注草稿", "本地批注草稿保留")
+
+        // 键盘上下选择按屏幕行序走；当前选中不在命中里时 ↓ 落到首条命中。
+        let target = RefinedSelection.step(current: app.selection, ids: rows.map(\.id), delta: 1)
+        XCTAssertEqual(target, hit.id)
+        app.select(try XCTUnwrap(target))
+        XCTAssertEqual(app.selection, hit.id, "正常结果选择路径打开实际命中项")
+        XCTAssertEqual(app.current?.id, hit.id)
+        XCTAssertEqual(try repo.note(id: reading.id)?.body, "阅读中的草稿正文还没保存。", "显式换笔记前先把草稿落库")
+    }
+
     // MARK: - R06 转为正式笔记：保留 ID / 双链 / 标签 / 出处
 
     func testR06ConvertAnnotationToNoteKeepsIdLinksTagsAndSource() throws {
