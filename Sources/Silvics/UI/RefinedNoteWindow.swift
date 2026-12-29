@@ -616,7 +616,11 @@ private struct RefinedSidebar: View {
                     .padding(.bottom, 6)
             }
             moduleList
-            if showsNewRow { newRow }
+            if module == .annotation {
+                annotationExportRow
+            } else if showsNewRow {
+                newRow
+            }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .background(RefinedStyle.sidebar)
@@ -1048,10 +1052,17 @@ private struct RefinedSidebar: View {
         Button {
             app.select(row.id)
         } label: {
-            RefinedListRow(title: row.title, detail: row.detail, isSelected: row.id == app.selection)
+            RefinedListRow(
+                title: row.title,
+                detail: row.detail,
+                isSelected: row.id == app.selection,
+                contexts: row.searchContexts
+            )
         }
         .buttonStyle(.plain)
-        .help([row.title, row.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
+        .help(([row.title, row.detail] + row.searchContexts.map(\.display))
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n"))
         .id(row.id)
         .contextMenu { annotationMenu(row.id) }
     }
@@ -1373,6 +1384,34 @@ private struct RefinedSidebar: View {
         }
     }
 
+    /// 批注模块底部的导出入口：明确由用户点击，打开系统保存面板写 Markdown 汇总。
+    private var annotationExportRow: some View {
+        VStack(spacing: 0) {
+            Rectangle()
+                .fill(RefinedStyle.sidebarHair)
+                .frame(height: 1)
+            Button {
+                AnnotationExportAction.exportUsingPanel(app: app)
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.and.arrow.up")
+                        .font(.system(size: 11, weight: .medium))
+                    Text("导出批注 Markdown…")
+                        .font(.system(size: 12))
+                    Spacer(minLength: 0)
+                }
+                .foregroundStyle(RefinedStyle.sidebarInk2)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 10)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("把全部批注按来源分组导出为 Markdown 汇总")
+            .accessibilityLabel("导出批注 Markdown")
+            .accessibilityIdentifier("annotation-export-markdown")
+        }
+    }
+
     /// 列表底部的固定新建入口。与 `⌘N` 走同一个入口，按模块分流。
     ///
     /// 日记模块在右端多一个日历按钮（补记）：它只负责打开面板，不碰新建那条路径。
@@ -1432,6 +1471,8 @@ private struct RefinedListRow: View {
     let title: String
     let detail: String
     let isSelected: Bool
+    /// 搜索结果里每个命中字段的上下文（引文 / 来源 / 正文），逐行放在副信息下。
+    var contexts: [AnnotationSearchContext] = []
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
@@ -1447,6 +1488,14 @@ private struct RefinedListRow: View {
                         .font(.system(size: 11))
                         .foregroundStyle(RefinedStyle.sidebarInk2)
                         .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                ForEach(Array(contexts.enumerated()), id: \.offset) { _, context in
+                    // 命中字段上下文最多两行：长关键词在 254 pt 里可以折行，不丢掉关键词。
+                    Text(context.display)
+                        .font(.system(size: 11))
+                        .foregroundStyle(RefinedStyle.sidebarInk2)
+                        .lineLimit(2)
                         .truncationMode(.tail)
                 }
             }

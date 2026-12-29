@@ -46,14 +46,18 @@ struct AnnotationSourceBar: View {
                     .accessibilityLabel("原文已删除")
             case .located, .pendingRelocation:
                 Button("回到原文") {
-                    app.openAnnotationSource(id: note.id)
+                    if placement == .pendingRelocation {
+                        _ = app.openAnnotationSourceForRelocation(id: note.id)
+                    } else {
+                        app.openAnnotationSource(id: note.id)
+                    }
                 }
                 .buttonStyle(.plain)
                 .font(PanelFont.meta())
                 .foregroundStyle(Tokens.accent)
                 .fixedSize()
                 .help(placement == .pendingRelocation
-                      ? "引文在原文里找不到，回到原文重新定位"
+                      ? "引文在原文里找不到，回到原文后选中新文字重新关联"
                       : "打开来源笔记并选中这段引文")
                 .accessibilityIdentifier("annotation-return-to-source")
             }
@@ -91,10 +95,39 @@ struct AnnotationBodyEditor: NSViewRepresentable {
     @Binding var text: String
     /// 递增的聚焦信号。0 = 不请求焦点。
     var focusToken: Int = 0
-    /// 失焦 / ⌘↩ 保存。
-    var onSave: (String) -> Void
+    /// 递增的重试信号。0 = 不触发；失败后点「重试」再走一次 `onSave`。
+    var retryToken: Int = 0
+    /// 保存：返回是否成功。成功才推进已保存基线；失败保留原文，同样文本可直接重试。
+    var onSave: (String) -> Bool
     /// 聚焦请求已经兑现（调用方据此清掉一次性的 focus token）。
     var onFocus: (() -> Void)? = nil
+
+    init(
+        text: Binding<String>,
+        focusToken: Int = 0,
+        retryToken: Int = 0,
+        onSave: @escaping (String) -> Bool,
+        onFocus: (() -> Void)? = nil
+    ) {
+        self._text = text
+        self.focusToken = focusToken
+        self.retryToken = retryToken
+        self.onSave = onSave
+        self.onFocus = onFocus
+    }
+
+    /// 兼容旧调用：无返回值的保存按成功回调处理（集成期旧代码仍可编译）。
+    init(
+        text: Binding<String>,
+        focusToken: Int = 0,
+        onSave: @escaping (String) -> Void,
+        onFocus: (() -> Void)? = nil
+    ) {
+        self.init(text: text, focusToken: focusToken, onSave: { value in
+            onSave(value)
+            return true
+        }, onFocus: onFocus)
+    }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -134,12 +167,14 @@ struct AnnotationBodyEditor: NSViewRepresentable {
             width: 226, height: CGFloat.greatestFiniteMagnitude
         )
         textView.string = text
+        context.coordinator.adoptExternalText(text)
         textView.onCommandSave = { [weak coordinator = context.coordinator] in
             coordinator?.commitSave()
         }
         scroll.documentView = textView
         context.coordinator.textView = textView
         context.coordinator.lastFocusToken = 0
+        context.coordinator.lastRetryToken = retryToken
         return scroll
     }
 
@@ -148,16 +183,20 @@ struct AnnotationBodyEditor: NSViewRepresentable {
         guard let textView = scrollView.documentView as? AnnotationInputTextView else { return }
         if !textView.hasMarkedText(), textView.string != text {
             textView.string = text
+            // 外部改写（换批注 / 同步重载 / 载入最新）以新正文为新起点，不算未保存修改。
+            context.coordinator.adoptExternalText(text)
         }
         if context.coordinator.lastFocusToken != focusToken {
             context.coordinator.lastFocusToken = focusToken
             if focusToken > 0 {
-                let onFocus = onFocus
-                DispatchQueue.main.async { [weak textView] in
-                    guard let textView, let window = textView.window else { return }
-                    window.makeFirstResponder(textView)
-                    textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
-                    onFocus?()
+                context.coordinator.deliverFocus(token: focusToken)
+            }
+        }
+        if context.coordinator.lastRetryToken != retryToken {
+            context.coordinator.lastRetryToken = retryToken
+            if retryToken > 0 {
+                DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+                    coordinator?.commitSave()
                 }
             }
         }
@@ -179,11 +218,13 @@ struct AnnotationBodyEditor: NSViewRepresentable {
         var parent: AnnotationBodyEditor
         weak var textView: AnnotationInputTextView?
         var lastFocusToken = 0
-        private var lastCommitted = ""
+        var lastRetryToken = 0
+        /// 已成功保存（或外部载入）的正文基线。只有成功才推进。
+        private var lastSaved = ""
 
         init(_ parent: AnnotationBodyEditor) {
             self.parent = parent
-            self.lastCommitted = parent.text
+            self.lastSaved = parent.text
         }
 
         func textDidChange(_ notification: Notification) {
@@ -195,12 +236,39 @@ struct AnnotationBodyEditor: NSViewRepresentable {
             commitSave()
         }
 
-        func commitSave() {
-            guard let textView else { return }
-            guard textView.string != lastCommitted else { return }
-            lastCommitted = textView.string
-            parent.text = textView.string
-            parent.onSave(textView.string)
+        /// 外部改写后以新正文为新起点（初始化、重载、载入最新）。
+        func adoptExternalText(_ text: String) {
+            lastSaved = text
+            parent.text = text
+        }
+
+        /// 滚动到目标行后再交焦点：行刚实例化时可能还没进窗口，重试几次再放弃。
+        func deliverFocus(token: Int, attempt: Int = 0) {
+            guard token == parent.focusToken, token > 0 else { return }
+            guard let textView, let window = textView.window else {
+                guard attempt < 5 else { return }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.03) { [weak self] in
+                    self?.deliverFocus(token: token, attempt: attempt + 1)
+                }
+                return
+            }
+            window.makeFirstResponder(textView)
+            textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+            parent.onFocus?()
+        }
+
+        /// 保存：成功才推进 `lastSaved`；失败保留原文，下一次同样文本可直接重试。
+        /// 组字期间不提交，按键交给输入法。
+        @discardableResult
+        func commitSave() -> Bool {
+            guard let textView else { return false }
+            guard !textView.hasMarkedText() else { return false }
+            let text = textView.string
+            guard text != lastSaved else { return true }
+            parent.text = text
+            guard parent.onSave(text) else { return false }
+            lastSaved = text
+            return true
         }
     }
 }
@@ -212,7 +280,8 @@ final class AnnotationInputTextView: NSTextView {
     override func keyDown(with event: NSEvent) {
         let isReturn = event.keyCode == 36 || event.keyCode == 76
             || event.charactersIgnoringModifiers == "\r"
-        if event.modifierFlags.contains(.command), isReturn {
+        // 组字期间所有按键交给输入法，不能在这里截走 ⌘↩。
+        if event.modifierFlags.contains(.command), isReturn, !hasMarkedText() {
             onCommandSave?()
             return
         }

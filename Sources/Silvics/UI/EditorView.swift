@@ -174,6 +174,20 @@ final class NewTaskButton: NSButton {
     }
 }
 
+/// 批注悬停提示的 owner：动态返回当前位置命中的批注摘要。
+final class AnnotationToolTipOwner: NSObject, NSViewToolTipOwner {
+    weak var textView: EditorTextView?
+
+    func view(
+        _ view: NSView,
+        stringForToolTip tag: NSView.ToolTipTag,
+        point: NSPoint,
+        userData data: UnsafeMutableRawPointer?
+    ) -> String {
+        textView?.annotationTooltip(at: point) ?? ""
+    }
+}
+
 /// 编辑用的 NSTextView，处理 Markdown 链接、编辑快捷键与渲染装饰。
 final class EditorTextView: NSTextView {
 
@@ -204,6 +218,184 @@ final class EditorTextView: NSTextView {
         didSet {
             if oldValue != annotationRanges { needsDisplay = true }
         }
+    }
+    /// 当前原文已定位的批注（含 ID、正文、纯高亮/批注区分）。组字期间为空。
+    var annotationMarks: [EditorAnnotationMark] = [] {
+        didSet {
+            if oldValue != annotationMarks {
+                needsDisplay = true
+                refreshAnnotationToolTips()
+            }
+        }
+    }
+    /// 原文里待重新定位的批注（右键「重新关联批注」入口用）。
+    var annotationPendingItems: [AnnotationEditorItem] = []
+    /// 当前正文对应的笔记 id（批注交互绑定的来源）。未接批注的面为 nil。
+    var annotationSourceId: String?
+    /// 这一面是否启用选区批注交互（AI 气泡与 HTML 不启用）。
+    var annotationInteractionEnabled = false
+    /// 仅高亮（独立操作，不产草稿）。
+    var onHighlightSelection: (() -> Void)?
+    /// 点击批注标记或只读高亮：查看命中的全部批注。
+    var onOpenAnnotationMarks: (([EditorAnnotationMark]) -> Void)?
+    /// 右键「编辑批注…」。
+    var onEditAnnotation: ((EditorAnnotationMark) -> Void)?
+    /// 独立打开批注。
+    var onOpenAnnotation: ((String) -> Void)?
+    /// 把选中的新文本重新关联到某条待重新定位的批注。
+    var onRelinkAnnotation: ((String) -> Void)?
+    /// 右键菜单「查看批注」时命中的批注。
+    fileprivate var contextAnnotationMarks: [EditorAnnotationMark] = []
+    /// 上一次鼠标按下的视图坐标（用来区分单击与拖选）。
+    var lastMouseDownPoint: NSPoint?
+    /// 编辑器按下前的通知（收起浮层 / 暂存草稿）。
+    var onEditorMouseDown: (() -> Void)?
+    /// 松开鼠标、选区稳定后通知（显示选区工具栏）。
+    var onSelectionFinished: (() -> Void)?
+    private var pendingAnnotationClick: (marks: [EditorAnnotationMark], point: NSPoint, swallowed: Bool)?
+    private let annotationToolTipOwner = AnnotationToolTipOwner()
+
+    /// 批注标记的可点矩形（左缘加宽容差）：可编辑区只有点到它才查看，不抢正文光标。
+    func annotationMarkerRects(for mark: EditorAnnotationMark) -> [NSRect] {
+        annotationSegmentRects(for: mark.range).map { box in
+            let fill = NSRect(
+                x: box.minX - 1,
+                y: box.minY + 1,
+                width: box.width + 2,
+                height: max(1, box.height - 2)
+            )
+            // 左缘竖线 2 pt：向左 3 pt、向右约 1 pt 的容差，尽量不挡住正文第一字的点击。
+            return NSRect(x: fill.minX - 3, y: fill.minY - 1, width: 7, height: fill.height + 2)
+        }
+    }
+
+    /// 视图坐标命中的全部批注标记（同一位置有多条重叠批注时全部返回）。
+    func annotationMarks(atMarker point: NSPoint) -> [EditorAnnotationMark] {
+        guard annotationInteractionEnabled, !annotationMarks.isEmpty else { return [] }
+        return annotationMarks.filter { mark in
+            annotationMarkerRects(for: mark).contains { $0.contains(point) }
+        }
+    }
+
+    /// 视图坐标命中的全部批注正文区间（只读区单击查看用）。
+    func annotationMarks(atContent point: NSPoint) -> [EditorAnnotationMark] {
+        guard annotationInteractionEnabled, !annotationMarks.isEmpty else { return [] }
+        return annotationMarks.filter { mark in
+            annotationSegmentRects(for: mark.range).contains { box in
+                let fill = NSRect(
+                    x: box.minX - 1,
+                    y: box.minY + 1,
+                    width: box.width + 2,
+                    height: max(1, box.height - 2)
+                )
+                return fill.contains(point)
+            }
+        }
+    }
+
+    /// 悬停提示文案：区分纯高亮 / 批注，重叠时全部列出。
+    func annotationTooltip(at point: NSPoint) -> String? {
+        guard annotationInteractionEnabled else { return nil }
+        var marks = annotationMarks(atContent: point)
+        if marks.isEmpty { marks = annotationMarks(atMarker: point) }
+        guard !marks.isEmpty else { return nil }
+        if marks.count == 1 {
+            let mark = marks[0]
+            let summary: String
+            if mark.isPureHighlight {
+                summary = "「\(Self.flatSnippet(mark.anchor.quote))」"
+            } else {
+                let title = mark.title.isEmpty ? "批注" : mark.title
+                let snippet = mark.snippet.isEmpty ? "" : "：\(mark.snippet)"
+                summary = "\(title)\(snippet)"
+            }
+            return "\(mark.kindLabel) \(summary) · 点击查看"
+        }
+        let lines = marks.map { mark -> String in
+            if mark.isPureHighlight {
+                return "纯高亮：「\(Self.flatSnippet(mark.anchor.quote))」"
+            }
+            return "批注：\(mark.title.isEmpty ? Self.flatSnippet(mark.body) : mark.title)"
+        }
+        return "\(marks.count) 条重叠批注\n" + lines.joined(separator: "\n") + "\n点击查看全部"
+    }
+
+    private static func flatSnippet(_ text: String) -> String {
+        let flat = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        return flat.count > 42 ? String(flat.prefix(42)) + "…" : flat
+    }
+
+    /// 一段源码区间在视图坐标里的视觉行矩形（含居中/滚动原点）。
+    private func annotationSegmentRects(for range: NSRange) -> [NSRect] {
+        guard range.length > 0, let manager = textLayoutManager, let storage = textStorage,
+              range.location >= 0, NSMaxRange(range) <= storage.length else { return [] }
+        let document = manager.documentRange
+        guard let start = manager.location(document.location, offsetBy: range.location),
+              let end = manager.location(start, offsetBy: range.length),
+              let textRange = NSTextRange(location: start, end: end) else { return [] }
+        manager.ensureLayout(for: textRange)
+        let origin = textContainerOrigin
+        var out: [NSRect] = []
+        manager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
+            let box = frame.offsetBy(dx: origin.x, dy: origin.y)
+            guard box.width > 0, box.height > 0 else { return true }
+            out.append(box)
+            return true
+        }
+        return out
+    }
+
+    /// 选区在视图坐标里的外包矩形（浮层就近定位用）。
+    func annotationSelectionRect(for range: NSRange) -> NSRect? {
+        guard range.length > 0 else { return nil }
+        let table = tableSelectionRects(for: range)
+        var rects = table
+        for piece in rangesOutsideWrappedTables(range) {
+            for box in annotationSegmentRects(for: piece) {
+                rects.append(box)
+            }
+        }
+        guard var union = rects.first else { return nil }
+        for rect in rects.dropFirst() { union = union.union(rect) }
+        return union
+    }
+
+    private func refreshAnnotationToolTips() {
+        removeAllToolTips()
+        guard annotationInteractionEnabled, !annotationMarks.isEmpty else { return }
+        annotationToolTipOwner.textView = self
+        addToolTip(bounds, owner: annotationToolTipOwner, userData: nil)
+    }
+
+    /// 选区有效（非空、非纯空白）才能高亮 / 批注。
+    private var hasAnnotatableSelection: Bool {
+        guard isSelectable, selectedRange().length > 0 else { return false }
+        let ns = string as NSString
+        let range = selectedRange()
+        guard NSMaxRange(range) <= ns.length else { return false }
+        return !ns.substring(with: range).trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+    }
+
+    var canHighlightSelection: Bool {
+        annotationInteractionEnabled && onHighlightSelection != nil && hasAnnotatableSelection
+    }
+
+    @objc func highlightSelection(_ sender: Any?) {
+        guard canHighlightSelection else { return }
+        onHighlightSelection?()
+    }
+
+    @discardableResult
+    func performAnnotationRelink(annotationId: String) -> Bool {
+        guard annotationInteractionEnabled, onRelinkAnnotation != nil,
+              isEditable || isSelectable, hasAnnotatableSelection else { return false }
+        onRelinkAnnotation?(annotationId)
+        return true
+    }
+
+    /// 测试用：当前自绘表格的视图坐标矩形。
+    var wrappedTableFramesForTests: [NSRect] {
+        activeWrappedTables.compactMap { wrappedTableFrame($0) }
     }
     /// 右键「添加批注…」。只读视图（剪藏阅读版）也要能用。
     var onAddAnnotation: (() -> Void)?
@@ -257,6 +449,16 @@ final class EditorTextView: NSTextView {
             return isEditable && isConvertibleTodoLine(line)
         case #selector(addAnnotation(_:)):
             return canAddAnnotationFromSelection
+        case #selector(highlightSelection(_:)):
+            return canHighlightSelection
+        case #selector(openAnnotationFromMenu(_:)):
+            return !contextAnnotationMarks.isEmpty
+        case #selector(editAnnotationFromMenu(_:)):
+            return contextAnnotationMarks.count == 1 && onEditAnnotation != nil
+        case #selector(openAnnotationFromMenuAction(_:)):
+            return contextAnnotationMarks.count == 1 && onOpenAnnotation != nil
+        case #selector(relinkAnnotationFromMenu(_:)):
+            return onRelinkAnnotation != nil && hasAnnotatableSelection
         default:
             return super.validateMenuItem(menuItem)
         }
@@ -272,6 +474,8 @@ final class EditorTextView: NSTextView {
             return isEditable && canConvertTodoAtCaret
         case #selector(addAnnotation(_:)):
             return canAddAnnotationFromSelection
+        case #selector(highlightSelection(_:)):
+            return canHighlightSelection
         default:
             return super.validateUserInterfaceItem(item)
         }
@@ -1112,11 +1316,37 @@ final class EditorTextView: NSTextView {
     }
 
     override func mouseUp(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
         if tableDragAnchor != nil {
             tableDragAnchor = nil
+            onSelectionFinished?()
+            return
+        }
+        let pending = pendingAnnotationClick
+        pendingAnnotationClick = nil
+        let downPoint = lastMouseDownPoint
+        lastMouseDownPoint = nil
+        if let pending, pending.swallowed {
+            let moved = hypot(point.x - pending.point.x, point.y - pending.point.y) > 3
+            if !moved { onOpenAnnotationMarks?(pending.marks) }
             return
         }
         super.mouseUp(with: event)
+
+        let moved = downPoint.map { hypot(point.x - $0.x, point.y - $0.y) > 3 } ?? false
+        if let pending, !pending.swallowed, !moved, selectedRange().length == 0 {
+            onOpenAnnotationMarks?(pending.marks)
+            return
+        }
+        if !isEditable, annotationInteractionEnabled, event.clickCount == 1, !moved,
+           selectedRange().length == 0 {
+            let marks = annotationMarks(atContent: point)
+            if !marks.isEmpty {
+                onOpenAnnotationMarks?(marks)
+                return
+            }
+        }
+        onSelectionFinished?()
     }
 
     /// 上一次在渲染态表格里按下的源码偏移（拖选的锚点）。nil = 这次拖选不是表格起的头。
@@ -1620,10 +1850,14 @@ final class EditorTextView: NSTextView {
     /// 靠这个而不是只靠 `layout()`：`NSTextView` 是滚动视图的 documentView，宽度由滚动视图的
     /// autoresizing 直接设 frame 得来，不保证每次都走一轮 `layout()`。
     override func setFrameSize(_ newSize: NSSize) {
+        let oldSize = frame.size
         super.setFrameSize(newSize)
         updateColumnLayout()
         // 紧凑模式（AI 气泡）不动列宽，宽度由外部 frame 直接给，也要跟得上。
         notifyImageWidthIfNeeded()
+        if oldSize != newSize, annotationInteractionEnabled, !annotationMarks.isEmpty {
+            refreshAnnotationToolTips()
+        }
     }
 
     /// 按第一视觉行的位置重排复选框：可见范围内才建控件。
@@ -1854,27 +2088,103 @@ final class EditorTextView: NSTextView {
         onConvertTodoToTask?(line)
     }
 
-    /// 右键菜单：在 `NSTextView` 默认那套（剪切 / 拷贝 / 拼写）前面加「添加批注…」与「转为待办」。
+    /// 右键菜单（issue #121）：批注查看/编辑、仅高亮、添加批注（就地写）、重新关联、转为待办。
     ///
-    /// 只读视图（剪藏阅读版）没有「转为待办」，但仍可选中一段文字加批注（issue #120）。
+    /// 链接与表格在 `mouseDown` 里先处理，这里只补菜单项；只读视图也能查看/批注。
     override func menu(for event: NSEvent) -> NSMenu? {
         let menu = super.menu(for: event)
         guard let menu else { return menu }
+        let point = convert(event.locationInWindow, from: nil)
         var insertAt = 0
-        if isSelectable, canAddAnnotationFromSelection {
-            let annotation = NSMenuItem(
-                title: "添加批注…",
-                action: #selector(addAnnotation(_:)),
-                keyEquivalent: ""
-            )
-            annotation.target = self
-            menu.insertItem(annotation, at: insertAt)
+
+        if annotationInteractionEnabled {
+            var marks = annotationMarks(atContent: point)
+            if marks.isEmpty { marks = annotationMarks(atMarker: point) }
+            contextAnnotationMarks = marks
+            if !marks.isEmpty {
+                let viewTitle = marks.count > 1 ? "查看 \(marks.count) 条批注" : "查看批注"
+                let viewItem = NSMenuItem(
+                    title: viewTitle,
+                    action: #selector(openAnnotationFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                viewItem.target = self
+                menu.insertItem(viewItem, at: insertAt)
+                insertAt += 1
+                if marks.count == 1 {
+                    let mark = marks[0]
+                    let edit = NSMenuItem(
+                        title: mark.isPureHighlight ? "编辑高亮…" : "编辑批注…",
+                        action: #selector(editAnnotationFromMenu(_:)),
+                        keyEquivalent: ""
+                    )
+                    edit.target = self
+                    edit.isEnabled = onEditAnnotation != nil
+                    menu.insertItem(edit, at: insertAt)
+                    insertAt += 1
+                    let open = NSMenuItem(
+                        title: "独立打开\(mark.isPureHighlight ? "高亮" : "批注")",
+                        action: #selector(openAnnotationFromMenuAction(_:)),
+                        keyEquivalent: ""
+                    )
+                    open.target = self
+                    open.isEnabled = onOpenAnnotation != nil
+                    menu.insertItem(open, at: insertAt)
+                    insertAt += 1
+                }
+                menu.insertItem(.separator(), at: insertAt)
+                insertAt += 1
+            }
+        }
+
+        if isSelectable, canHighlightSelection || canAddAnnotationFromSelection {
+            if canHighlightSelection {
+                let highlight = NSMenuItem(
+                    title: "高亮所选",
+                    action: #selector(highlightSelection(_:)),
+                    keyEquivalent: ""
+                )
+                highlight.target = self
+                menu.insertItem(highlight, at: insertAt)
+                insertAt += 1
+            }
+            if canAddAnnotationFromSelection {
+                let annotation = NSMenuItem(
+                    title: "添加批注…",
+                    action: #selector(addAnnotation(_:)),
+                    keyEquivalent: ""
+                )
+                annotation.target = self
+                menu.insertItem(annotation, at: insertAt)
+                insertAt += 1
+            }
+            menu.insertItem(.separator(), at: insertAt)
+            insertAt += 1
+        }
+
+        if annotationInteractionEnabled, hasAnnotatableSelection, !annotationPendingItems.isEmpty {
+            let parent = NSMenuItem(title: "重新关联批注", action: nil, keyEquivalent: "")
+            let submenu = NSMenu(title: "重新关联批注")
+            for item in annotationPendingItems {
+                let child = NSMenuItem(
+                    title: "重新关联到「\(item.title.isEmpty ? "批注" : item.title)」",
+                    action: #selector(relinkAnnotationFromMenu(_:)),
+                    keyEquivalent: ""
+                )
+                child.target = self
+                child.representedObject = item.id
+                child.isEnabled = onRelinkAnnotation != nil
+                submenu.addItem(child)
+            }
+            parent.submenu = submenu
+            menu.insertItem(parent, at: insertAt)
             insertAt += 1
             menu.insertItem(.separator(), at: insertAt)
             insertAt += 1
         }
+
         guard isEditable else { return menu }
-        let index = characterIndexForInsertion(at: convert(event.locationInWindow, from: nil))
+        let index = characterIndexForInsertion(at: point)
         let item = NSMenuItem(
             title: "转为待办",
             action: #selector(convertTodoToTaskAtLine(_:)),
@@ -1885,6 +2195,26 @@ final class EditorTextView: NSTextView {
         menu.insertItem(item, at: insertAt)
         menu.insertItem(.separator(), at: insertAt + 1)
         return menu
+    }
+
+    @objc private func openAnnotationFromMenu(_ sender: Any?) {
+        guard !contextAnnotationMarks.isEmpty else { return }
+        onOpenAnnotationMarks?(contextAnnotationMarks)
+    }
+
+    @objc private func editAnnotationFromMenu(_ sender: Any?) {
+        guard let mark = contextAnnotationMarks.first else { return }
+        onEditAnnotation?(mark)
+    }
+
+    @objc private func openAnnotationFromMenuAction(_ sender: Any?) {
+        guard let mark = contextAnnotationMarks.first else { return }
+        onOpenAnnotation?(mark.id)
+    }
+
+    @objc private func relinkAnnotationFromMenu(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String else { return }
+        _ = performAnnotationRelink(annotationId: id)
     }
 
     /// 选区非空就能加批注（纯空白也不行）。
@@ -2044,46 +2374,36 @@ final class EditorTextView: NSTextView {
     /// 底色是主题色混纸面的实色（`Tokens.annotationHighlightNSColor`），左缘标记用主题色本身
     /// （对纸面 ≥ 3∶1）。失锚的批注不在 `annotationRanges` 里，不画；组字期间该区间为空，也不画。
     private func drawAnnotationHighlights(in rect: NSRect) {
-        guard !annotationRanges.isEmpty,
-              let manager = textLayoutManager,
-              let storage = textStorage,
-              storage.length > 0 else { return }
-        let origin = textContainerOrigin
+        guard !annotationMarks.isEmpty, let storage = textStorage, storage.length > 0 else { return }
         let visible = visibleRect
-        let document = manager.documentRange
         let fill = Tokens.annotationHighlightNSColor
         let barColor = Tokens.annotationAccentBarNSColor
-        let lineFrames: [(fill: NSRect, bar: NSRect)] = annotationRanges.flatMap { range -> [(NSRect, NSRect)] in
-            guard range.length > 0, range.location >= 0, NSMaxRange(range) <= storage.length,
-                  let start = manager.location(document.location, offsetBy: range.location),
-                  let end = manager.location(start, offsetBy: range.length),
-                  let textRange = NSTextRange(location: start, end: end) else { return [] }
-            manager.ensureLayout(for: textRange)
-            var frames: [(NSRect, NSRect)] = []
-            manager.enumerateTextSegments(in: textRange, type: .standard, options: []) { _, frame, _, _ in
-                let box = frame.offsetBy(dx: origin.x, dy: origin.y)
-                guard box.width > 0, box.height > 0 else { return true }
+        var fills: [NSRect] = []
+        var bars: [NSRect] = []
+        for mark in annotationMarks {
+            for box in annotationSegmentRects(for: mark.range) {
                 let fillRect = NSRect(
                     x: box.minX - 1,
                     y: box.minY + 1,
                     width: box.width + 2,
                     height: max(1, box.height - 2)
                 )
-                guard fillRect.intersects(visible) else { return true }
-                let bar = NSRect(x: fillRect.minX, y: fillRect.minY, width: 2, height: fillRect.height)
-                frames.append((fillRect, bar))
-                return true
+                guard fillRect.intersects(visible) else { continue }
+                fills.append(fillRect)
+                // 纯高亮只有底色，有文字的批注另加左缘 2 pt 标记：两者可区分且不新增语义色。
+                if !mark.isPureHighlight {
+                    bars.append(NSRect(x: fillRect.minX, y: fillRect.minY, width: 2, height: fillRect.height))
+                }
             }
-            return frames
         }
-        guard !lineFrames.isEmpty else { return }
+        guard !fills.isEmpty else { return }
         fill.setFill()
-        for entry in lineFrames {
-            NSBezierPath(roundedRect: entry.fill, xRadius: 3, yRadius: 3).fill()
+        for rect in fills {
+            NSBezierPath(roundedRect: rect, xRadius: 3, yRadius: 3).fill()
         }
         barColor.setFill()
-        for entry in lineFrames {
-            NSBezierPath(rect: entry.bar).fill()
+        for rect in bars {
+            NSBezierPath(rect: rect).fill()
         }
     }
 
@@ -2618,6 +2938,7 @@ final class EditorTextView: NSTextView {
     override func mouseDown(with event: NSEvent) {
         // 可编辑视图要按住 ⌘ 才跳转：普通点击得先给拖选与插入点让路。
         // 只读视图（AI 会话气泡）没有插入点要保，引用按普通点击就是链接。
+        onEditorMouseDown?()
         let point = convert(event.locationInWindow, from: nil)
         let commandHeld = event.modifierFlags.contains(.command)
         if (commandHeld || !isEditable), let target = wikiTarget(at: point) {
@@ -2640,7 +2961,66 @@ final class EditorTextView: NSTextView {
         // 渲染态表格：单击放插入点、双击选词、三击选整行，拖选交给 `mouseDragged`（issue #79 P3）。
         if handleWrappedTableMouseDown(event, at: point) { return }
         tableDragAnchor = nil
+
+        if annotationInteractionEnabled {
+            let markerMarks = annotationMarks(atMarker: point)
+            if !markerMarks.isEmpty {
+                lastMouseDownPoint = point
+                if isEditable {
+                    // 可编辑区点标记：不抢正文光标，松开时查看。
+                    pendingAnnotationClick = (markerMarks, point, true)
+                    return
+                }
+                pendingAnnotationClick = (markerMarks, point, false)
+                super.mouseDown(with: event)
+                finishAfterTrackingMouseDown(at: point)
+                return
+            }
+            if !isEditable {
+                let contentMarks = annotationMarks(atContent: point)
+                if !contentMarks.isEmpty {
+                    lastMouseDownPoint = point
+                    pendingAnnotationClick = (contentMarks, point, false)
+                    super.mouseDown(with: event)
+                    finishAfterTrackingMouseDown(at: point)
+                    return
+                }
+            }
+        }
+        lastMouseDownPoint = point
+        pendingAnnotationClick = nil
         super.mouseDown(with: event)
+        finishAfterTrackingMouseDown(at: point)
+    }
+
+    /// `super.mouseDown` 自己会跑进 NSTextView 的跟踪循环、吃掉 mouseUp；
+    /// 真实拖选结束后不一定还有一次 `mouseUp(with:)` 回调。看 `lastMouseDownPoint`
+    /// 是否还在就能判断：还在 = mouseUp 没走 override，由这里补上松手后的处理。
+    private func finishAfterTrackingMouseDown(at point: NSPoint) {
+        guard let down = lastMouseDownPoint else { return }
+        let current: NSPoint
+        if let window {
+            current = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        } else {
+            current = point
+        }
+        let moved = hypot(current.x - down.x, current.y - down.y) > 3
+        let pending = pendingAnnotationClick
+        pendingAnnotationClick = nil
+        lastMouseDownPoint = nil
+        if let pending, !pending.swallowed, annotationInteractionEnabled,
+           !moved, selectedRange().length == 0 {
+            onOpenAnnotationMarks?(pending.marks)
+            return
+        }
+        if !isEditable, annotationInteractionEnabled, !moved, selectedRange().length == 0 {
+            let marks = annotationMarks(atContent: pending?.point ?? point)
+            if !marks.isEmpty {
+                onOpenAnnotationMarks?(marks)
+                return
+            }
+        }
+        onSelectionFinished?()
     }
 
     /// 视图坐标命中的图片段落（按绘制矩形判定，与 `drawInlineImages` 同一套几何）。
@@ -2949,10 +3329,9 @@ final class EditorTextView: NSTextView {
         // 行尾空白标记同样按字符偏移画：组字期间不重算，圆点会停在组字前的位置（issue #80）。
         trailingWhitespaceMarks = TrailingWhitespace.marks(in: text, skipping: plan.spans.codeBlocks)
         // 批注高亮同样按字符偏移画（issue #120 / 经验教训 13）：组字期间隐藏，
-        // 组字结束后的补排按新正文重算恢复（见 `AnnotationHighlights.ranges`）。
-        annotationRanges = AnnotationHighlights.ranges(
-            anchors: annotationAnchors, in: text, isComposing: true
-        )
+        // 组字结束后的补排按新正文重算恢复（见 `AnnotationMarks`）。
+        annotationMarks = []
+        annotationRanges = []
     }
 
     /// 组合结束的兜底出口。`unmarkText` 与 `insertText` 都会走到，
@@ -3337,8 +3716,14 @@ struct NoteEditorView: NSViewRepresentable {
     let mentions: [MentionDecoration]
     /// 当前笔记的批注锚点（issue #120）。画背景高亮；失锚不画；组字期间隐藏。
     var annotationAnchors: [AnnotationAnchor] = []
-    /// 右键「添加批注…」的动作（选中正文后可用，只读剪藏阅读版也能用）。
-    var onAddAnnotation: (() -> Void)? = nil
+    /// 当前原文的批注条目（含 ID、正文与定位状态）。由 `AppState` 组装。
+    var annotationItems: [AnnotationEditorItem] = []
+    /// 正文编辑器当前 noteID（锚点与动作都以它为准，不遍历窗口猜选区）。
+    var annotationSourceId: String? = nil
+    /// 正文编辑器当前标题（锚点里缓存的 sourceTitle）。
+    var annotationSourceTitle: String = ""
+    /// 选区批注动作接线；nil = 这一面不支持（AI 气泡 / HTML 快照）。
+    var annotationActions: AnnotationEditorActions? = nil
     /// 外观设置。变化时重排样式（字号、行距、字体族）。
     let appearance: AppearanceSettings
     /// 字体装完后的重排计数（issue #60 字体安装）。字体文件不在外观设置里，
@@ -3520,10 +3905,6 @@ struct NoteEditorView: NSViewRepresentable {
             guard let coordinator else { return false }
             return coordinator.indentLine(action)
         }
-        textView.onAddAnnotation = { [weak coordinator = context.coordinator] in
-            coordinator?.parent.onAddAnnotation?()
-        }
-
         scrollView.documentView = textView
         context.coordinator.attach(textView: textView, scrollView: scrollView)
         context.coordinator.restyle(force: true)
@@ -3540,7 +3921,10 @@ struct NoteEditorView: NSViewRepresentable {
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
         context.coordinator.parent = self
         guard let textView = scrollView.documentView as? EditorTextView else { return }
+        textView.annotationSourceId = annotationSourceId
 
+        // 批注条目变了（新建 / 补写 / 改正文）：即使正文与锚点都没变也要重画与更新查看数据。
+        context.coordinator.syncAnnotationItems()
         // 外部正文与样式：外部改过正文才同步（issue #34），其余情况比快照决定要不要重排。
         // 两条路都收在 `syncEditorState` 里：正文没变、解析结果变了那一条最容易被漏掉（issue #94）。
         context.coordinator.syncEditorState()
@@ -3608,6 +3992,12 @@ struct NoteEditorView: NSViewRepresentable {
         private(set) weak var textView: EditorTextView?
         private weak var scrollView: NSScrollView?
         private let completion = CompletionPanelController()
+        /// 选区批注浮层（工具栏 / 就地输入 / 查看）。未接线的面为 nil。
+        private(set) var annotationPopover: AnnotationPopoverController?
+        /// 上一次传入的批注条目。正文没变、条目正文/ID 变了也要重排（不靠 anchors 快照）。
+        private var lastAnnotationItems: [AnnotationEditorItem] = []
+        /// 当前浮层对应的原文区间（滚动时用来重算位置 / 判断是否滚出视口）。
+        private var annotationAnchorRange: NSRange?
 
         /// 这篇笔记专用的撤销栈（issue #35）。换笔记即随视图一起丢弃。
         private var undoStack = EditorUndoStack()
@@ -3749,6 +4139,7 @@ struct NoteEditorView: NSViewRepresentable {
             self.lastPublishedText = parent.initialText
             self.lastStyle = parent.styleSnapshot
             self.appliedRevision = parent.textRevision
+            self.lastAnnotationItems = parent.annotationItems
         }
 
         /// 给定宽度把正文排完，量出需要的高度（`autoHeight` 用）。
@@ -4008,6 +4399,9 @@ struct NoteEditorView: NSViewRepresentable {
         func teardown() {
             cancelPasteTitle()
             completion.hide()
+            annotationPopover?.teardown()
+            annotationPopover = nil
+            annotationAnchorRange = nil
             idleCommitWork?.cancel()
             idleCommitWork = nil
             quoteWork?.cancel()
@@ -4022,6 +4416,14 @@ struct NoteEditorView: NSViewRepresentable {
             textView?.onRedo = nil
             textView?.onWillChange = nil
             textView?.onTaskToggle = nil
+            textView?.onAddAnnotation = nil
+            textView?.onHighlightSelection = nil
+            textView?.onOpenAnnotationMarks = nil
+            textView?.onEditAnnotation = nil
+            textView?.onOpenAnnotation = nil
+            textView?.onRelinkAnnotation = nil
+            textView?.onEditorMouseDown = nil
+            textView?.onSelectionFinished = nil
             textView?.delegate = nil
             textView = nil
             scrollView = nil
@@ -4030,6 +4432,7 @@ struct NoteEditorView: NSViewRepresentable {
         /// 接线：代理与撤销/重做四个回调。测试也走这里，避免测试另写一份。
         func wire(textView: EditorTextView) {
             textView.delegate = self
+            textView.annotationSourceId = parent.annotationSourceId
             textView.onWillChange = { [weak self] caret, inserted in
                 self?.willChangeText(caret: caret, inserted: inserted)
             }
@@ -4085,6 +4488,50 @@ struct NoteEditorView: NSViewRepresentable {
             textView.onConvertTodoToTask = { [weak self] line in
                 self?.parent.onConvertTodoToTask(line)
             }
+            // 引用跳转（只读剪藏 / AI 链接与 ⌘ 点击走同一条）。
+            textView.onOpenWikiLink = { [weak self] title in
+                self?.handleOpenLink(title)
+            }
+            textView.onEscape = { [weak self] in
+                self?.dismissCompletion() ?? false
+            }
+
+            // 选区批注（issue #121）：只有显式接了动作与 noteID 的正文面启用；
+            // 剪藏 HTML / AI 气泡（compact / autoHeight）不启用。
+            let annotationEnabled = parent.annotationActions != nil
+                && parent.annotationSourceId?.isEmpty == false
+                && !parent.compact && !parent.autoHeight
+            if annotationEnabled, let actions = parent.annotationActions {
+                let popover = AnnotationPopoverController(actions: actions)
+                annotationPopover = popover
+                textView.annotationInteractionEnabled = true
+                textView.onAddAnnotation = { [weak self] in self?.beginAnnotationComposer() }
+                textView.onHighlightSelection = { [weak self] in self?.highlightCurrentSelection() }
+                textView.onOpenAnnotationMarks = { [weak self] marks in self?.openAnnotationViewer(marks: marks) }
+                textView.onEditAnnotation = { [weak self] mark in self?.editAnnotationMark(mark) }
+                textView.onOpenAnnotation = { [weak self] id in
+                    self?.annotationPopover?.actions.openAnnotation?(id)
+                    self?.annotationPopover?.hide()
+                }
+                if actions.relinkAnnotation != nil {
+                    textView.onRelinkAnnotation = { [weak self] id in self?.relinkPendingAnnotation(id: id) }
+                } else {
+                    textView.onRelinkAnnotation = nil
+                }
+                textView.onEditorMouseDown = { [weak self] in self?.dismissAnnotationPopoverOnEditorMouseDown() }
+                textView.onSelectionFinished = { [weak self] in self?.annotationSelectionFinished() }
+            } else {
+                annotationPopover = nil
+                textView.annotationInteractionEnabled = false
+                textView.onAddAnnotation = nil
+                textView.onHighlightSelection = nil
+                textView.onOpenAnnotationMarks = nil
+                textView.onEditAnnotation = nil
+                textView.onOpenAnnotation = nil
+                textView.onRelinkAnnotation = nil
+                textView.onEditorMouseDown = nil
+                textView.onSelectionFinished = nil
+            }
         }
 
         func attach(textView: EditorTextView, scrollView: NSScrollView) {
@@ -4095,13 +4542,168 @@ struct NoteEditorView: NSViewRepresentable {
             observeViewport(scrollView: scrollView)
         }
 
+        // MARK: - 选区批注（issue #121）
+
+        /// 批注条目（ID / 正文 / 定位状态）变了就重排：只改正文不改锚点时 snapshots 比不出来。
+        func syncAnnotationItems() {
+            guard lastAnnotationItems != parent.annotationItems else { return }
+            lastAnnotationItems = parent.annotationItems
+            restyle(force: true)
+        }
+
+        /// 以编辑器当前 noteID、真实选区和当前正文快照采锚点；不遍历窗口猜选区。
+        private func captureAnnotationSelection() -> AnnotationSelection? {
+            guard let textView, let sourceId = parent.annotationSourceId, !sourceId.isEmpty,
+                  !textView.hasMarkedText(), !textView.isComposingText else { return nil }
+            return AnnotationSelection.capture(
+                text: textView.string,
+                range: textView.selectedRange(),
+                sourceId: sourceId,
+                sourceTitle: parent.annotationSourceTitle
+            )
+        }
+
+        private func annotationGeometry(
+            for range: NSRange
+        ) -> (anchor: NSRect, viewport: CGFloat, visible: NSRect) {
+            let fallbackVisible = NSScreen.main?.visibleFrame
+                ?? NSRect(x: 0, y: 0, width: 1280, height: 800)
+            guard let textView else {
+                return (.zero, 320, fallbackVisible)
+            }
+            let viewRect = textView.annotationSelectionRect(for: range)
+                ?? textView.visibleRect
+            let windowRect = textView.convert(viewRect, to: nil)
+            let screenRect = textView.window?.convertToScreen(windowRect) ?? windowRect
+            let visible = textView.window?.screen?.visibleFrame ?? fallbackVisible
+            let viewport = textView.enclosingScrollView?.contentView.bounds.width ?? textView.viewportWidth
+            return (screenRect, max(1, viewport), visible)
+        }
+
+        private func annotationSelectionFinished() {
+            guard let popover = annotationPopover else { return }
+            guard let selection = captureAnnotationSelection() else {
+                if popover.mode == .toolbar { popover.hide() }
+                return
+            }
+            let geometry = annotationGeometry(for: selection.range)
+            annotationAnchorRange = selection.range
+            popover.showToolbar(
+                selection: selection,
+                anchorRect: geometry.anchor,
+                viewportWidth: geometry.viewport,
+                visibleFrame: geometry.visible,
+                returnFocus: textView
+            )
+        }
+
+        private func beginAnnotationComposer() {
+            guard let popover = annotationPopover, let selection = captureAnnotationSelection() else { return }
+            let geometry = annotationGeometry(for: selection.range)
+            annotationAnchorRange = selection.range
+            popover.beginComposer(
+                target: .new(selection.anchor),
+                initialText: "",
+                anchorRect: geometry.anchor,
+                viewportWidth: geometry.viewport,
+                visibleFrame: geometry.visible,
+                returnFocus: textView
+            )
+        }
+
+        private func highlightCurrentSelection() {
+            guard let popover = annotationPopover, let selection = captureAnnotationSelection() else { return }
+            let geometry = annotationGeometry(for: selection.range)
+            annotationAnchorRange = selection.range
+            popover.showToolbar(
+                selection: selection,
+                anchorRect: geometry.anchor,
+                viewportWidth: geometry.viewport,
+                visibleFrame: geometry.visible,
+                returnFocus: textView
+            )
+            _ = popover.performHighlight()
+        }
+
+        private func openAnnotationViewer(marks: [EditorAnnotationMark]) {
+            guard let popover = annotationPopover, let first = marks.first else { return }
+            let geometry = annotationGeometry(for: first.range)
+            annotationAnchorRange = first.range
+            popover.showViewer(
+                marks: marks,
+                anchorRect: geometry.anchor,
+                viewportWidth: geometry.viewport,
+                visibleFrame: geometry.visible,
+                returnFocus: textView
+            )
+        }
+
+        private func editAnnotationMark(_ mark: EditorAnnotationMark) {
+            guard let popover = annotationPopover else { return }
+            let geometry = annotationGeometry(for: mark.range)
+            annotationAnchorRange = mark.range
+            popover.editExisting(
+                mark,
+                anchorRect: geometry.anchor,
+                viewportWidth: geometry.viewport,
+                visibleFrame: geometry.visible,
+                returnFocus: textView
+            )
+        }
+
+        private func relinkPendingAnnotation(id: String) {
+            guard let popover = annotationPopover,
+                  let selection = captureAnnotationSelection() else { return }
+            _ = popover.relink(annotationId: id, to: selection.anchor)
+        }
+
+        private func dismissAnnotationPopoverOnEditorMouseDown() {
+            guard let popover = annotationPopover, popover.mode != .hidden else { return }
+            if popover.mode == .composer {
+                popover.stashAndHide()
+            } else {
+                popover.hide()
+            }
+            annotationAnchorRange = nil
+        }
+
+        private func annotationEditorDidScroll() {
+            guard let popover = annotationPopover, popover.mode != .hidden else { return }
+            guard let textView, let range = annotationAnchorRange,
+                  let viewRect = textView.annotationSelectionRect(for: range),
+                  viewRect.intersects(textView.visibleRect) else {
+                popover.editorDidScroll(anchorRect: nil)
+                return
+            }
+            let geometry = annotationGeometry(for: range)
+            popover.editorDidScroll(anchorRect: geometry.anchor)
+        }
+
+        private func annotationSelectionDidChange() {
+            guard let popover = annotationPopover else { return }
+            switch popover.mode {
+            case .toolbar:
+                guard let current = captureAnnotationSelection(),
+                      let shown = popover.selection,
+                      current.sourceId == shown.sourceId,
+                      current.range == shown.range else {
+                    popover.hide()
+                    return
+                }
+            case .viewer:
+                popover.hide()
+            case .composer, .hidden:
+                break
+            }
+        }
+
         // MARK: 视图位置（issue #71 返回 / 前进）
 
         /// 监听 clipView 的 bounds：`NSTextView` 是 documentView，自己不动，滚动是 clipView 在变。
         private func observeViewport(scrollView: NSScrollView) {
             if let viewportObserver { NotificationCenter.default.removeObserver(viewportObserver) }
             viewportObserver = nil
-            guard parent.onViewportChange != nil else { return }
+            guard parent.onViewportChange != nil || annotationPopover != nil else { return }
             let clip = scrollView.contentView
             clip.postsBoundsChangedNotifications = true
             viewportObserver = NotificationCenter.default.addObserver(
@@ -4110,6 +4712,7 @@ struct NoteEditorView: NSViewRepresentable {
                 queue: .main
             ) { [weak self] _ in
                 self?.scheduleViewportReport()
+                self?.annotationEditorDidScroll()
             }
         }
 
@@ -4610,10 +5213,21 @@ struct NoteEditorView: NSViewRepresentable {
         }
 
         func dismissCompletion() -> Bool {
-            guard completion.isVisible else { return false }
-            completion.hide()
-            parent.onCompletionVisibilityChange?(false)
-            return true
+            var handled = false
+            if let popover = annotationPopover, popover.mode != .hidden {
+                if popover.mode == .composer {
+                    popover.escape()
+                } else {
+                    popover.hide()
+                }
+                handled = true
+            }
+            if completion.isVisible {
+                completion.hide()
+                parent.onCompletionVisibilityChange?(false)
+                handled = true
+            }
+            return handled
         }
 
         // MARK: 样式
@@ -4794,12 +5408,27 @@ struct NoteEditorView: NSViewRepresentable {
             } : []
             textView.externalLinks = spans.externalLinks
             textView.mentionRanges = parent.mentions.map(\.range)
-            // 批注高亮（issue #120）：按当前正文定位锚点；失锚不画；组字期间由
+            // 批注高亮（issue #120 / #121）：按当前正文定位锚点；失锚不画；组字期间由
             // `refreshDecorationsDuringComposition` 清空，组字结束的补排在这里恢复。
             textView.annotationAnchors = parent.annotationAnchors
-            textView.annotationRanges = AnnotationHighlights.ranges(
-                anchors: parent.annotationAnchors, in: text, isComposing: false
-            )
+            textView.annotationInteractionEnabled = parent.annotationActions != nil
+                && parent.annotationSourceId?.isEmpty == false
+                && !parent.compact && !parent.autoHeight
+            let annotationItems = parent.annotationItems
+            if annotationItems.isEmpty {
+                textView.annotationPendingItems = []
+                textView.annotationMarks = AnnotationMarks.marks(
+                    anchors: parent.annotationAnchors, in: text, isComposing: false
+                )
+            } else {
+                textView.annotationPendingItems = annotationItems.filter {
+                    !$0.placement.isSourceDeleted && $0.anchor.resolvedRange(in: text) == nil
+                }
+                textView.annotationMarks = AnnotationMarks.marks(
+                    items: annotationItems, in: text, isComposing: false
+                )
+            }
+            textView.annotationRanges = textView.annotationMarks.map(\.range)
             // 自绘插入点与选区（issue #79 P2b）：重排后几何变了，接管状态要重算。
             textView.refreshTableCaretState()
         }
@@ -5757,6 +6386,7 @@ struct NoteEditorView: NSViewRepresentable {
         func textViewDidChangeSelection(_ notification: Notification) {
             // 插入点不许停在压宽的标记里：先吸附，再按吸附后的段落决定「哪一段露源码」（issue #61）。
             snapSelectionToCollapsedPrefix()
+            annotationSelectionDidChange()
             // 光标移动要重算「哪一段露源码」，但不能重排全篇（否则滚动会跳）。
             refreshSyntaxMarksForCaret()
             // 自绘插入点与选区（issue #79 P2b）：几何不变，但要重算接管状态并重置闪烁相位。

@@ -75,6 +75,7 @@ enum DebugCapture {
         "other-demo", "other-untagged", "other-tag",
         "annotation-demo", "annotation-by-source", "annotation-pending", "annotation-tag",
         "annotation-open", "annotation-search", "module-annotation",
+        "annotation-flow-demo",
         // 这个场景本身不写 vault 与库（只开设置窗、只读网络），但验收取证一律在沙箱里跑：
         // 把它也登记进同一道闸，白名单才不用逐行判「写不写」——issue #70 就是漏了这次判断。
         "websearch-demo",
@@ -527,6 +528,15 @@ enum DebugCapture {
                 app.applyScope(.annotation(.all))
                 app.searchQuery = "笔记"
                 if let first = app.visibleSummaries().first { app.select(first.id) }
+            // issue #121 交互自测场景：只有一篇干净原文与一篇切换用笔记，批注/高亮全部由
+            // `SILVICS_SELFTEST=annotation` 用真实 EditorTextView + 菜单/键盘事件做出来。
+            case "annotation-flow-demo":
+                seedAnnotationFlowDemo(app)
+                app.selectModule(.notes)
+                app.applyScope(.note(.all))
+                if let source = app.summaries.first(where: { $0.title == annotationFlowTitle }) {
+                    app.select(source.id)
+                }
             case "journal": app.selectModule(.journal); app.applyScope(.journal(.all))
             case "clips", "clip-unread": app.selectModule(.clips); app.applyScope(.clip(.unread))
             case "clips-demo":
@@ -2557,6 +2567,63 @@ enum DebugCapture {
         }
     }
 
+    // MARK: - issue #121 选区批注交互自测
+
+    static let annotationFlowTitle = "选区批注交互自测原文"
+    static let annotationFlowOtherTitle = "切换用另一篇笔记"
+    static let annotationFlowQuote = "被选中的文字在这里"
+    static let annotationFlowOtherQuote = "另一段可高亮的文字"
+    static let annotationFlowToken = "集成唯一词121"
+    static let annotationFlowClipTitle = "选区批注自测只读剪藏"
+    static let annotationFlowClipQuote = "只读剪藏里可拖选的文字"
+    static let annotationFlowClipBody = """
+    第一段：只读剪藏正文不写回。
+
+    第二段：只读剪藏里可拖选的文字，用来拍选区工具栏。
+
+    第三段：结束。
+    """
+    static let annotationFlowBody = """
+    第一段：这段用来确认浮层不改变阅读位置。
+
+    第二段：被选中的文字在这里，用来走完选区、浮层与保存。
+
+    第三段：另一段可高亮的文字，在里面。
+
+    最后一段。
+    """
+
+    /// 仅取证：批注交互自测的干净原文。**不预置任何批注或高亮**，所有记录由自测真实操作产生。
+    /// 另备一篇只读剪藏，用来补拍只读区选区工具栏。
+    @MainActor
+    private static func seedAnnotationFlowDemo(_ app: AppState) {
+        if !app.summaries.contains(where: { $0.title == annotationFlowTitle }) {
+            var source = Note.draft(title: annotationFlowTitle)
+            source.body = annotationFlowBody
+            _ = try? app.repo.save(source)
+        }
+        if !app.summaries.contains(where: { $0.title == annotationFlowOtherTitle }) {
+            var other = Note.draft(title: annotationFlowOtherTitle)
+            other.body = "切到这篇再切回去，验证重新打开后批注与高亮还在。"
+            _ = try? app.repo.save(other)
+        }
+        if !app.clipSummaries.contains(where: { $0.title.hasPrefix(annotationFlowClipTitle) }) {
+            let draft = ClipDraft(
+                url: "https://example.com/annotation-flow-readonly-clip",
+                title: annotationFlowClipTitle,
+                sourceTitle: annotationFlowClipTitle,
+                site: "自测",
+                body: annotationFlowClipBody,
+                summary: "只读剪藏选区工具栏自测。",
+                status: .unread,
+                aiState: .done
+            )
+            _ = try? app.repo.createClip(draft)
+            app.refreshClips()
+        }
+        app.loadAll()
+    }
+
     /// 仅取证：`SILVICS_SHOW=annotation-*` 的批注演示数据（issue #120）。
     ///
     /// 一篇原文 + 三条批注（正文带标签、纯高亮、重复段落按上下文定位），
@@ -3430,6 +3497,7 @@ enum DebugCapture {
         case "refined": runRefinedWindowSelfTest(app)
         case "refined-on": runRefinedToggleSelfTest(app)
         case "refined-panel": runRefinedPanelSelfTest(app)
+        case "annotation": runAnnotationFlowSelfTest(app)
         case "issue71-tab": runIssue71TabSelfTest(app)
         case "issue71-history": runIssue71HistorySelfTest(app)
         case "issue91": runIssue91SelfTest(app)
@@ -6403,6 +6471,577 @@ enum DebugCapture {
             try? await Task.sleep(nanoseconds: 1_000_000_000)
             log("点之后 当前=\(app.current?.title ?? "nil") 状态=\(app.statusMessage ?? "-")")
             capture("ai-link-after")
+        }
+    }
+
+    /// `SILVICS_SELFTEST=annotation`：真实交互自测（issue #121）。
+    ///
+    /// 配 `SILVICS_SHOW=annotation-flow-demo` 在全新沙箱里运行：原文里**没有预置批注**。
+    /// 自测用真实 `EditorTextView` 的选区与鼠标松开事件打开选区浮层，用主菜单「添加批注…」
+    /// 与输入框真实 `keyDown`（Enter 换行、Esc 暂存、⌘↩ 保存）走完草稿、保存、重新打开同一选区、
+    /// 高亮、切换笔记再回来看持久化，最后在批注模块检索刚写的唯一词。只有沙箱闸放行时才会跑。
+    @MainActor
+    private static func runAnnotationFlowSelfTest(_ app: AppState, after delay: TimeInterval = 3.2) {
+        @MainActor func log(_ line: String) { DebugLog.write("[annotation] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            var failures: [String] = []
+            @MainActor func check(_ ok: Bool, _ name: String, _ detail: String = "") {
+                if ok {
+                    log("\(name)=通过\(detail.isEmpty ? "" : " \(detail)")")
+                } else {
+                    failures.append(name)
+                    log("\(name)=不通过\(detail.isEmpty ? "" : " \(detail)")")
+                }
+            }
+            @MainActor func mainWindow() -> NSWindow? {
+                NSApp.windows.first {
+                    $0.isVisible && $0.contentView != nil && $0.level == .normal
+                        && !($0 is AnnotationFloatingPanel)
+                }
+            }
+            @MainActor func editors(in window: NSWindow) -> [EditorTextView] {
+                var all: [EditorTextView] = []
+                if let root = window.contentView { collectEditorTextViews(in: root, into: &all) }
+                return all
+            }
+            @MainActor func findSourceEditor(in window: NSWindow) -> EditorTextView? {
+                editors(in: window).first { $0.string == annotationFlowBody && $0.isEditable }
+                    ?? editors(in: window).first { $0.string.contains(annotationFlowQuote) && $0.isEditable }
+            }
+            @MainActor func activePanel() -> AnnotationFloatingPanel? {
+                NSApp.windows.compactMap { $0 as? AnnotationFloatingPanel }.first { $0.isVisible }
+            }
+            @MainActor func findComposer(_ view: NSView?) -> AnnotationComposerTextView? {
+                guard let view else { return nil }
+                if let text = view as? AnnotationComposerTextView { return text }
+                for sub in view.subviews {
+                    if let found = findComposer(sub) { return found }
+                }
+                return nil
+            }
+            @MainActor func popover(for editor: EditorTextView) -> AnnotationPopoverController? {
+                (editor.delegate as? NoteEditorView.Coordinator)?.annotationPopover
+            }
+            @MainActor func mouseDown(_ editor: EditorTextView, in window: NSWindow, at point: NSPoint) -> Bool {
+                guard let event = NSEvent.mouseEvent(
+                    with: .leftMouseDown,
+                    location: editor.convert(point, to: nil),
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                ) else { return false }
+                editor.mouseDown(with: event)
+                return true
+            }
+            @MainActor func mouseUp(_ editor: EditorTextView, in window: NSWindow, at point: NSPoint) -> Bool {
+                guard let event = NSEvent.mouseEvent(
+                    with: .leftMouseUp,
+                    location: editor.convert(point, to: nil),
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                ) else { return false }
+                editor.mouseUp(with: event)
+                return true
+            }
+            func wait(_ seconds: TimeInterval) async {
+                try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+            }
+            @MainActor func waitUntil(_ timeout: TimeInterval = 2.0, _ condition: () -> Bool) async -> Bool {
+                let deadline = Date().addingTimeInterval(timeout)
+                while Date() < deadline {
+                    if condition() { return true }
+                    try? await Task.sleep(nanoseconds: 30_000_000)
+                }
+                return condition()
+            }
+            @MainActor func selectionHitPoint(_ editor: EditorTextView, range: NSRange) -> NSPoint? {
+                guard range.length > 0 else { return nil }
+                let midChar = NSRange(location: range.location + range.length / 2, length: 1)
+                guard let rect = editor.annotationSelectionRect(for: midChar)
+                    ?? editor.annotationSelectionRect(for: range)
+                else { return nil }
+                let candidates = [
+                    NSPoint(x: rect.midX, y: rect.midY),
+                    NSPoint(x: rect.minX + rect.width * 0.35, y: rect.midY),
+                    NSPoint(x: rect.minX + rect.width * 0.65, y: rect.midY),
+                    NSPoint(x: rect.midX, y: rect.minY + rect.height * 0.35),
+                    NSPoint(x: rect.midX, y: rect.minY + rect.height * 0.65),
+                ]
+                for point in candidates {
+                    let index = editor.characterIndexForInsertion(at: point)
+                    if index >= range.location && index < NSMaxRange(range) { return point }
+                }
+                // 自测里重建/重排后 TextKit 片段矩形可能还没跟当前命中测试对齐：
+                // 在选区矩形周围扫一遍，找真正命中选中文字范围内的点（真实点击仍由 AppKit 命中）。
+                let dxs = [0, -12, 12, -24, 24, -40, 40]
+                let dys = [0, -14, 14, -28, 28, -42, 42]
+                for dy in dys {
+                    for dx in dxs {
+                        let point = NSPoint(x: rect.midX + CGFloat(dx), y: rect.midY + CGFloat(dy))
+                        let index = editor.characterIndexForInsertion(at: point)
+                        if index >= range.location && index < NSMaxRange(range) {
+                            log("选区命中点回退：range=\(NSStringFromRange(range)) rect=\(NSStringFromRect(rect)) 点=\(Int(point.x)),\(Int(point.y)) 命中=\(index)")
+                            return point
+                        }
+                    }
+                }
+                let hits = candidates.map { "\(Int($0.x)),\(Int($0.y))->\(editor.characterIndexForInsertion(at: $0))" }
+                log("选区命中点为空：range=\(NSStringFromRange(range)) rect=\(NSStringFromRect(rect)) 候选=\(hits) 选区=\(NSStringFromRange(editor.selectedRange()))")
+                return nil
+            }
+            @MainActor func contextMenuAction(
+                _ title: String,
+                editor: EditorTextView,
+                in window: NSWindow,
+                range: NSRange
+            ) async -> Bool {
+                guard let point = selectionHitPoint(editor, range: range) else {
+                    log("右键菜单取不到选区内的命中点：\(NSStringFromRange(range))")
+                    return false
+                }
+                guard let event = NSEvent.mouseEvent(
+                    with: .rightMouseDown,
+                    location: editor.convert(point, to: nil),
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                ) else { return false }
+                var lastTitles: [String] = []
+                for attempt in 0..<8 {
+                    if editor.selectedRange() != range { editor.setSelectedRange(range) }
+                    if let menu = editor.menu(for: event) {
+                        lastTitles = menu.items.map(\.title)
+                        if let item = menu.items.first(where: { $0.title == title }),
+                           let action = item.action {
+                            let ok = NSApp.sendAction(action, to: item.target ?? editor, from: item)
+                            log("菜单动作=\(title) 方式=右键菜单 action=\(NSStringFromSelector(action))")
+                            return ok
+                        }
+                    }
+                    if attempt == 7 {
+                        let viewPoint = editor.convert(event.locationInWindow, from: nil)
+                        let hitIndex = editor.characterIndexForInsertion(at: viewPoint)
+                        log("右键菜单缺少「\(title)」：选区=\(NSStringFromRange(editor.selectedRange())) 期望=\(NSStringFromRange(range)) 命中=\(hitIndex) 可交互=\(editor.annotationInteractionEnabled) 可批注=\(editor.canAddAnnotationFromSelection) 可高亮=\(editor.canHighlightSelection) 项=\(lastTitles)")
+                    }
+                    try? await Task.sleep(nanoseconds: 50_000_000)
+                }
+                return false
+            }
+            @MainActor func mouseUp(_ editor: EditorTextView, in window: NSWindow, range: NSRange) -> Bool {
+                guard let rect = editor.annotationSelectionRect(for: range) else { return false }
+                let point = NSPoint(x: rect.midX, y: rect.midY)
+                guard let event = NSEvent.mouseEvent(
+                    with: .leftMouseUp,
+                    location: editor.convert(point, to: nil),
+                    modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber,
+                    context: nil,
+                    eventNumber: 1,
+                    clickCount: 1,
+                    pressure: 1
+                ) else { return false }
+                editor.mouseUp(with: event)
+                return true
+            }
+            @MainActor func key(_ chars: String, _ code: UInt16, _ flags: NSEvent.ModifierFlags, window: NSWindow?) -> NSEvent? {
+                NSEvent.keyEvent(
+                    with: .keyDown, location: .zero, modifierFlags: flags,
+                    timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window?.windowNumber ?? 0, context: nil,
+                    characters: chars, charactersIgnoringModifiers: chars,
+                    isARepeat: false, keyCode: code
+                )
+            }
+
+            // 一、环境与初始状态：必须在沙箱里、干净原文、没有预置批注。
+            log("场景=annotation-flow-demo 沙箱=\(demoWritesAllowed(app) ? "通过" : "未通过")")
+            NSApp.activate(ignoringOtherApps: true)
+            guard let source = app.summaries.first(where: { $0.title == annotationFlowTitle }),
+                  let other = app.summaries.first(where: { $0.title == annotationFlowOtherTitle })
+            else {
+                log("判定=不通过 缺少演示原文（先设 SILVICS_SHOW=annotation-flow-demo）")
+                fflush(stdout)
+                return
+            }
+            app.selectModule(.notes)
+            app.applyScope(.note(.all))
+            app.select(source.id)
+            await wait(0.8)
+            guard let window = mainWindow(), let editor = findSourceEditor(in: window) else {
+                log("判定=不通过 找不到原文 EditorTextView")
+                fflush(stdout)
+                return
+            }
+            let initialNotes = (try? app.repo.annotations().count) ?? -1
+            check(initialNotes == 0, "初始无预置批注", "条数=\(initialNotes)")
+            // 批注模块下 ⌘N 的菜单标题也叫「添加批注…」（AppState.newInActiveModuleTitle），
+            // 与选区命令同名；按 ⌥⌘B 键等价区分，不拿同名的新建项误判。
+            @MainActor func findMenuCommand(title: String, keyEquivalent: String?, in menu: NSMenu) -> NSMenuItem? {
+                for item in menu.items {
+                    if item.title == title, keyEquivalent == nil || item.keyEquivalent == keyEquivalent {
+                        return item
+                    }
+                    if let submenu = item.submenu,
+                       let found = findMenuCommand(title: title, keyEquivalent: keyEquivalent, in: submenu) {
+                        return found
+                    }
+                }
+                return nil
+            }
+            let menuReady = await waitUntil(3.0) {
+                guard let main = NSApp.mainMenu,
+                      let item = findMenuCommand(title: "添加批注…", keyEquivalent: "b", in: main)
+                else { return false }
+                return item.keyEquivalentModifierMask.contains([.command, .option])
+            }
+            let annotateItem = NSApp.mainMenu.flatMap {
+                findMenuCommand(title: "添加批注…", keyEquivalent: "b", in: $0)
+            }
+            let highlightItem = NSApp.mainMenu.flatMap {
+                findMenuCommand(title: "高亮所选", keyEquivalent: nil, in: $0)
+            }
+            let menuHasAnnotate = annotateItem != nil
+            let menuHasHighlight = highlightItem != nil
+            let shortcutOK = annotateItem?.keyEquivalent == "b"
+                && annotateItem?.keyEquivalentModifierMask.contains([.command, .option]) == true
+            check(menuReady && menuHasAnnotate && menuHasHighlight && shortcutOK, "主菜单入口",
+                  "添加批注=\(menuHasAnnotate) 高亮所选=\(menuHasHighlight) ⌥⌘B=\(shortcutOK) 键等价=\(annotateItem?.keyEquivalent ?? "nil") 修饰键=\(annotateItem?.keyEquivalentModifierMask.rawValue ?? 0)")
+
+            // 二、真实 EditorTextView 选区 + 真实松开鼠标事件 → 选区浮层出现，不抢焦点、不动位置。
+            let body = annotationFlowBody
+            let quoteRange = (body as NSString).range(of: annotationFlowQuote)
+            guard quoteRange.location != NSNotFound,
+                  let selection = AnnotationSelection.capture(
+                      text: body, range: quoteRange, sourceId: source.id, sourceTitle: source.title
+                  )
+            else {
+                log("判定=不通过 原文里找不到选区夹具")
+                fflush(stdout)
+                return
+            }
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            let scrollBefore = editor.enclosingScrollView?.contentView.bounds.origin ?? .zero
+            editor.setSelectedRange(quoteRange)
+            let sentMouseUp = mouseUp(editor, in: window, range: quoteRange)
+            let toolbarShown = await waitUntil {
+                activePanel() != nil && (activePanel()?.frame.height ?? 0) <= AnnotationPopoverLayout.toolbarSize.height + 2
+            }
+            check(sentMouseUp && toolbarShown, "选区浮层出现",
+                  "选区=\(NSStringFromRange(editor.selectedRange())) 面板高=\(activePanel()?.frame.height ?? -1)")
+            check(window.firstResponder === editor, "浮层不抢焦点", "第一响应者=\(String(describing: window.firstResponder.map { type(of: $0) }))")
+            let scrollAfter = editor.enclosingScrollView?.contentView.bounds.origin ?? .zero
+            check(scrollAfter == scrollBefore, "显示浮层不改阅读位置", "滚动=\(scrollAfter)")
+            if path != nil { capture("annotation-01-toolbar") }
+
+            // 三、主菜单「添加批注…」→ 就地输入框自动聚焦；输入草稿后 Esc 收起，storage 保留草稿。
+            let annotateMenu = await contextMenuAction("添加批注…", editor: editor, in: window, range: quoteRange)
+            let openedComposer = await waitUntil {
+                activePanel().flatMap { findComposer($0.contentView) } != nil
+            }
+            guard annotateMenu, openedComposer,
+                  let panel = activePanel(),
+                  let composer = findComposer(panel.contentView)
+            else {
+                log("判定=不通过 右键菜单「添加批注…」没打开就地输入框")
+                fflush(stdout)
+                return
+            }
+            let focused = await waitUntil { composer.window?.firstResponder === composer }
+            check(focused, "输入框自动聚焦", "第一响应者=\(String(describing: composer.window?.firstResponder.map { type(of: $0) }))")
+            // 输入前：空态占位 + 保存禁用；独立浮层与主窗各拍一张（captureAll 自动编号）。
+            await wait(0.35)
+            activePanel()?.contentView?.layoutSubtreeIfNeeded()
+            let firstPopover = popover(for: editor)
+            check(firstPopover?.mode == .composer && composer.string.isEmpty, "输入框空态", "内容=\(composer.string.debugDescription)")
+            check(firstPopover?.canSaveCurrentDraft == false, "空态禁用保存", "可保存=\(firstPopover?.canSaveCurrentDraft ?? true)")
+            let emptyPanelSize = activePanel()?.frame.size ?? .zero
+            check(abs(emptyPanelSize.width - AnnotationPopoverLayout.composerWidth) < 2
+                    && abs(emptyPanelSize.height - AnnotationPopoverLayout.composerCompactHeight) < 2,
+                  "输入框紧凑尺寸", "尺寸=\(Int(emptyPanelSize.width))x\(Int(emptyPanelSize.height))")
+            if path != nil { capture("annotation-02-composer-empty") }
+            composer.insertText("临时草稿", replacementRange: composer.selectedRange())
+            await wait(0.15)
+            if let esc = key("\u{1b}", 53, [], window: composer.window) {
+                composer.keyDown(with: esc)
+            }
+            await wait(0.25)
+            let draftRestored = app.restoreAnnotationDraft(for: selection.anchor)?.body
+            let countAfterEsc = (try? app.repo.annotations().count) ?? -1
+            check(activePanel() == nil, "Esc 收起输入框")
+            check(draftRestored == "临时草稿", "Esc 保留本地草稿", "草稿=\(draftRestored ?? "nil")")
+            check(countAfterEsc == 0, "打开/取消/暂存不建记录", "条数=\(countAfterEsc)")
+
+            // 四、重新打开同一选区 → 恢复草稿 → Enter 换行 → ⌘↩ 保存到真实存储。
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor)
+            editor.setSelectedRange(quoteRange)
+            let reopenMenu = await contextMenuAction("添加批注…", editor: editor, in: window, range: quoteRange)
+            let reopened = await waitUntil {
+                activePanel().flatMap { findComposer($0.contentView) } != nil
+            }
+            guard reopenMenu, reopened, let composer2 = activePanel().flatMap({ findComposer($0.contentView) }) else {
+                log("判定=不通过 重新打开输入框失败")
+                fflush(stdout)
+                return
+            }
+            await wait(0.25)
+            check(composer2.string == "临时草稿", "重新打开恢复草稿", "内容=\(composer2.string.debugDescription)")
+            let titleLine = "第一句自测标题。正文\(annotationFlowToken)"
+            composer2.setSelectedRange(NSRange(location: 0, length: (composer2.string as NSString).length))
+            composer2.insertText(titleLine, replacementRange: composer2.selectedRange())
+            await wait(0.15)
+            check(composer2.string == titleLine, "真实输入落到输入框",
+                  "输入=\(composer2.string.debugDescription)")
+            if let ret = key("\r", 36, [], window: composer2.window) {
+                composer2.keyDown(with: ret)
+            }
+            await wait(0.15)
+            let afterReturn = composer2.string
+            let expectedAfterReturn = titleLine + "\n"
+            check(afterReturn == expectedAfterReturn, "Enter 只在原文本末尾新增换行",
+                  "换行前长度=\(titleLine.count) 换行后=\(afterReturn.debugDescription)")
+            let secondLine = "第二行 [[自测目标]] #自测标签"
+            composer2.insertText(secondLine, replacementRange: composer2.selectedRange())
+            await wait(0.18)
+            let expectedBody = expectedAfterReturn + secondLine
+            check(composer2.string == expectedBody, "第二行接在换行之后",
+                  "输入框内容=\(composer2.string.debugDescription)")
+            // 正式保存前：两行含双链/标签、保存可用；再拍展开态与收起。
+            let secondPopover = popover(for: editor)
+            check(secondPopover?.canSaveCurrentDraft == true,
+                  "输入两行后保存可用", "可保存=\(secondPopover?.canSaveCurrentDraft ?? false) 内容=\(composer2.string.debugDescription)")
+            await wait(0.3)
+            activePanel()?.contentView?.layoutSubtreeIfNeeded()
+            if path != nil { capture("annotation-03-composer-filled") }
+            secondPopover?.toggleExpanded()
+            await wait(0.35)
+            activePanel()?.contentView?.layoutSubtreeIfNeeded()
+            let expandedSize = activePanel()?.frame.size ?? .zero
+            check(secondPopover?.isExpanded == true
+                    && expandedSize.height > emptyPanelSize.height + 20,
+                  "输入框可展开", "尺寸=\(Int(expandedSize.width))x\(Int(expandedSize.height))")
+            if path != nil { capture("annotation-04-composer-expanded") }
+            secondPopover?.toggleExpanded()
+            await wait(0.3)
+            let collapsedSize = activePanel()?.frame.size ?? .zero
+            check(secondPopover?.isExpanded == false
+                    && abs(collapsedSize.height - AnnotationPopoverLayout.composerCompactHeight) < 2,
+                  "输入框收起回紧凑高度", "尺寸=\(Int(collapsedSize.width))x\(Int(collapsedSize.height)) 内容=\(composer2.string.debugDescription)")
+            if let save = key("\r", 36, [.command], window: composer2.window) {
+                composer2.keyDown(with: save)
+            }
+            let savedOnce = await waitUntil { (try? app.repo.annotations().count) == 1 && activePanel() == nil }
+            let savedNotes = (try? app.repo.annotations()) ?? []
+            let first = savedNotes.first
+            check(savedOnce && first != nil, "⌘↩ 保存成功并收起", "条数=\(savedNotes.count)")
+            check(first?.title == "第一句自测标题", "首句定标题", "标题=\(first?.title ?? "nil")")
+            check(first?.body == expectedBody, "保存正文保留 Markdown/双链/标签",
+                  "正文=\(first?.body.debugDescription ?? "nil")")
+            check(first?.annotationAnchor?.quote == annotationFlowQuote, "锚点取当前选区",
+                  "引文=\(first?.annotationAnchor?.quote ?? "nil") 位置=\(first?.annotationAnchor?.location ?? -1)")
+            check((try? app.repo.note(id: source.id))?.body == body, "批注不改原文")
+            let draftAfterSave = app.restoreAnnotationDraft(for: selection.anchor)
+            check(draftAfterSave == nil, "保存成功清掉可恢复草稿")
+            if let id = first?.id {
+                let file = app.repo.vaultURL.appendingPathComponent("annotations/\(id).md")
+                check(FileManager.default.fileExists(atPath: file.path), "批注落 vault", "路径=\(file.lastPathComponent)")
+            }
+            let marksShown = await waitUntil { findSourceEditor(in: window)?.annotationMarks.count == 1 }
+            check(marksShown, "原文立即画高亮", "marks=\(findSourceEditor(in: window)?.annotationMarks.count ?? -1)")
+            if path != nil { capture("annotation-05-saved") }
+
+            // 五、重新打开同一选区写新批注：新输入会话不能命中上次提交标记。
+            guard let editor2 = findSourceEditor(in: window) else {
+                log("判定=不通过 保存后找不到正文编辑器")
+                fflush(stdout)
+                return
+            }
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor2)
+            editor2.setSelectedRange(quoteRange)
+            let secondMenu = await contextMenuAction("添加批注…", editor: editor2, in: window, range: quoteRange)
+            let secondOpened = await waitUntil {
+                activePanel().flatMap { findComposer($0.contentView) } != nil
+            }
+            guard secondMenu, secondOpened, let composer3 = activePanel().flatMap({ findComposer($0.contentView) }) else {
+                log("判定=不通过 重新打开同一选区失败")
+                fflush(stdout)
+                return
+            }
+            await wait(0.25)
+            check(composer3.string.isEmpty, "重新打开同一选区是空输入", "内容=\(composer3.string.debugDescription)")
+            composer3.insertText("第二条自测批注。另写一条。", replacementRange: composer3.selectedRange())
+            await wait(0.15)
+            if let save = key("\r", 36, [.command], window: composer3.window) {
+                composer3.keyDown(with: save)
+            }
+            let savedTwice = await waitUntil { (try? app.repo.annotations().count) == 2 && activePanel() == nil }
+            let notesAfterSecond = (try? app.repo.annotations()) ?? []
+            check(savedTwice, "重新打开后可写第二条", "条数=\(notesAfterSecond.count)")
+            check(Set(notesAfterSecond.map(\.id)).count == 2, "两条批注 ID 不同")
+
+            // 六、另一选区 → 菜单「高亮所选」立即保存纯高亮。
+            guard let editor3 = findSourceEditor(in: window) else {
+                log("判定=不通过 高亮前找不到正文编辑器")
+                fflush(stdout)
+                return
+            }
+            let otherRange = (body as NSString).range(of: annotationFlowOtherQuote)
+            window.makeKeyAndOrderFront(nil)
+            window.makeFirstResponder(editor3)
+            editor3.setSelectedRange(otherRange)
+            _ = mouseUp(editor3, in: window, range: otherRange)
+            await wait(0.25)
+            let highlightMenu = await contextMenuAction("高亮所选", editor: editor3, in: window, range: otherRange)
+            let highlighted = await waitUntil {
+                ((try? app.repo.annotations().count) ?? 0) == 3 && activePanel() == nil
+            }
+            let notesAfterHighlight = (try? app.repo.annotations()) ?? []
+            let pure = notesAfterHighlight.filter(\.isPureHighlight)
+            check(highlightMenu && highlighted, "高亮所选立即保存", "条数=\(notesAfterHighlight.count)")
+            check(pure.count == 1 && pure.first?.annotationAnchor?.quote == annotationFlowOtherQuote,
+                  "纯高亮正文为空并区分", "纯高亮=\(pure.count) 引文=\(pure.first?.annotationAnchor?.quote ?? "nil")")
+            check((try? app.repo.note(id: source.id))?.body == body, "高亮不改原文")
+
+            // 七、切换笔记再打开：批注/高亮仍在，真实编辑器重新画出 3 条标记。
+            app.select(other.id)
+            await wait(0.7)
+            if path != nil { capture("annotation-06-switched") }
+            app.select(source.id)
+            await wait(0.9)
+            guard let reopenedWindow = mainWindow() ?? Optional(window),
+                  let reopenedEditor = findSourceEditor(in: reopenedWindow)
+            else {
+                log("判定=不通过 切换回来找不到正文编辑器")
+                fflush(stdout)
+                return
+            }
+            let reopenedBody = reopenedEditor.string
+            let marksRestored = await waitUntil { reopenedEditor.annotationMarks.count == 3 }
+            check(reopenedBody == body, "切换回来原文不变")
+            check(marksRestored, "重新打开画出 3 条标记",
+                  "marks=\(reopenedEditor.annotationMarks.count) 纯高亮=\(reopenedEditor.annotationMarks.filter(\.isPureHighlight).count)")
+            if path != nil { capture("annotation-07-reopened") }
+
+            // 七之二、点批注左缘 2 pt 标记（真实 mouseDown + mouseUp）：重叠两条全部列出。
+            let overlapping = Dictionary(grouping: reopenedEditor.annotationMarks, by: { $0.anchor.quote })
+                .values.first(where: { $0.count > 1 })
+            if let mark = overlapping?.first,
+               let marker = reopenedEditor.annotationMarkerRects(for: mark).first {
+                reopenedWindow.makeKeyAndOrderFront(nil)
+                reopenedWindow.makeFirstResponder(reopenedEditor)
+                reopenedEditor.setSelectedRange(NSRange(location: 0, length: 0))
+                let markerPoint = NSPoint(x: marker.midX, y: marker.midY)
+                let sentDown = mouseDown(reopenedEditor, in: reopenedWindow, at: markerPoint)
+                let sentUp = mouseUp(reopenedEditor, in: reopenedWindow, at: markerPoint)
+                let viewerShown = await waitUntil {
+                    activePanel() != nil && popover(for: reopenedEditor)?.mode == .viewer
+                }
+                let viewerCount = popover(for: reopenedEditor)?.viewerMarks.count ?? -1
+                check(sentDown && sentUp && viewerShown && viewerCount == (overlapping?.count ?? -1) && viewerCount >= 2,
+                      "点左缘标记查看重叠批注", "浮层=\(viewerShown ? "显示" : "未显示") 条数=\(viewerCount) 标记=\(NSStringFromRect(marker))")
+                await wait(0.3)
+                activePanel()?.contentView?.layoutSubtreeIfNeeded()
+                if path != nil { capture("annotation-08-viewer") }
+                popover(for: reopenedEditor)?.hide()
+                await wait(0.2)
+            } else {
+                check(false, "点左缘标记查看重叠批注", "找不到重叠标记")
+            }
+
+            // 七之三、只读剪藏阅读版：拖选仍弹选区工具栏，不写正文。
+            if let clip = app.clipSummaries.first(where: { $0.title.hasPrefix(annotationFlowClipTitle) }) {
+                app.selectModule(.clips)
+                app.applyScope(.clip(.all))
+                app.select(clip.id)
+                await wait(0.9)
+                if let clipWindow = mainWindow(),
+                   let clipEditor = editors(in: clipWindow).first(where: {
+                       !$0.isEditable && $0.string.contains(annotationFlowClipQuote)
+                   }) {
+                    let clipRange = (clipEditor.string as NSString).range(of: annotationFlowClipQuote)
+                    clipWindow.makeKeyAndOrderFront(nil)
+                    clipEditor.setSelectedRange(clipRange)
+                    let sentClipUp = mouseUp(clipEditor, in: clipWindow, range: clipRange)
+                    let clipToolbarShown = await waitUntil {
+                        activePanel() != nil && popover(for: clipEditor)?.mode == .toolbar
+                    }
+                    let clipQuote = popover(for: clipEditor)?.selection?.anchor.quote
+                    check(sentClipUp && clipToolbarShown && clipQuote == annotationFlowClipQuote,
+                          "只读剪藏选区弹工具栏", "选区=\(NSStringFromRange(clipRange)) 引文=\(clipQuote ?? "nil")")
+                    check((try? app.repo.note(id: clip.id))?.body == annotationFlowClipBody, "只读剪藏正文未被改写")
+                    await wait(0.3)
+                    activePanel()?.contentView?.layoutSubtreeIfNeeded()
+                    if path != nil { capture("annotation-09-clip-toolbar") }
+                    popover(for: clipEditor)?.hide()
+                    await wait(0.2)
+                } else {
+                    check(false, "只读剪藏选区弹工具栏", "找不到只读剪藏编辑器")
+                }
+            } else {
+                check(false, "只读剪藏选区弹工具栏", "缺少只读剪藏夹具")
+            }
+
+            // 八、批注模块检索刚写的唯一词：搜索不自动切走正在读的笔记；之后走正常结果选择路径
+            // （侧栏命中行 / 上下键同一 `app.select`）打开实际命中项，左栏与主区一致再截图。
+            app.selectModule(.annotation)
+            app.applyScope(.annotation(.all))
+            await wait(0.5)
+            if let pureID = pure.first?.id { app.select(pureID) }
+            await wait(0.5)
+            let readingBeforeSearch = app.selection
+            let readingTitle = app.current?.title ?? "nil"
+            app.searchQuery = annotationFlowToken
+            await wait(0.5)
+            let rows = app.annotationRows()
+            let hit = rows.first { $0.id == first?.id }
+            let context = hit?.searchContexts.first { $0.field == .body }?.context ?? ""
+            let summaryIds = app.visibleSummaries().map(\.id)
+            check(app.selection == readingBeforeSearch && app.current?.id == readingBeforeSearch,
+                  "搜索不自动切走正在读的笔记",
+                  "搜索前=\(readingTitle) 搜索后=\(app.current?.title ?? "nil") 选中=\(app.selection ?? "nil")")
+            check(rows.count == 1 && hit != nil && rows.first?.id == hit?.id, "检索命中刚写的批注", "行数=\(rows.count)")
+            check(context.contains(annotationFlowToken), "搜索命中带关键词上下文", "上下文=\(context)")
+            check(hit?.matchedLabels.contains("命中正文") == true, "命中字段标注", "字段=\(hit?.matchedLabels ?? [])")
+            check(!rows.contains(where: { $0.id == pure.first?.id }), "纯高亮不混入搜索")
+            check(summaryIds == rows.map(\.id), "键盘/可见摘要与搜索行一致", "可见=\(summaryIds)")
+            let keyboardTarget = RefinedSelection.step(current: app.selection, ids: rows.map(\.id), delta: 1)
+            check(keyboardTarget == hit?.id, "上下键按命中列表选择", "上下键目标=\(keyboardTarget ?? "nil") 命中=\(hit?.id ?? "nil")")
+            if let target = keyboardTarget ?? hit?.id {
+                app.select(target)
+                await wait(0.8)
+            }
+            let mainText = mainWindow().map { main in
+                editors(in: main).map(\.string).joined(separator: "\n")
+            } ?? ""
+            check(app.selection == hit?.id && app.current?.id == hit?.id && app.annotationRows().first?.id == hit?.id,
+                  "结果选择后左栏与主区一致",
+                  "选中=\(app.selection ?? "nil") 主区=\(app.current?.title ?? "nil") 左栏=\(app.annotationRows().first?.title ?? "nil")")
+            check(mainText.contains(annotationFlowToken), "主区打开实际命中项正文", "正文含唯一词=\(mainText.contains(annotationFlowToken))")
+            if path != nil { capture("annotation-10-search") }
+
+            if failures.isEmpty {
+                log("判定=通过 全部检查通过")
+            } else {
+                log("判定=不通过 失败项=\(failures.joined(separator: ","))")
+            }
+            fflush(stdout)
         }
     }
 

@@ -1,5 +1,16 @@
 import Foundation
 
+/// 一篇剪藏尚未确认落库的正文保存（在途或写盘失败待重试）。
+///
+/// `token` 每起一次新保存递增：旧代次迟到返回时整份作废，既不写库也不改草稿 / 当前笔记。
+struct ClipBodySave {
+    let token: Int
+    /// 最近一次提交保存的正文（图片本地化前）。重开编辑继承它。
+    let body: String
+    /// true = 正在本地化 / 写盘；false = 写盘失败，保留可恢复草稿等重开或同文重试。
+    let isInFlight: Bool
+}
+
 /// 剪藏相关的界面状态与动作。独立文件，避免与日记、概念笔记的改动互相踩。
 extension AppState {
 
@@ -86,43 +97,99 @@ extension AppState {
     /// 开始编辑当前剪藏的正文。只对剪藏生效：普通笔记、日记直接忽略。
     func beginClipBodyEdit() {
         guard let note = current, note.type == NoteTypes.clipID else { return }
+        // 已经在编辑这一篇：保留正在键入的草稿，不能拿库里的旧正文冲掉。
+        if clipEditingNoteID == note.id { return }
         clipEditingNoteID = note.id
-        clipDraftBody = note.body
+        // 同篇在「完成编辑」等待图片、或写盘失败后重开：继承最新待保存 / 可恢复的草稿，
+        // 而不是停在打开那一刻的 `note.body`。
+        clipDraftBody = clipBodySaves[note.id]?.body ?? note.body
     }
 
     /// 结束编辑并保存。没有会话时直接返回（幂等）。
     ///
     /// 保存按记下来的 id 走，不用 `current`：切笔记时 `current` 已经是新那一篇了。
-    /// 落库是异步的（要先把正文里的远程图片落到本地），所以这里只起不守。
+    /// 落库是异步的（要先把正文里的远程图片落到本地），所以这里只起不守；在途状态按
+    /// 代次记在 `clipBodySaves`，同一篇重开继承、乱序时只认最新意图。
     func endClipBodyEdit() {
         guard let id = clipEditingNoteID else { return }
         let draft = clipDraftBody
         clipEditingNoteID = nil
+        let pending = clipBodySaves[id]
         // 只和库里比：视图快照可能停在打开那一刻，库里才是真相。
-        guard let stored = (try? repo.clip(id: id))?.body, draft != stored else { return }
-        Task { await updateClipBody(id: id, body: draft) }
+        guard let stored = (try? repo.clip(id: id))?.body else {
+            // 剪藏已经不在了（删除等）：可恢复状态一并丢掉，不发起写。
+            clipBodySaves[id] = nil
+            return
+        }
+        let needsSave: Bool
+        if let pending {
+            if pending.isInFlight {
+                // 在途保存还没回来：草稿与它一致就不重复写；变了（含改回原文、清空）
+                // 就发新代次顶掉旧的，不能让旧保存回来盖掉新意图。
+                needsSave = draft != pending.body
+            } else if draft == pending.body {
+                // 上次写盘失败、同文重试；库里若已经是这份正文（外部已写入）就不再写。
+                needsSave = draft != stored
+                if !needsSave { clipBodySaves[id] = nil }
+            } else if draft == stored {
+                // 改回库里正文等于放弃失败草稿，不用写。
+                clipBodySaves[id] = nil
+                needsSave = false
+            } else {
+                needsSave = true
+            }
+        } else {
+            needsSave = draft != stored
+        }
+        guard needsSave else { return }
+        clipBodySaveCounter += 1
+        let token = clipBodySaveCounter
+        clipBodySaves[id] = ClipBodySave(token: token, body: draft, isInFlight: true)
+        Task { await updateClipBody(id: id, body: draft, token: token) }
     }
 
-    func updateClipBody(id: String, body: String) async {
+    func updateClipBody(id: String, body: String, token: Int) async {
+        // 重新保存正文也可能带进来新的远程图片（编辑时粘贴、或旧剪藏）。
+        let localized = await ClipAttachments.localize(
+            body: body,
+            noteID: id,
+            vaultURL: repo.vaultURL,
+            fetcher: clipImageFetcher
+        )
+        // 回来先对代次与库：被更新的一次保存顶替、被删掉或笔记已经不在了，结果整份作废。
+        guard clipBodySaves[id]?.token == token else { return }
+        guard (try? repo.clip(id: id)) != nil else {
+            clipBodySaves[id] = nil
+            return
+        }
         do {
-            // 重新保存正文也可能带进来新的远程图片（编辑时粘贴、或旧剪藏）。
-            let localized = await ClipAttachments.localize(
-                body: body,
-                noteID: id,
-                vaultURL: repo.vaultURL,
-                fetcher: clipImageFetcher
-            )
             let updated = try repo.updateClipBody(id: id, body: localized.body)
-            if current?.id == updated.id {
+            // 写盘是同步的；仍复核一次代次。
+            guard clipBodySaves[id]?.token == token else { return }
+            clipBodySaves[id] = nil
+            // 正在编辑同一篇时不改 `current`：`updatedAt` 变化会让编辑器按外部改写
+            // 同步正文、清掉撤销栈；草稿也一个字不碰，等这次编辑结束再按新意图落库。
+            if clipEditingNoteID != id, current?.id == updated.id {
                 current = updated
                 lastSavedBody = updated.body
             }
-            // 图片落本地会改写路径。正在编辑的还是这一篇就把草稿对齐落库后的正文，
-            // 否则草稿永远比库里脏，下次退出又白写一遍库。
-            if clipEditingNoteID == id { clipDraftBody = updated.body }
             refreshClips()
+            // 本地化可能改写了图片路径长度，按落库后的正文刷新批注定位；
+            // 只重算数据，不动当前笔记与别的剪藏编辑草稿（不跨笔记）。
+            refreshAnnotationData()
         } catch {
-            notify("保存正文失败：\(error.localizedDescription)", level: .error)
+            guard clipBodySaves[id]?.token == token else { return }
+            guard (try? repo.clip(id: id)) != nil else {
+                // 笔记已经不在了：不保留、不报过期的保存失败。
+                clipBodySaves[id] = nil
+                return
+            }
+            // 写盘失败：保留本次输入的原始草稿供重开恢复 / 同文重试；不覆盖正在编辑的新草稿。
+            clipBodySaves[id] = ClipBodySave(token: token, body: body, isInFlight: false)
+            notify(
+                "保存正文失败：\(error.localizedDescription)。草稿已保留，重新进入编辑可以重试。",
+                level: .error
+            )
         }
     }
 
@@ -134,6 +201,14 @@ extension AppState {
         let refs = clipReferenceCount(id: id)
         do {
             try repo.delete(id: id)
+            // 删掉后作废这一篇的在途保存：迟到回调发现代次没了，不再写库 / 报过期的失败。
+            clipBodySaves[id] = nil
+            // 删的是正在编辑的那一篇（含删掉最后一篇剪藏）：清掉会话与草稿，
+            // 否则 `isEditingClipSource` 还会拿残留草稿把批注算成有原文。
+            if clipEditingNoteID == id {
+                clipEditingNoteID = nil
+                clipDraftBody = ""
+            }
             // vault 里也要删。导出只写不删，不显式删的话下次同步会把剪藏重新导回来。
             // 用仓库自己的 vault 路径，保证测试注入的临时目录也一致。
             var settings = syncSettings

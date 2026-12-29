@@ -102,7 +102,11 @@ struct ListPaneView: View {
                 return .handled
             }
 
-            if showsNewRow {
+            if app.nav.active == .annotation {
+                Divider()
+                annotationExportRow
+                    .background(Tokens.rail)
+            } else if showsNewRow {
                 Divider()
                 newRow
                     .background(Tokens.rail)
@@ -440,17 +444,27 @@ struct ListPaneView: View {
         }
     }
 
+    @ViewBuilder
     private func annotationListRow(_ row: AnnotationListRow) -> some View {
         let isSelected = app.selection == row.id
-        return BrowsingRow(
-            title: row.title,
-            detail: row.detail,
-            symbol: row.placement.isPending || row.placement.isSourceDeleted
-                ? "exclamationmark.bubble" : "text.bubble",
-            isSelected: isSelected
-        )
+        let symbol = row.placement.isPending || row.placement.isSourceDeleted
+            ? "exclamationmark.bubble" : "text.bubble"
+        Group {
+            if row.searchContexts.isEmpty {
+                BrowsingRow(
+                    title: row.title,
+                    detail: row.detail,
+                    symbol: symbol,
+                    isSelected: isSelected
+                )
+            } else {
+                annotationSearchRow(row, symbol: symbol, isSelected: isSelected)
+            }
+        }
         .listRowBackground(selectionBackground(isSelected))
-        .help([row.title, row.detail].filter { !$0.isEmpty }.joined(separator: "\n"))
+        .help(([row.title, row.detail] + row.searchContexts.map(\.display))
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n"))
         .tag(row.id)
         .contextMenu {
             Button("独立打开") { app.openAnnotation(id: row.id) }
@@ -463,6 +477,75 @@ struct ListPaneView: View {
             Divider()
             Button("删除批注", role: .destructive) { app.deleteAnnotation(id: row.id) }
         }
+    }
+
+    /// 搜索结果行：命中字段/状态一行，下面每个命中字段各给一段含关键词的上下文。
+    private func annotationSearchRow(
+        _ row: AnnotationListRow,
+        symbol: String,
+        isSelected: Bool
+    ) -> some View {
+        HStack(alignment: .top, spacing: Tokens.Space.sm) {
+            Image(systemName: symbol)
+                .font(.system(size: Tokens.TypeScale.label.size))
+                .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(Tokens.ink2))
+                .frame(width: 16)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: Tokens.Space.xxs) {
+                Text(row.title)
+                    .font(Tokens.serif(Tokens.TypeScale.listTitle.size, isSelected ? .semibold : .regular))
+                    .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(Tokens.ink))
+                    .lineLimit(1)
+                if !row.detail.isEmpty {
+                    Text(row.detail)
+                        .font(.system(size: Tokens.TypeScale.label.size))
+                        .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(Tokens.ink2))
+                        .lineLimit(1)
+                }
+                ForEach(Array(row.searchContexts.enumerated()), id: \.offset) { _, context in
+                    // 长关键词在窄列表里可折两行，避免开头上下文把命中词挤出可视宽。
+                    Text(context.display)
+                        .font(.system(size: Tokens.TypeScale.label.size))
+                        .foregroundStyle(isSelected ? AnyShapeStyle(.primary) : AnyShapeStyle(Tokens.ink2))
+                        .lineLimit(2)
+                        .truncationMode(.tail)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            Image(systemName: "checkmark")
+                .font(.system(size: Tokens.TypeScale.label.size, weight: .semibold))
+                .foregroundStyle(.primary)
+                .opacity(isSelected ? 1 : 0)
+                .accessibilityHidden(true)
+        }
+        .padding(.vertical, ListRowMetrics.verticalPadding)
+        .frame(minHeight: ListRowMetrics.minimumHeight)
+        .fixedSize(horizontal: false, vertical: true)
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    /// 批注模块底部的导出入口：明确由用户点击，打开系统保存面板写 Markdown 汇总。
+    private var annotationExportRow: some View {
+        Button {
+            AnnotationExportAction.exportUsingPanel(app: app)
+        } label: {
+            HStack(spacing: Tokens.Space.sm) {
+                Image(systemName: "square.and.arrow.up")
+                    .font(.system(size: 11, weight: .medium))
+                Text("导出批注 Markdown…")
+                    .font(.system(size: Tokens.TypeScale.body.size))
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(Tokens.ink2)
+            .padding(.horizontal, Tokens.Space.md)
+            .padding(.vertical, Tokens.Space.sm)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("把全部批注按来源分组导出为 Markdown 汇总")
+        .accessibilityLabel("导出批注 Markdown")
+        .accessibilityIdentifier("annotation-export-markdown")
     }
 
     private func noteListRow(_ note: NoteSummary) -> some View {

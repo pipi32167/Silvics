@@ -193,12 +193,18 @@ struct SilvicsApp: App {
                 .keyboardShortcut("q", modifiers: [.command, .shift])
                 .disabled(app.current == nil)
 
-                // 批注（issue #120）：沿响应链交给编辑器取选区，右键菜单与这里同一个动作。
+                // 批注（issue #120 / #121）：沿响应链交给编辑器取选区，就地写批注；
+                // 右键菜单与这里同一个动作。仅高亮是独立操作，不打开输入框。
                 // 键位选 ⌥⌘B：⌘⇧A 已是「编辑别名…」，⌘⇧M 已是「整理未链接提及…」。
                 Button("添加批注…") {
                     NSApp.sendAction(#selector(EditorTextView.addAnnotation(_:)), to: nil, from: nil)
                 }
                 .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(app.current == nil)
+
+                Button("高亮所选") {
+                    NSApp.sendAction(#selector(EditorTextView.highlightSelection(_:)), to: nil, from: nil)
+                }
                 .disabled(app.current == nil)
 
                 Divider()

@@ -17,6 +17,17 @@ enum AnnotationFields {
     static let allKeys = [sourceId, sourceTitle, quote, prefix, suffix, location, length]
 }
 
+/// 锚点候选（issue #121 / R05）：原文里所有可能出现 `quote` 的位置及上下文评分。
+struct AnnotationAnchorCandidate: Equatable {
+    var range: NSRange
+    /// 与记录下来的 `prefix` / `suffix` 对上的字符数（越大越贴合原处）。
+    var contextScore: Int
+    /// 候选起点到旧 `location` 的距离。
+    var distanceFromRecordedLocation: Int
+    /// 候选与旧选区（`location` + `length`）是否重叠。
+    var overlapsRecordedSelection: Bool
+}
+
 /// 一条批注的锚点：指向哪篇原文（`sourceId`）、选中的引文（`quote`）与上下文。
 ///
 /// 锚点以 `quote` 为主，`location` 只作提示；`prefix` / `suffix` 用来在重复段落里区分
@@ -123,81 +134,154 @@ struct AnnotationAnchor: Equatable, Sendable {
 
     // MARK: - 定位
 
-    /// 在当前原文里定位引文，返回 UTF-16 的 `NSRange`。找不到返回 nil（锚点失效，待重新定位）。
-    ///
-    /// 口径：**始终**枚举全文 `quote` 的所有出现处，按 `prefix` / `suffix` 匹配到的字符数择优；
-    /// 分不出高下时取离旧 `location` 最近的一处，还平手取靠前的一处。旧 `location` 命中同一段
-    /// 引文也只是一份候选：重复段落整体后移、旧位置恰好压住另一处相同文本时，仍按上下文选原来那处。
-    func resolvedRange(in source: String) -> NSRange? {
-        guard !quote.isEmpty else { return nil }
-        let ns = source as NSString
-        guard ns.length > 0 else { return nil }
-
-        let candidates = occurrences(of: quote, in: ns)
-        guard let first = candidates.first else { return nil }
-        guard candidates.count > 1 else { return first }
-
-        var best = first
-        var bestScore = contextScore(for: first, in: ns)
-        var bestDistance = abs(first.location - location)
-        for candidate in candidates.dropFirst() {
-            let score = contextScore(for: candidate, in: ns)
-            let distance = abs(candidate.location - location)
-            if score > bestScore || (score == bestScore && distance < bestDistance) {
-                best = candidate
-                bestScore = score
-                bestDistance = distance
-            }
-        }
-        return best
+    /// 两个锚点是否指向同一处原文选区。忽略缓存的来源标题（原文改名后它可能过期）。
+    func matchesSelection(of other: AnnotationAnchor) -> Bool {
+        sourceId == other.sourceId
+            && quote == other.quote
+            && prefix == other.prefix
+            && suffix == other.suffix
+            && location == other.location
+            && length == other.length
     }
 
-    /// 全文里所有不重叠的 `quote` 出现处，按位置升序。
+    /// 当前原文里的全部候选（含重叠出现处），按位置升序。
+    ///
+    /// 重叠也要枚举：同一段文字里可重叠出现多处时，只找不重叠的那一处会把选区认错。
+    func candidates(in source: String) -> [AnnotationAnchorCandidate] {
+        let ns = source as NSString
+        guard !quote.isEmpty, ns.length > 0 else { return [] }
+        let recordedLength = length > 0 ? length : (quote as NSString).length
+        let recordedRange = NSRange(location: max(0, location), length: max(0, recordedLength))
+        return occurrences(of: quote, in: ns).map { range in
+            AnnotationAnchorCandidate(
+                range: range,
+                contextScore: contextScore(for: range, in: ns),
+                distanceFromRecordedLocation: location >= 0 ? abs(range.location - location) : Int.max,
+                overlapsRecordedSelection: location >= 0
+                    && NSIntersectionRange(range, recordedRange).length > 0
+            )
+        }
+    }
+
+    /// 候选判定（issue #121 / R05）：找不到 → `.unresolved`；能明确定位 → `.resolved`；
+    /// 重复引文失去有效上下文、两处同样贴合 → `.ambiguous`，不按旧位置硬挂到另一段。
+    ///
+    /// 口径：
+    /// - 只有一处候选：直接定位（没有歧义，不因上下文变了就失锚）。
+    /// - 多处候选且采到过 `prefix` / `suffix`：必须有一处的上下文得分**唯一最高且大于 0**；
+    ///   同分（含全 0）报歧义，宁可不画高亮、退回「待重新定位」。
+    /// - 多处候选但没有采到任何上下文（旧锚点 `prefix`/`suffix` 都为空）：保持既有确认行为，
+    ///   取离旧 `location` 最近的一处，还平手取靠前的一处。
+    func resolution(in source: String) -> AnnotationAnchorResolution {
+        let candidates = candidates(in: source)
+        guard let first = candidates.first else { return .unresolved }
+        guard candidates.count > 1 else { return .resolved(first.range) }
+
+        let hasContext = !prefix.isEmpty || !suffix.isEmpty
+        guard hasContext else {
+            var best = first
+            for candidate in candidates.dropFirst() {
+                if candidate.distanceFromRecordedLocation < best.distanceFromRecordedLocation
+                    || (candidate.distanceFromRecordedLocation == best.distanceFromRecordedLocation
+                        && candidate.range.location < best.range.location) {
+                    best = candidate
+                }
+            }
+            return .resolved(best.range)
+        }
+
+        let scores = candidates.map(\.contextScore).sorted(by: >)
+        let bestScore = scores[0]
+        let secondScore = scores[1]
+        guard bestScore > 0, bestScore > secondScore else {
+            return .ambiguous(candidates.map(\.range))
+        }
+        let winner = candidates.first { $0.contextScore == bestScore } ?? first
+        return .resolved(winner.range)
+    }
+
+    /// 在当前原文里定位引文，返回 UTF-16 的 `NSRange`。歧义或找不到返回 nil（待重新定位）。
+    func resolvedRange(in source: String) -> NSRange? {
+        resolution(in: source).range
+    }
+
+    /// 全文里所有 `quote` 出现处（允许重叠），按位置升序。
     private func occurrences(of quote: String, in ns: NSString) -> [NSRange] {
+        guard !quote.isEmpty, ns.length > 0 else { return [] }
         var result: [NSRange] = []
-        var search = NSRange(location: 0, length: ns.length)
-        while search.length > 0 {
+        var cursor = 0
+        while cursor < ns.length {
+            let search = NSRange(location: cursor, length: ns.length - cursor)
             let found = ns.range(of: quote, options: [], range: search)
             guard found.location != NSNotFound else { break }
             result.append(found)
-            let next = NSMaxRange(found)
-            guard next < ns.length else { break }
-            search = NSRange(location: next, length: ns.length - next)
+            // 允许重叠：相交的引文（例如「甲甲甲」里选后两个「甲」）也要进候选。
+            // 从命中起点前进一个组合字符边界，而不是跳过整段引文或跳过两个单元。
+            let next = NSMaxRange(ns.rangeOfComposedCharacterSequence(at: found.location))
+            guard next > cursor, next < ns.length else { break }
+            cursor = next
         }
         return result
     }
 
-    /// 候选位置的上下文得分：`prefix` 与 `suffix` 各能对上多少个字符。
+    /// 候选位置的上下文得分：`prefix` 与 `suffix` 各能对上多少个组合字符。
+    ///
+    /// 只比对锚点记录的有限上下文（最多 `prefix` / `suffix` 自身的 UTF-16 长度），
+    /// 不把每个候选之前的整篇原文拷成字符串或数组；比对按组合字符序列前进，
+    /// 窗口边界不会把 emoji 或组合字符劈成两半。
     private func contextScore(for candidate: NSRange, in ns: NSString) -> Int {
         var score = 0
         if !prefix.isEmpty {
-            let before = ns.substring(with: NSRange(location: 0, length: candidate.location))
-            score += Self.commonSuffixLength(prefix, before)
+            score += Self.commonSuffixLength(prefix, in: ns, before: candidate.location)
         }
         if !suffix.isEmpty {
-            let afterStart = NSMaxRange(candidate)
-            let after = ns.substring(with: NSRange(location: afterStart, length: ns.length - afterStart))
-            score += Self.commonPrefixLength(suffix, after)
+            score += Self.commonPrefixLength(suffix, in: ns, from: NSMaxRange(candidate))
         }
         return score
     }
 
-    private static func commonSuffixLength(_ a: String, _ b: String) -> Int {
-        let x = Array(a)
-        let y = Array(b)
+    /// `prefix` 与原文 `..<end` 末尾的公共后缀长度，最多比 `prefix` 的 UTF-16 长度。
+    private static func commonSuffixLength(_ prefix: String, in ns: NSString, before end: Int) -> Int {
+        let prefixNS = prefix as NSString
+        var prefixEnd = prefixNS.length
+        var sourceEnd = min(end, ns.length)
+        let sourceLimit = max(0, sourceEnd - prefixNS.length)
         var count = 0
-        while count < x.count, count < y.count, x[x.count - 1 - count] == y[y.count - 1 - count] {
+        while prefixEnd > 0, sourceEnd > sourceLimit {
+            let pSeq = prefixNS.rangeOfComposedCharacterSequence(at: prefixEnd - 1)
+            let sSeq = ns.rangeOfComposedCharacterSequence(at: sourceEnd - 1)
+            // 两边都从组合字符末尾整块往前比；窗口边界切到一半就停，不拆字符。
+            guard NSMaxRange(pSeq) == prefixEnd,
+                  NSMaxRange(sSeq) == sourceEnd,
+                  sSeq.location >= sourceLimit,
+                  pSeq.length == sSeq.length,
+                  ns.substring(with: sSeq) == prefixNS.substring(with: pSeq) else { break }
             count += 1
+            prefixEnd = pSeq.location
+            sourceEnd = sSeq.location
         }
         return count
     }
 
-    private static func commonPrefixLength(_ a: String, _ b: String) -> Int {
-        let x = Array(a)
-        let y = Array(b)
+    /// `suffix` 与原文 `start...` 开头的公共前缀长度，最多比 `suffix` 的 UTF-16 长度。
+    private static func commonPrefixLength(_ suffix: String, in ns: NSString, from start: Int) -> Int {
+        let suffixNS = suffix as NSString
+        var suffixStart = 0
+        var sourceStart = max(0, min(start, ns.length))
+        let sourceLimit = min(ns.length, sourceStart + suffixNS.length)
         var count = 0
-        while count < x.count, count < y.count, x[count] == y[count] {
+        while suffixStart < suffixNS.length, sourceStart < sourceLimit {
+            let pSeq = suffixNS.rangeOfComposedCharacterSequence(at: suffixStart)
+            let sSeq = ns.rangeOfComposedCharacterSequence(at: sourceStart)
+            guard pSeq.location == suffixStart,
+                  sSeq.location == sourceStart,
+                  NSMaxRange(pSeq) <= suffixNS.length,
+                  NSMaxRange(sSeq) <= sourceLimit,
+                  pSeq.length == sSeq.length,
+                  ns.substring(with: sSeq) == suffixNS.substring(with: pSeq) else { break }
             count += 1
+            suffixStart = NSMaxRange(pSeq)
+            sourceStart = NSMaxRange(sSeq)
         }
         return count
     }
@@ -249,6 +333,21 @@ extension AnnotationAnchor {
     }
 }
 
+/// 锚点候选判定（issue #121 / R05）。
+///
+/// 重复引文、选区重叠、文本已变时，宁可不自动挂到别处（`.ambiguous`），
+/// 也不凭旧位置硬凑到另一段。
+enum AnnotationAnchorResolution: Equatable {
+    case unresolved
+    case resolved(NSRange)
+    case ambiguous([NSRange])
+
+    var range: NSRange? {
+        if case .resolved(let range) = self { return range }
+        return nil
+    }
+}
+
 /// 编辑器高亮用的纯函数（issue #120 / AN16）。
 ///
 /// 组字期间返回空数组：组字是进行中的编辑，正文中间会变而 `restyle` 必须让路（经验教训 13），
@@ -267,6 +366,24 @@ enum AnnotationHighlights {
     }
 }
 
+/// 搜索结果里一个命中字段的上下文片段（issue #121 / R06）。
+struct AnnotationSearchContext: Equatable {
+    var field: SearchHitField
+    /// 含命中关键词的上下文片段（关键词完整保留，不截半个词）。
+    var context: String
+
+    var label: String {
+        switch field {
+        case .title: return "标题"
+        case .quote: return "引文"
+        case .sourceTitle: return "来源"
+        case .body: return "正文"
+        }
+    }
+
+    var display: String { "\(label)：\(context)" }
+}
+
 /// 批注模块的一行（纯值）。`AppState` 组装，列表栏与新版侧栏只渲染。
 struct AnnotationListRow: Identifiable, Equatable {
     var id: String
@@ -278,6 +395,8 @@ struct AnnotationListRow: Identifiable, Equatable {
     var placement: AnnotationPlacement
     /// 搜索命中的字段文案（命中标题 / 命中引文 / 命中来源 / 命中正文）；非搜索为空。
     var matchedLabels: [String]
+    /// 搜索时每个命中字段的上下文（非搜索为空）。列表在 `detail` 下方逐行显示。
+    var searchContexts: [AnnotationSearchContext] = []
 }
 
 /// 「按来源」分组的一组。
@@ -325,6 +444,127 @@ enum AnnotationBrowse {
             pieces.append(snippet)
         }
         if !groupedBySource, !sourceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pieces.append("来源：\(sourceTitle)")
+        }
+        return pieces.joined(separator: " · ")
+    }
+
+    /// 搜索时每个命中字段的上下文：来源、引文、正文（含标签）分别给一段含关键词的片段。
+    static func searchContexts(
+        query: String,
+        matchedFields: [SearchHitField],
+        body: String,
+        quote: String,
+        sourceTitle: String,
+        tags: [String]
+    ) -> [AnnotationSearchContext] {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !q.isEmpty else { return [] }
+        let tagText = tags.map { "#\($0)" }.joined(separator: " ")
+        var result: [AnnotationSearchContext] = []
+        for field in matchedFields {
+            switch field {
+            case .title:
+                // 标题行本身已经显示命中词，不重复占一行。
+                continue
+            case .quote:
+                guard !quote.isEmpty, quote.localizedCaseInsensitiveContains(q) else { continue }
+                result.append(AnnotationSearchContext(
+                    field: .quote,
+                    context: matchContext(in: quote, query: q)
+                ))
+            case .sourceTitle:
+                guard !sourceTitle.isEmpty, sourceTitle.localizedCaseInsensitiveContains(q) else { continue }
+                result.append(AnnotationSearchContext(
+                    field: .sourceTitle,
+                    context: matchContext(in: sourceTitle, query: q)
+                ))
+            case .body:
+                let text: String
+                if body.localizedCaseInsensitiveContains(q) {
+                    text = body
+                } else if !tagText.isEmpty, tagText.localizedCaseInsensitiveContains(q) {
+                    text = tagText
+                } else if !quote.isEmpty, quote.localizedCaseInsensitiveContains(q) {
+                    text = quote
+                } else {
+                    text = body.isEmpty ? quote : body
+                }
+                guard !text.isEmpty else { continue }
+                result.append(AnnotationSearchContext(
+                    field: .body,
+                    context: matchContext(in: text, query: q)
+                ))
+            }
+        }
+        return result
+    }
+
+    /// 254 pt 列表一行约 16 个汉字：给「正文：」这类字段前缀（含冒号）与省略号留 4 字，
+    /// 剩下的宽度先保证关键词整词不掉出单行。
+    static let narrowRowCharBudget = 16
+    static let contextPrefixChars = 4
+
+    /// 取关键词周围的上下文片段，保证关键词完整出现在结果里，且关键词尽量靠前
+    /// （254 pt 列表单行截断后仍能看出命中）。长关键词自动收短前导，避免开头上下文把它挤出可视宽度；
+    /// 超长关键词允许在列表里折行或由外层省略号截断。
+    static func matchContext(in text: String, query: String, leading: Int = 6, trailing: Int = 24) -> String {
+        let q = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        let flat = text.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        guard !flat.isEmpty else { return "" }
+        guard !q.isEmpty else {
+            let maxChars = leading + trailing
+            return flat.count > maxChars ? String(flat.prefix(maxChars)) + "…" : flat
+        }
+        let ns = flat as NSString
+        let found = ns.range(of: q, options: [.caseInsensitive])
+        guard found.location != NSNotFound else {
+            let maxChars = leading + trailing
+            return flat.count > maxChars ? String(flat.prefix(maxChars)) + "…" : flat
+        }
+        let keywordWidth = q.count
+        let maxLeading = max(0, narrowRowCharBudget - contextPrefixChars - keywordWidth)
+        let effectiveLeading = min(max(0, leading), maxLeading)
+        var start = max(0, found.location - effectiveLeading)
+        if start > 0 {
+            let sequence = ns.rangeOfComposedCharacterSequence(at: start)
+            if sequence.location < start { start = sequence.location }
+        }
+        var end = min(ns.length, NSMaxRange(found) + max(0, trailing))
+        if end < ns.length {
+            let sequence = ns.rangeOfComposedCharacterSequence(at: end)
+            if sequence.location < end { end = max(NSMaxRange(found), sequence.location) }
+        }
+        var piece = ns.substring(with: NSRange(location: start, length: end - start))
+        if start > 0 { piece = "…" + piece }
+        if end < ns.length { piece += "…" }
+        return piece
+    }
+
+    /// 搜索行的副信息：命中字段 → 状态 → 纯高亮标记 → 来源。上下文另由 `searchContexts` 给。
+    ///
+    /// 命中来源时上下文行已经给出完整的「来源：…」，254 pt 列表里 meta 再放一遍会被截成
+    /// 半截重复前缀；这时来源串留给上下文，meta 只留命中字段与状态。
+    static func searchDetail(
+        body: String,
+        sourceTitle: String,
+        placement: AnnotationPlacement,
+        matchedLabels: [String],
+        groupedBySource: Bool
+    ) -> String {
+        var pieces: [String] = []
+        if !matchedLabels.isEmpty {
+            pieces.append(matchedLabels.joined(separator: " / "))
+        }
+        if let status = placement.label {
+            pieces.append(status)
+        }
+        if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            pieces.append("纯高亮")
+        }
+        let sourceShownInContext = matchedLabels.contains(SearchHitField.sourceTitle.label)
+        if !groupedBySource, !sourceShownInContext,
+           !sourceTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             pieces.append("来源：\(sourceTitle)")
         }
         return pieces.joined(separator: " · ")

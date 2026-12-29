@@ -504,7 +504,7 @@ struct GRDBNoteRepository: NoteRepository {
                 arguments.append(limit)
                 rows = try Row.fetchAll(conn, sql: """
                     SELECT n.id AS id, n.title AS title, n.status AS status, n.body AS body,
-                           n.meta AS meta, n.updatedAt AS updatedAt, n.type AS type
+                           n.meta AS meta, n.tags AS tags, n.updatedAt AS updatedAt, n.type AS type
                     FROM note_fts f JOIN note n ON n.rowid = f.rowid
                     WHERE note_fts MATCH ? \(typeFilter) \(emptyBodyFilter)
                     ORDER BY n.updatedAt DESC LIMIT ?
@@ -517,7 +517,7 @@ struct GRDBNoteRepository: NoteRepository {
                 arguments.append(limit)
                 rows = try Row.fetchAll(conn, sql: """
                     SELECT n.id AS id, n.title AS title, n.status AS status, n.body AS body,
-                           n.meta AS meta, n.updatedAt AS updatedAt, n.type AS type
+                           n.meta AS meta, n.tags AS tags, n.updatedAt AS updatedAt, n.type AS type
                     FROM note n
                     WHERE (n.title LIKE ? ESCAPE '\\'
                         OR n.body LIKE ? ESCAPE '\\'
@@ -554,18 +554,28 @@ struct GRDBNoteRepository: NoteRepository {
         let bodyHit = body.localizedCaseInsensitiveContains(query)
         let quoteHit = !quote.isEmpty && quote.localizedCaseInsensitiveContains(query)
         let sourceHit = !sourceTitle.isEmpty && sourceTitle.localizedCaseInsensitiveContains(query)
+        let tagNames = Self.decodedTags(row["tags"] ?? "[]")
+        let tagsHit = !tagNames.isEmpty && tagNames.contains { $0.localizedCaseInsensitiveContains(query) }
 
         var fields: [SearchHitField] = []
         if titleHit { fields.append(.title) }
         if quoteHit { fields.append(.quote) }
         if sourceHit { fields.append(.sourceTitle) }
-        if bodyHit { fields.append(.body) }
+        if bodyHit || tagsHit { fields.append(.body) }
         if fields.isEmpty { fields = [.body] }
 
-        // 正文没命中而引文命中时，摘要取引文周围那一段，否则显示的是不相关的正文开头。
+        // 正文没命中时，摘要取真正命中字段周围的上下文，不能一律从正文开头截。
         var snippetBase = body
         if !bodyHit {
-            if quoteHit { snippetBase = quote } else if body.isEmpty { snippetBase = quote }
+            if quoteHit {
+                snippetBase = quote
+            } else if sourceHit {
+                snippetBase = sourceTitle
+            } else if tagsHit {
+                snippetBase = tagNames.map { "#\($0)" }.joined(separator: " ")
+            } else if body.isEmpty {
+                snippetBase = quote
+            }
         }
         let snippet = Self.snippet(around: query, in: snippetBase)
 
@@ -616,7 +626,18 @@ struct GRDBNoteRepository: NoteRepository {
         cleaned(body, limit: limit)
     }
 
+    /// 标签 JSON 列解码。解析失败返回空数组，不抛错。
+    static func decodedTags(_ json: String) -> [String] {
+        guard let data = json.data(using: .utf8),
+              let decoded = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return decoded
+    }
+
     /// 搜索摘要：以命中处为中心取一段。
+    ///
+    /// 关键词完整保留（长关键词不能被摘要上限切掉）；命中在正文末尾、正文里有 Markdown 记号
+    /// 也按命中处取上下文，而不是截正文开头。
     static func snippet(around query: String, in body: String, limit: Int = 90) -> String {
         let trimmed = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return cleaned(body, limit: limit) }
@@ -624,13 +645,45 @@ struct GRDBNoteRepository: NoteRepository {
         let found = ns.range(of: trimmed, options: [.caseInsensitive])
         guard found.location != NSNotFound else { return cleaned(body, limit: limit) }
 
-        let start = max(0, found.location - 28)
-        let end = min(ns.length, NSMaxRange(found) + 46)
-        let piece = ns.substring(with: NSRange(location: start, length: end - start))
-        var text = cleaned(piece, limit: limit)
-        if start > 0 { text = "…" + text }
-        if end < ns.length { text += "…" }
-        return text
+        let contextWindow = max(80, limit)
+        let rawStart = max(0, found.location - contextWindow)
+        let rawEnd = min(ns.length, NSMaxRange(found) + contextWindow)
+        let rawPiece = ns.substring(with: NSRange(location: rawStart, length: rawEnd - rawStart))
+
+        // 先在去掉 Markdown 记号的窗口里找；记号把关键词改坏了就退回压空白的原文窗口。
+        let cleanedPiece = cleaned(rawPiece, limit: max(rawPiece.count, limit))
+        var text = cleanedPiece
+        var textNS = text as NSString
+        var match = textNS.range(of: trimmed, options: [.caseInsensitive])
+        if match.location == NSNotFound {
+            text = rawPiece.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+            textNS = text as NSString
+            match = textNS.range(of: trimmed, options: [.caseInsensitive])
+        }
+        guard match.location != NSNotFound else { return cleaned(body, limit: limit) }
+
+        let slice = Self.slice(around: match, in: textNS, limit: limit)
+        var result = slice.text
+        if rawStart > 0 || slice.start > 0 { result = "…" + result }
+        if rawEnd < ns.length || slice.end < textNS.length { result += "…" }
+        return result
+    }
+
+    /// 截取命中词周围的窗口。先把关键词完整放下，再尽量在前后各留一些上下文。
+    private static func slice(
+        around match: NSRange,
+        in ns: NSString,
+        limit: Int
+    ) -> (text: String, start: Int, end: Int) {
+        let matchLength = match.length
+        let target = max(limit, matchLength + 2)
+        let availableBefore = min(28, match.location)
+        let before = min(availableBefore, max(0, target - matchLength - 1))
+        let after = max(0, target - before - matchLength)
+        let start = match.location - before
+        let end = min(ns.length, NSMaxRange(match) + after)
+        let text = ns.substring(with: NSRange(location: start, length: end - start))
+        return (text, start, end)
     }
 
     /// 剥掉 Markdown 标记并压缩空白。
