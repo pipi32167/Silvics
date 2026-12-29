@@ -48,6 +48,7 @@ cd ~/work/dev/Silvics-<issue关键字>
 - 运行 Silvics、宿主测试、界面取证或含测试的发布脚本前，先用 `df -h /System/Volumes/Data` 查可用空间，用 `du -sh` 估算副本、依赖和构建峰值。空间不足就暂停运行，继续静态工作。禁止回退到外接盘启动或删除其他任务的文件。
 - 内置盘只放运行必需的文件。同一任务串行复用一套构建产物，切换版本先核对源码。普通测试不复制 Git 历史、旧构建目录或验收图库。各场景独立隔离库和 vault。
 - 启动前检查工作目录、源码、Swift 包、DerivedData、测试宿主、App 副本、库、vault、日志和截图的实际路径。任何一项指向移动卷都先修正。检查符号链接、Git alternates 和 Xcode 自定义构建位置。
+- 本机 Xcode 自定义路径会把预编译头放在外接盘。按下例显式指定 `SHARED_PRECOMPS_DIR` 和 `BUILD_DIR`，不要改全局偏好。仅在运行子进程的 shell 里清除指向外接盘的环境变量。取证时用 `lsof` 抽查本次测试宿主和副本的打开文件。
 - 若仍弹窗，停止本次触发请求的进程并报告。不要自动点击、修改系统权限、重置授权或循环重试。不要退出用户正在用的 Silvics。
 - 本次进程退出后，由开发工具将报告和所需产物归档到外接盘。按全局清理规则核对归属、修改时间和进程占用，清理本次副本与构建产物，报告释放量和剩余空间。保留验收报告。
 
@@ -88,16 +89,22 @@ git rev-parse HEAD > "$RUN/revision" || exit 1
 mkdir -p "$RUN/src/Support" || exit 1
 (set -o pipefail; git archive HEAD project.yml Sources Tests scripts | tar -x -C "$RUN/src") || exit 1
 cd "$RUN/src" || exit 1
+# 本例在独立 shell 中运行，避免将原外接盘工作目录传给测试宿主。
+unset OLDPWD PASEO_AGENT_CWD PI_SESSION_FILE
 xcodegen generate || exit 1
 # 改动 Swift 文件清单后重新生成工程。本机 Xcode 需要显式指定绝对路径。
 BUILD="$RUN/build"
 args=(-project Silvics.xcodeproj -scheme Silvics -configuration Debug
-  -destination 'platform=macOS' -derivedDataPath "$BUILD"
+  -destination 'platform=macOS' -derivedDataPath "$BUILD/DerivedData"
   -clonedSourcePackagesDirPath "$BUILD/SourcePackages"
   SYMROOT="$BUILD/Build/Products" OBJROOT="$BUILD/Build/Intermediates.noindex"
-  DSTROOT="$BUILD/dst" CODE_SIGNING_ALLOWED=NO)
+  BUILD_DIR="$BUILD/Build/Products" DSTROOT="$BUILD/dst"
+  SHARED_PRECOMPS_DIR="$BUILD/Build/Intermediates.noindex/PrecompiledHeaders"
+  CODE_SIGNING_ALLOWED=NO)
 xcodebuild "${args[@]}" -showBuildSettings > "$RUN/settings.log" || exit 1
-grep -E ' (SRCROOT|BUILD_DIR|TARGET_BUILD_DIR|SYMROOT|OBJROOT|DSTROOT|TEST_HOST) =' "$RUN/settings.log"
+grep -E ' (SRCROOT|BUILD_DIR|TARGET_BUILD_DIR|SYMROOT|OBJROOT|DSTROOT|SHARED_PRECOMPS_DIR|TEST_HOST|BUNDLE_LOADER) =' "$RUN/settings.log"
+# 仅匹配移动卷路径，避免误判系统数据卷。
+if grep -Eq '(^|[[:space:]=:])/Volumes/' "$RUN/settings.log"; then exit 1; fi
 ```
 
 测试前后分别记录空间。首次运行会生成依赖与构建缓存，不能只按源码大小估算。启动和播种只用下方隔离取证流程。
@@ -272,8 +279,9 @@ UI → App → Core / EditorKit     反向依赖不允许
 SANDBOX=$(mktemp -d "${RUN:?先准备内置盘运行目录}/scene.XXXXXXXX") || exit 1
 mkdir "$SANDBOX/vault" || exit 1
 cd "$SANDBOX" || exit 1
-env SILVICS_DB="$SANDBOX/silvics.sqlite" SILVICS_VAULT="$SANDBOX/vault" \
-  SILVICS_NO_SYNC=1 SILVICS_CAPTURE="$SANDBOX/out.png" SILVICS_SHOW=quickopen \
+env -i HOME="$HOME" USER="$USER" LOGNAME="$LOGNAME" TMPDIR="$TMPDIR" PATH=/usr/bin:/bin:/usr/sbin:/sbin \
+  SILVICS_DB="$SANDBOX/silvics.sqlite" SILVICS_VAULT="$SANDBOX/vault" \
+  SILVICS_NO_SYNC=1 SILVICS_NO_UPDATE=1 SILVICS_CAPTURE="$SANDBOX/out.png" SILVICS_SHOW=quickopen \
   "${CAPTURE_EXE:?需先准备内置盘重签副本}" > "$SANDBOX/app.log" 2>&1 &
 CAPTURE_PID=$!
 ```
