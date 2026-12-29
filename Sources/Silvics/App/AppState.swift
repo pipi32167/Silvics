@@ -263,7 +263,10 @@ final class AppState: ObservableObject {
     var annotationSourceBodies: [String: String?] = [:]
     var annotationFocusSeq = 0
     /// 本地批注草稿（issue #121）：按库、来源、选区/已有批注分键，只在库目录旁边落盘，不进 vault。
-    @Published var annotationDrafts = AnnotationDraftStore()
+    ///
+    /// 不做 `@Published`：草稿读写不是界面数据源（右栏行有自己的草稿状态，选区浮层只在收起时
+    /// 看它）；标成发布属性会让每次草稿落盘都触发整窗重算，正是 issue #121 要修掉的无关刷新。
+    var annotationDrafts = AnnotationDraftStore()
     @Published var isShowingQuickOpen: Bool = false
     /// 底部提示条的一行字。写入口只有 `notify(_:level:)`，清入口只有 `clearStatus()`。
     @Published private(set) var statusMessage: String?

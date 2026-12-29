@@ -837,6 +837,260 @@ private struct RefinedAnnotationsPage: View {
     }
 }
 
+/// 右栏批注草稿的停笔落盘。
+///
+/// 键入只记下最新待写内容并重置停笔计时，停笔后只落一次盘；失焦 / 切笔记 / 关闭 /
+/// 保存失败走 `flush` 立即写。延迟任务带代次，取消或保存成功后旧任务失效，不会把已删
+/// 草稿复活，也不会覆盖外部正文。
+final class AnnotationDraftAutoSave {
+    struct Pending: Equatable {
+        var text: String
+        var baseBody: String
+    }
+
+    let delay: TimeInterval
+    private let scheduler: (TimeInterval, @escaping () -> Void) -> Void
+    private var pending: Pending?
+    private var lastStored: Pending?
+    private var generation = 0
+
+    init(
+        delay: TimeInterval = 0.45,
+        scheduler: @escaping (TimeInterval, @escaping () -> Void) -> Void = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        }
+    ) {
+        self.delay = delay
+        self.scheduler = scheduler
+    }
+
+    var hasPending: Bool { pending != nil }
+
+    /// 记下最新待写草稿并重置停笔计时；停笔后只写最后一次。
+    func schedule(_ item: Pending, store: @escaping (Pending) -> Void) {
+        pending = item
+        generation += 1
+        let token = generation
+        scheduler(delay) { [weak self] in
+            guard let self, self.generation == token, let item = self.pending else { return }
+            self.pending = nil
+            self.lastStored = item
+            store(item)
+        }
+    }
+
+    /// 已经从 storage 读到 / 刚写完同一份草稿：不重复排写。
+    func adoptStored(_ item: Pending?) {
+        cancelPending()
+        lastStored = item
+    }
+
+    func isStored(_ item: Pending) -> Bool { lastStored == item }
+
+    /// 取消待写（清空 / 保存成功 / 载入最新）；旧延迟任务因代次失效。
+    func cancelPending() {
+        generation += 1
+        pending = nil
+    }
+
+    /// 立即写出待写草稿（失焦 / 切笔记 / 关闭 / 保存失败）。没有待写返回 false。
+    @discardableResult
+    func flush(store: (Pending) -> Void) -> Bool {
+        guard let item = pending else { return false }
+        generation += 1
+        pending = nil
+        lastStored = item
+        store(item)
+        return true
+    }
+}
+
+/// 右栏一条批注的正文草稿状态（issue #121 修复每键写盘与整窗刷新）。
+@MainActor
+final class AnnotationPanelDraftModel: ObservableObject {
+    @Published private(set) var draft: String = ""
+    @Published private(set) var baseBody: String = ""
+    @Published private(set) var saveError: String?
+    @Published private(set) var isConflict = false
+
+    private let autoSave: AnnotationDraftAutoSave
+    private weak var app: AppState?
+    private var annotationID = ""
+    private var currentBody = ""
+
+    init(autoSave: AnnotationDraftAutoSave = AnnotationDraftAutoSave()) {
+        self.autoSave = autoSave
+    }
+
+    /// 行首次出现：读 storage 里的可恢复草稿；与库里正文一致就清掉陈旧草稿。
+    func attach(app: AppState, annotation: Note) {
+        guard annotationID != annotation.id || self.app !== app else { return }
+        self.app = app
+        annotationID = annotation.id
+        currentBody = annotation.body
+        autoSave.adoptStored(nil)
+        loadDraft()
+    }
+
+    private func loadDraft() {
+        guard let app else { return }
+        guard let saved = app.restoreAnnotationDraft(forAnnotationID: annotationID) else {
+            baseBody = currentBody
+            draft = currentBody
+            saveError = nil
+            isConflict = false
+            autoSave.adoptStored(nil)
+            return
+        }
+        if saved.body == currentBody {
+            baseBody = currentBody
+            draft = currentBody
+            saveError = nil
+            isConflict = false
+            autoSave.adoptStored(nil)
+            app.clearAnnotationDraft(forAnnotationID: annotationID)
+            return
+        }
+        baseBody = saved.baseBody ?? currentBody
+        draft = saved.body
+        autoSave.adoptStored(.init(text: saved.body, baseBody: baseBody))
+        if baseBody != currentBody {
+            isConflict = true
+            saveError = "正文已在外部修改，草稿保留。载入最新后再保存。"
+        } else {
+            isConflict = false
+            saveError = nil
+        }
+    }
+
+    /// 输入框每次改字都走这里：只在停笔后或明确收起时才落盘。
+    func setDraft(_ value: String) {
+        guard draft != value else { return }
+        draft = value
+        if value == currentBody || (saveError == nil && !isConflict && value == baseBody) {
+            autoSave.adoptStored(nil)
+            clearDraft()
+            return
+        }
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            autoSave.adoptStored(nil)
+            clearDraft()
+            return
+        }
+        let item = AnnotationDraftAutoSave.Pending(text: value, baseBody: baseBody)
+        if autoSave.isStored(item) {
+            autoSave.cancelPending()
+            return
+        }
+        autoSave.schedule(item) { [weak self] item in self?.storeDraft(item) }
+    }
+
+    /// 失焦 / 切笔记 / 关闭：待写草稿立即落盘。
+    func flushPendingDraft() {
+        autoSave.flush { [weak self] item in self?.storeDraft(item) }
+    }
+
+    /// 失焦或保存失败后立刻保留草稿，让同文本可直接重试。
+    private func rememberDraft(_ value: String) {
+        autoSave.cancelPending()
+        guard let app else { return }
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            autoSave.adoptStored(nil)
+            app.clearAnnotationDraft(forAnnotationID: annotationID)
+            return
+        }
+        _ = app.stashAnnotationDraft(value, forAnnotationID: annotationID, baseBody: baseBody)
+        autoSave.adoptStored(.init(text: value, baseBody: baseBody))
+    }
+
+    private func storeDraft(_ item: AnnotationDraftAutoSave.Pending) {
+        guard let app else { return }
+        guard !item.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            app.clearAnnotationDraft(forAnnotationID: annotationID)
+            return
+        }
+        _ = app.stashAnnotationDraft(item.text, forAnnotationID: annotationID, baseBody: item.baseBody)
+    }
+
+    private func clearDraft() {
+        app?.clearAnnotationDraft(forAnnotationID: annotationID)
+    }
+
+    /// 失焦或 `⌘↩` 保存；成功才推进基线，失败/冲突立刻留草稿。
+    func saveCurrent(_ value: String) -> Bool {
+        guard let app else { return false }
+        let result = app.saveAnnotationBody(
+            id: annotationID,
+            body: value,
+            expectedBaseBody: baseBody
+        )
+        switch result {
+        case .saved(let saved):
+            autoSave.adoptStored(nil)
+            baseBody = saved.body
+            if draft != saved.body { draft = saved.body }
+            saveError = nil
+            isConflict = false
+            app.clearAnnotationDraft(forAnnotationID: annotationID)
+            return true
+        case .conflict(let message):
+            isConflict = true
+            saveError = message
+            rememberDraft(value)
+            return false
+        case .rejected(let message), .failed(let message), .notFound(let message):
+            isConflict = false
+            saveError = message
+            rememberDraft(value)
+            return false
+        }
+    }
+
+    /// 外部（同步 / 另一窗口 / 载入）改了正文：没改过草稿就跟上；改过就留住草稿等用户决定。
+    func externalBodyChanged(_ newBody: String) {
+        currentBody = newBody
+        if draft == newBody {
+            baseBody = newBody
+            saveError = nil
+            isConflict = false
+            autoSave.adoptStored(nil)
+            clearDraft()
+            return
+        }
+        if draft == baseBody {
+            baseBody = newBody
+            draft = newBody
+            saveError = nil
+            isConflict = false
+            autoSave.adoptStored(nil)
+            clearDraft()
+            return
+        }
+        guard baseBody != newBody else { return }
+        flushPendingDraft()
+        let item = AnnotationDraftAutoSave.Pending(text: draft, baseBody: baseBody)
+        if !autoSave.isStored(item), !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            storeDraft(item)
+            autoSave.adoptStored(item)
+        }
+        isConflict = true
+        saveError = "正文已在外部修改，草稿保留。载入最新后再保存。"
+    }
+
+    /// 载入最新：丢掉草稿，以外部最新正文为新基线。
+    func reloadLatest() {
+        guard let app else { return }
+        let latest = app.annotationNotes.first(where: { $0.id == annotationID })?.body ?? currentBody
+        autoSave.adoptStored(nil)
+        currentBody = latest
+        baseBody = latest
+        draft = latest
+        saveError = nil
+        isConflict = false
+        app.clearAnnotationDraft(forAnnotationID: annotationID)
+    }
+}
+
 /// 右栏里的一条批注。正文就地编辑，失焦或 `⌘↩` 保存。
 ///
 /// 保存失败不丢稿：草稿按批注 id 暂存在 AppState；编辑器只在成功后推进已保存基线，
@@ -846,10 +1100,7 @@ private struct AnnotationPanelRow: View {
     let annotation: Note
     let focusToken: Int
 
-    @State private var draft: String = ""
-    @State private var baseBody: String = ""
-    @State private var saveError: String?
-    @State private var isConflict = false
+    @StateObject private var draftModel = AnnotationPanelDraftModel()
     @State private var retryToken = 0
     @State private var relocateError: String?
     @State private var isConfirmingDelete = false
@@ -871,20 +1122,38 @@ private struct AnnotationPanelRow: View {
             quoteButton
             if placement.isPending { relocationRow }
             bodyEditor
-            if let saveError { saveErrorBanner(saveError) }
+            if let message = draftModel.saveError { saveErrorBanner(message) }
             metaLine
             actions
         }
         .padding(.vertical, 4)
-        .onAppear { loadDraft() }
+        .onAppear { draftModel.attach(app: app, annotation: annotation) }
         .onChange(of: annotation.body) { _, newBody in
-            handleExternalBodyChange(newBody)
-        }
-        .onChange(of: draft) { _, newValue in
-            persistDraft(newValue)
+            draftModel.externalBodyChanged(newBody)
         }
         .onChange(of: annotation.annotationAnchor) { _, _ in
             relocateError = nil
+        }
+        .onChange(of: app.current?.id) { _, _ in
+            draftModel.flushPendingDraft()
+        }
+        .onDisappear {
+            draftModel.flushPendingDraft()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSText.didEndEditingNotification)) { _ in
+            draftModel.flushPendingDraft()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { _ in
+            draftModel.flushPendingDraft()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.willCloseNotification)) { _ in
+            draftModel.flushPendingDraft()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            draftModel.flushPendingDraft()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+            draftModel.flushPendingDraft()
         }
         .alert("删除这条批注？", isPresented: $isConfirmingDelete) {
             Button("取消", role: .cancel) {}
@@ -900,106 +1169,6 @@ private struct AnnotationPanelRow: View {
         } message: {
             Text(convertError ?? "")
         }
-    }
-
-    // MARK: - 草稿与保存
-
-    private func loadDraft() {
-        guard let saved = app.restoreAnnotationDraft(forAnnotationID: annotation.id) else {
-            baseBody = annotation.body
-            draft = annotation.body
-            saveError = nil
-            isConflict = false
-            return
-        }
-        if saved.body == annotation.body {
-            baseBody = annotation.body
-            draft = annotation.body
-            saveError = nil
-            isConflict = false
-            app.clearAnnotationDraft(forAnnotationID: annotation.id)
-            return
-        }
-        baseBody = saved.baseBody ?? annotation.body
-        draft = saved.body
-        if baseBody != annotation.body {
-            isConflict = true
-            saveError = "正文已在外部修改，草稿保留。载入最新后再保存。"
-        } else {
-            isConflict = false
-            saveError = nil
-        }
-    }
-
-    private func persistDraft(_ value: String) {
-        if value == annotation.body || (saveError == nil && !isConflict && value == baseBody) {
-            app.clearAnnotationDraft(forAnnotationID: annotation.id)
-            return
-        }
-        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-            app.clearAnnotationDraft(forAnnotationID: annotation.id)
-            return
-        }
-        _ = app.stashAnnotationDraft(value, forAnnotationID: annotation.id, baseBody: baseBody)
-    }
-
-    /// 外部（同步 / 另一窗口 / 载入）改了正文：没改过草稿就跟上；改过就留住草稿等用户决定。
-    private func handleExternalBodyChange(_ newBody: String) {
-        if draft == newBody {
-            baseBody = newBody
-            saveError = nil
-            isConflict = false
-            app.clearAnnotationDraft(forAnnotationID: annotation.id)
-            return
-        }
-        if draft == baseBody {
-            baseBody = newBody
-            draft = newBody
-            saveError = nil
-            isConflict = false
-            app.clearAnnotationDraft(forAnnotationID: annotation.id)
-            return
-        }
-        if baseBody != newBody {
-            isConflict = true
-            saveError = "正文已在外部修改，草稿保留。载入最新后再保存。"
-        }
-    }
-
-    private func saveCurrent(_ value: String) -> Bool {
-        let result = app.saveAnnotationBody(
-            id: annotation.id,
-            body: value,
-            expectedBaseBody: baseBody
-        )
-        switch result {
-        case .saved(let saved):
-            baseBody = saved.body
-            if draft != saved.body { draft = saved.body }
-            saveError = nil
-            isConflict = false
-            app.clearAnnotationDraft(forAnnotationID: annotation.id)
-            return true
-        case .conflict(let message):
-            isConflict = true
-            saveError = message
-            _ = app.stashAnnotationDraft(value, forAnnotationID: annotation.id, baseBody: baseBody)
-            return false
-        case .rejected(let message), .failed(let message), .notFound(let message):
-            isConflict = false
-            saveError = message
-            _ = app.stashAnnotationDraft(value, forAnnotationID: annotation.id, baseBody: baseBody)
-            return false
-        }
-    }
-
-    private func reloadLatest() {
-        let latest = app.annotationNotes.first(where: { $0.id == annotation.id })?.body ?? annotation.body
-        baseBody = latest
-        draft = latest
-        saveError = nil
-        isConflict = false
-        app.clearAnnotationDraft(forAnnotationID: annotation.id)
     }
 
     // MARK: - 失锚重新关联
@@ -1062,16 +1231,19 @@ private struct AnnotationPanelRow: View {
 
     private var bodyEditor: some View {
         AnnotationBodyEditor(
-            text: $draft,
+            text: Binding(
+                get: { draftModel.draft },
+                set: { draftModel.setDraft($0) }
+            ),
             focusToken: focusToken,
             retryToken: retryToken,
-            onSave: { value in saveCurrent(value) },
+            onSave: { value in draftModel.saveCurrent(value) },
             onFocus: {
                 if focusToken > 0 { app.consumeAnnotationFocus(id: annotation.id, token: focusToken) }
             }
         )
         .overlay(alignment: .topLeading) {
-            if draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if draftModel.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 Text("写批注…（留空即纯高亮）")
                     .font(RefinedPanelFont.body)
                     .foregroundStyle(RefinedStyle.panelInk2.opacity(0.75))
@@ -1099,8 +1271,8 @@ private struct AnnotationPanelRow: View {
                 .foregroundStyle(RefinedStyle.panelInk)
                 .fixedSize(horizontal: false, vertical: true)
             Spacer(minLength: 6)
-            if isConflict {
-                Button("载入最新") { reloadLatest() }
+            if draftModel.isConflict {
+                Button("载入最新") { draftModel.reloadLatest() }
                     .buttonStyle(.plain)
                     .font(RefinedPanelFont.meta)
                     .foregroundStyle(RefinedStyle.panelAccent)

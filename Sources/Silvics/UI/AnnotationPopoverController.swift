@@ -78,6 +78,8 @@ final class AnnotationPopoverController: NSObject {
         visibleFrame: NSRect,
         returnFocus: NSView?
     ) {
+        // 右键 / 快捷键可以在 composer 还开着时直接换选区或弹工具栏：先暂存旧草稿再切。
+        if mode == .composer { stashCurrentDraftIfNeeded() }
         self.selection = selection
         self.target = nil
         self.viewerMarks = []
@@ -104,9 +106,10 @@ final class AnnotationPopoverController: NSObject {
         returnFocus: NSView?
     ) {
         guard !marks.isEmpty else {
-            hide()
+            if mode == .composer { stashAndHide() } else { hide() }
             return
         }
+        if mode == .composer { stashCurrentDraftIfNeeded() }
         self.selection = nil
         self.target = nil
         self.viewerMarks = marks
@@ -134,6 +137,9 @@ final class AnnotationPopoverController: NSObject {
         returnFocus: NSView?
     ) {
         guard actions.saveAnnotation != nil else { return }
+        // 从 composer 直接重入或切到另一选区 / 另一条批注：先把当前草稿落 local + storage。
+        // 同键重入会在下面从 localDrafts 恢复，不把当前文字清掉，也不串到别的键。
+        if mode == .composer { stashCurrentDraftIfNeeded() }
         var resolvedTarget = target
         if resolvedTarget.annotationId != nil, resolvedTarget.baseBody == nil {
             resolvedTarget.baseBody = initialText
@@ -255,7 +261,7 @@ final class AnnotationPopoverController: NSObject {
         switch result {
         case .saved(let id):
             let key = currentDraftKey ?? AnnotationPopoverDraftKey(target: target)
-            localDrafts.removeValue(forKey: key)
+            purgeLocalDrafts(matching: key)
             // 成功保存由存储 API 清草稿（并保留提交标记挡重复提交）；这里不再调 clearDraft，
             // 否则会把存储侧的防重复标记一起清掉。
             lastErrorMessage = nil
@@ -277,7 +283,7 @@ final class AnnotationPopoverController: NSObject {
             return
         }
         if let key = currentDraftKey {
-            localDrafts.removeValue(forKey: key)
+            purgeLocalDrafts(matching: key)
             actions.clearDraft?(key)
         }
         draft = ""
@@ -320,12 +326,38 @@ final class AnnotationPopoverController: NSObject {
         let trimmed = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         if !trimmed.isEmpty {
             let value = AnnotationPopoverDraftValue(body: draft, baseBody: target?.baseBody)
+            purgeLocalDrafts(matching: key, keeping: key)
             localDrafts[key] = value
             actions.storeDraft?(key, value)
         } else {
-            localDrafts.removeValue(forKey: key)
+            purgeLocalDrafts(matching: key)
             actions.clearDraft?(key)
         }
+    }
+
+    /// 同一个目标可能因为来源标题/锚点微调换过 UI 键；清缓存时把同一目标的旧键一并清掉，
+    /// 否则取消或保存成功后旧本地缓存还能被重新打开的同目标命中。
+    private func purgeLocalDrafts(
+        matching key: AnnotationPopoverDraftKey,
+        keeping kept: AnnotationPopoverDraftKey? = nil
+    ) {
+        for candidate in localDrafts.keys
+        where candidate != kept && Self.sameTarget(candidate, key) {
+            localDrafts.removeValue(forKey: candidate)
+        }
+    }
+
+    private static func sameTarget(
+        _ lhs: AnnotationPopoverDraftKey,
+        _ rhs: AnnotationPopoverDraftKey
+    ) -> Bool {
+        guard lhs.sourceId == rhs.sourceId, lhs.annotationId == rhs.annotationId else { return false }
+        if lhs.annotationId != nil { return true }
+        return lhs.location == rhs.location
+            && lhs.length == rhs.length
+            && lhs.quote == rhs.quote
+            && lhs.prefix == rhs.prefix
+            && lhs.suffix == rhs.suffix
     }
 
     // MARK: - 查看与编辑入口
@@ -383,10 +415,13 @@ final class AnnotationPopoverController: NSObject {
 
     func setComposerFocus(_ focused: Bool) {
         guard mode == .composer else { return }
+        // 失焦（切窗口 / 点别处）先把已写内容落 storage，不等收起，也不清掉输入框里的内容。
+        if !focused { stashCurrentDraftIfNeeded() }
         model.isComposerFocused = focused
     }
 
     func hide() {
+        if mode == .composer { stashCurrentDraftIfNeeded() }
         let wasKey = panel?.isKeyWindow == true
         let wasComposer = mode == .composer
         removeEventMonitor()
