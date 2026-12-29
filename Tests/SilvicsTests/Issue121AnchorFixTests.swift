@@ -498,6 +498,312 @@ final class Issue121AnchorFixTests: XCTestCase {
         XCTAssertEqual(try repo.clip(id: clipB.id)?.body, bodyB)
     }
 
+    // MARK: - 剪藏异步保存生命周期：重开继承、乱序意图、删除迟到回调、失败可恢复
+
+    private func storedClipBody(_ id: String) -> String? {
+        (try? repo.clip(id: id))?.body
+    }
+
+    private func clipEditorParent(
+        app: AppState,
+        text: String,
+        revision: Int,
+        onChange: @escaping (String) -> Void
+    ) -> NoteEditorView {
+        NoteEditorView(
+            initialText: text,
+            text: text,
+            textRevision: revision,
+            liveText: { app.isEditingClipBody ? app.clipDraftBody : (app.current?.body ?? text) },
+            resolvedKeys: [],
+            mentions: [],
+            appearance: AppearanceSettings(),
+            editable: true,
+            rendersWikiLinks: false,
+            onChange: onChange,
+            completionProvider: { _, _ in [] },
+            onRequestNewNote: nil,
+            onOpenLink: { _ in }
+        )
+    }
+
+    private func makeClipEditor(
+        app: AppState,
+        onChange: @escaping (String) -> Void
+    ) -> (window: NSWindow, textView: EditorTextView, coordinator: NoteEditorView.Coordinator) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 520, height: 360),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: 520, height: 360))
+        let textView = EditorTextView(usingTextLayoutManager: true)
+        textView.isRichText = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.allowsUndo = false
+        textView.frame = NSRect(x: 0, y: 0, width: 520, height: 360)
+        textView.textContainer?.widthTracksTextView = true
+        textView.textContainerInset = NSSize(width: 28, height: 24)
+        scrollView.documentView = textView
+        window.contentView = scrollView
+        let text = app.clipDraftBody
+        textView.string = text
+        let parent = clipEditorParent(
+            app: app,
+            text: text,
+            revision: Int(truncatingIfNeeded: app.current?.updatedAt ?? 0),
+            onChange: onChange
+        )
+        let coordinator = parent.makeCoordinator()
+        coordinator.wire(textView: textView)
+        coordinator.attach(textView: textView, scrollView: scrollView)
+        textView.setSelectedRange(NSRange(location: 0, length: 0))
+        coordinator.restyle(force: true)
+        window.makeKeyAndOrderFront(nil)
+        window.makeFirstResponder(textView)
+        textView.layoutSubtreeIfNeeded()
+        addTeardownBlock { [weak coordinator] in
+            coordinator?.teardown()
+            window.orderOut(nil)
+        }
+        return (window: window, textView: textView, coordinator: coordinator)
+    }
+
+    /// 同一篇在「完成编辑」等待图片期间重开：继承最新待保存草稿；
+    /// 旧请求返回时不能覆盖新键入，也不能让编辑器走外部替换清掉撤销栈。
+    func testClipReopenDuringLocalizationInheritsPendingDraftAndKeepsNewEditsAndUndo() async throws {
+        let imageURL = "https://example.com/issue-121-reopen-very-long-image-name-for-pending-draft.png"
+        let fetcher = AnchorFixGatedFetcher()
+        app.clipImageFetcher = fetcher
+
+        let originalBody = "开头段。\n\n图片后的引文。\n\n尾段。"
+        let clip = try makeClip(title: "重入剪藏", body: originalBody)
+        app.loadAll()
+        app.select(clip.id)
+        app.beginClipBodyEdit()
+
+        let pendingDraft = "![图](\(imageURL))\n\n前置插入。\n\n图片后的引文。\n\n尾段。"
+        app.clipDraftBody = pendingDraft
+        let pendingQuoteRange = (pendingDraft as NSString).range(of: "图片后的引文")
+        let anchor = try captureAnchor(
+            in: pendingDraft,
+            range: pendingQuoteRange,
+            sourceId: clip.id,
+            sourceTitle: clip.title
+        )
+        guard case .saved(let annotation) = app.createAnnotation(anchor: anchor, body: "批注要跟最新草稿定位。") else {
+            return XCTFail("编辑态应能保存批注")
+        }
+        XCTAssertEqual(app.annotationPlacement(for: annotation), .located(pendingQuoteRange))
+
+        app.endClipBodyEdit()
+        XCTAssertFalse(app.isEditingClipBody)
+        await fetcher.waitUntilEntered()
+
+        // 同一篇在旧保存还卡在图片本地化时重开编辑：拿到的是待保存草稿，不是库里的旧正文。
+        app.beginClipBodyEdit()
+        XCTAssertTrue(app.isEditingClipBody)
+        XCTAssertEqual(app.clipEditingNoteID, clip.id)
+        XCTAssertEqual(app.clipDraftBody, pendingDraft, "同篇重开要继承最新待保存内容")
+
+        // 真编辑器里继续键入：草稿与撤销栈都要留下来。
+        let editor = makeClipEditor(app: app, onChange: { self.app.clipDraftBody = $0 })
+        editor.textView.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.textView.insertText("新字", replacementRange: editor.textView.selectedRange())
+        let typedDraft = "新字" + pendingDraft
+        XCTAssertEqual(app.clipDraftBody, typedDraft)
+        XCTAssertTrue(editor.coordinator.canUndo, "键入后应有可撤销步骤")
+        let typedQuoteRange = (typedDraft as NSString).range(of: "图片后的引文")
+        XCTAssertNotEqual(typedQuoteRange.location, pendingQuoteRange.location, "夹具：新键入让引文偏移后移")
+        XCTAssertEqual(app.annotationPlacement(for: annotation), .located(typedQuoteRange))
+
+        fetcher.release()
+        await waitUntil("旧保存本地化落库") {
+            guard let stored = self.storedClipBody(clip.id) else { return false }
+            return stored.contains("attachments/\(clip.id)/")
+        }
+        try? await Task.sleep(nanoseconds: 80_000_000)
+
+        // 旧请求回来：新键入的草稿与编辑器正文都不许被覆盖，撤销栈也不许被清。
+        XCTAssertEqual(app.clipDraftBody, typedDraft, "旧保存返回不能覆盖重开后的新编辑")
+        XCTAssertTrue(app.isEditingClipBody)
+        XCTAssertEqual(app.clipEditingNoteID, clip.id)
+        XCTAssertEqual(app.annotationPlacement(for: annotation), .located(typedQuoteRange))
+
+        let currentNote = try XCTUnwrap(app.current)
+        let updatedParent = clipEditorParent(
+            app: app,
+            text: app.clipDraftBody,
+            revision: Int(truncatingIfNeeded: currentNote.updatedAt),
+            onChange: { self.app.clipDraftBody = $0 }
+        )
+        editor.coordinator.parent = updatedParent
+        editor.coordinator.syncEditorState()
+        XCTAssertEqual(editor.textView.string, typedDraft, "旧请求返回不能把编辑器正文换成旧快照")
+        XCTAssertTrue(editor.coordinator.canUndo, "旧请求返回不能清空撤销栈")
+    }
+
+    /// 两次保存乱序（旧保存卡住、新意图先落库）：用户把草稿改回库里原文，也要顶掉旧保存。
+    func testClipOverlappingSavesLatestIntentWinsWhenRevertedToStoredBody() async throws {
+        let imageURL = "https://example.com/issue-121-revert-very-long-image-name-for-overlap.png"
+        let fetcher = AnchorFixGatedFetcher()
+        app.clipImageFetcher = fetcher
+
+        let originalBody = "原文第一段。\n\n原文引文。\n\n原文尾段。"
+        let clip = try makeClip(title: "改回原文剪藏", body: originalBody)
+        app.loadAll()
+        app.select(clip.id)
+        app.beginClipBodyEdit()
+        app.clipDraftBody = "![图](\(imageURL))\n\n改过的正文。"
+        app.endClipBodyEdit()
+        await fetcher.waitUntilEntered()
+
+        // 重开后改回库里原文：虽然与库里旧正文相同，仍是更新的保存意图。
+        app.beginClipBodyEdit()
+        app.clipDraftBody = originalBody
+        app.endClipBodyEdit()
+        try? await Task.sleep(nanoseconds: 100_000_000)
+
+        fetcher.release()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(storedClipBody(clip.id), originalBody, "迟到的旧保存不能盖掉改回原文的意图")
+        XCTAssertEqual(app.current?.body, originalBody)
+        XCTAssertFalse(app.isEditingClipBody)
+    }
+
+    /// 两次保存乱序：用户把草稿清成空串，最新的空串意图必须赢过卡住的旧保存。
+    func testClipOverlappingSavesLatestEmptyIntentWinsOverOlderStuckSave() async throws {
+        let imageURL = "https://example.com/issue-121-empty-very-long-image-name-for-overlap.png"
+        let fetcher = AnchorFixGatedFetcher()
+        app.clipImageFetcher = fetcher
+
+        let originalBody = "原文第一段。\n\n原文引文。\n\n原文尾段。"
+        let clip = try makeClip(title: "清空草稿剪藏", body: originalBody)
+        app.loadAll()
+        app.select(clip.id)
+        app.beginClipBodyEdit()
+        app.clipDraftBody = "![图](\(imageURL))\n\n改过的正文。"
+        app.endClipBodyEdit()
+        await fetcher.waitUntilEntered()
+
+        app.beginClipBodyEdit()
+        app.clipDraftBody = ""
+        app.endClipBodyEdit()
+        await waitUntil("空串意图先落库") { self.storedClipBody(clip.id) == "" }
+
+        fetcher.release()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+
+        XCTAssertEqual(storedClipBody(clip.id), "", "迟到的旧保存不能盖掉空串意图")
+        XCTAssertEqual(app.current?.body, "")
+        XCTAssertFalse(app.isEditingClipBody)
+    }
+
+    /// 删除最后一篇剪藏时：清掉编辑会话与在途保存；批注显示原文已删除；
+    /// 迟到回调不许复活/覆盖，也不报过期的保存失败。
+    func testClipDeleteLastWhileEditingAndInFlightSaveClearsSessionAndAnnotationsSeeSourceDeleted() async throws {
+        let imageURL = "https://example.com/issue-121-delete-very-long-image-name-for-late-result.png"
+        let fetcher = AnchorFixGatedFetcher()
+        app.clipImageFetcher = fetcher
+
+        let body = "开头。\n\n删除测试引文。\n\n尾段。"
+        let clip = try makeClip(title: "将被删除的剪藏", body: body)
+        let oldAnchor = try anchor(for: clip, quote: "删除测试引文")
+        let annotation = try repo.createAnnotation(anchor: oldAnchor, body: "原文删除后仍保留的批注。")
+        app.loadAll()
+        app.select(clip.id)
+        XCTAssertEqual(app.annotationPlacement(for: annotation), .located(try XCTUnwrap(oldAnchor.resolvedRange(in: body))))
+
+        app.beginClipBodyEdit()
+        app.clipDraftBody = "![图](\(imageURL))\n\n删除测试引文。\n\n尾段。"
+        app.endClipBodyEdit()
+        await fetcher.waitUntilEntered()
+
+        // 旧保存还在等图片时重开编辑并改动草稿，然后删掉最后一篇剪藏。
+        app.beginClipBodyEdit()
+        app.clipDraftBody = "删除前刚改的草稿。\n\n删除测试引文。\n\n尾段。"
+        XCTAssertTrue(app.isEditingClipBody)
+        app.deleteClip(id: clip.id)
+
+        XCTAssertNil(try repo.clip(id: clip.id), "剪藏确实删掉")
+        XCTAssertNil(app.current)
+        XCTAssertFalse(app.isEditingClipBody, "删掉最后一篇要清掉编辑会话")
+        XCTAssertNil(app.clipEditingNoteID)
+        XCTAssertEqual(app.annotationPlacement(for: annotation), .sourceDeleted, "批注要显示原文已删除")
+        XCTAssertNil(app.annotationSourceBody(forSource: clip.id))
+        XCTAssertEqual(app.annotationDeletedCount, 1)
+
+        // 迟到回调回来：不能复活、不能覆盖、不能把批注算回有原文。
+        app.clearStatus()
+        fetcher.release()
+        try? await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertNil(try repo.clip(id: clip.id))
+        XCTAssertNil(app.current)
+        XCTAssertFalse(app.isEditingClipBody)
+        XCTAssertEqual(app.annotationPlacement(for: annotation), .sourceDeleted)
+        XCTAssertEqual(app.annotationDeletedCount, 1)
+        let status = app.statusMessage ?? ""
+        XCTAssertFalse(status.contains("保存正文失败"), "删除后的迟到回调不该报保存失败：\(status)")
+    }
+
+    /// 写盘失败：保留本次输入可重开恢复并同文重试；切到别篇不串写、别篇保存不碰这篇。
+    func testClipWriteFailureKeepsRecoverableDraftForRetryWithoutCrossClipWrites() async throws {
+        let bodyA = "A 原文。\n\nA 尾段。"
+        let bodyB = "B 原文。\n\nB 尾段。"
+        let clipA = try makeClip(title: "失败剪藏A", body: bodyA)
+        let clipB = try makeClip(title: "剪藏B", body: bodyB)
+        app.loadAll()
+        app.select(clipA.id)
+        app.beginClipBodyEdit()
+        let recovered = "失败前输入的新正文。\n\nA 尾段。"
+        app.clipDraftBody = recovered
+
+        let blocker = vault.url.appendingPathComponent("blocked-clip-vault")
+        try Data("x".utf8).write(to: blocker)
+        let originalVault = repo.vaultURL
+        repo.vaultURL = blocker
+        app.repo.vaultURL = blocker
+        defer {
+            repo.vaultURL = originalVault
+            app.repo.vaultURL = originalVault
+        }
+
+        app.endClipBodyEdit()
+        await waitUntil("写盘失败提示") {
+            self.app.statusMessage?.contains("保存正文失败") ?? false
+        }
+        XCTAssertEqual(storedClipBody(clipA.id), bodyA, "写盘失败不改库里正文")
+        XCTAssertEqual(app.current?.body, bodyA)
+        XCTAssertFalse(app.isEditingClipBody)
+
+        // 切到另一篇：A 的失败草稿不能串到 B，B 正常保存。
+        repo.vaultURL = originalVault
+        app.repo.vaultURL = originalVault
+        app.select(clipB.id)
+        app.beginClipBodyEdit()
+        XCTAssertEqual(app.clipEditingNoteID, clipB.id)
+        XCTAssertEqual(app.clipDraftBody, bodyB, "别篇失败草稿不能串到 B")
+        let draftB = "B 新正文。\n\nB 尾段。"
+        app.clipDraftBody = draftB
+        app.endClipBodyEdit()
+        await waitUntil("B 落库") { self.storedClipBody(clipB.id) == draftB }
+        XCTAssertEqual(storedClipBody(clipA.id), bodyA, "B 的保存不能碰 A")
+
+        // 回到 A 重开编辑：恢复失败那次输入，同文直接重试成功。
+        app.select(clipA.id)
+        app.beginClipBodyEdit()
+        XCTAssertEqual(app.clipEditingNoteID, clipA.id)
+        XCTAssertEqual(app.clipDraftBody, recovered, "写盘失败要保留本次会话的可恢复输入")
+        app.endClipBodyEdit()
+        await waitUntil("A 重试落库") { self.storedClipBody(clipA.id) == recovered }
+        XCTAssertEqual(app.current?.body, recovered)
+        XCTAssertEqual(app.current?.id, clipA.id)
+        XCTAssertEqual(storedClipBody(clipB.id), draftB)
+    }
+
     // MARK: - 周期性重复引文：写入前提示扩大选区，不建看不见的高亮，保留批注草稿
 
     func testPeriodicRepeatedQuoteRejectsBeforeWriteAndKeepsAnnotationDraft() throws {
