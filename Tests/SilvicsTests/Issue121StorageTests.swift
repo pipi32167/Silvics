@@ -581,6 +581,40 @@ final class Issue121StorageTests: XCTestCase {
         XCTAssertEqual(relocated.annotationAnchor?.resolvedRange(in: newBody), secondRange)
     }
 
+    func testR05RelocateOverlappingQuoteKeepsSelectedOccurrence() throws {
+        let source = try makeSource("重叠引文原文", body: "开头。\n\n旧引文。\n\n结尾。")
+        let oldAnchor = try captureAnchor(for: source, quote: "旧引文")
+        let annotation = try repo.createAnnotation(anchor: oldAnchor, body: "重叠引文重新关联。")
+
+        // 「甲甲甲」里手选后两个「甲」：候选必须包含重叠出现处，否则会把选区认成前两个。
+        let newBody = "甲甲甲"
+        var edited = try XCTUnwrap(try repo.note(id: source.id))
+        edited.body = newBody
+        _ = try repo.save(edited)
+        let selectedRange = NSRange(location: 1, length: 2)
+        let overlappingAnchor = try XCTUnwrap(AnnotationAnchor.capture(
+            in: newBody, range: selectedRange, sourceId: source.id, sourceTitle: source.title
+        ))
+        XCTAssertEqual(overlappingAnchor.quote, "甲甲")
+        XCTAssertEqual(overlappingAnchor.prefix, "甲")
+        XCTAssertNil(
+            AnnotationRelocation.verifyRelocation(anchor: overlappingAnchor, in: newBody),
+            "重叠引文按上下文应唯一落到选中的那一处"
+        )
+
+        let app = AppState(repo: repo)
+        app.select(source.id)
+        let result = app.relocateAnnotation(id: annotation.id, anchor: overlappingAnchor)
+        guard case .saved(let relocated) = result else {
+            return XCTFail("重叠引文应能重新关联：\(result)")
+        }
+        XCTAssertEqual(relocated.id, annotation.id)
+        XCTAssertEqual(relocated.annotationAnchor?.location, 1, "保留选中的后两个「甲」")
+        XCTAssertEqual(relocated.annotationAnchor?.length, 2)
+        XCTAssertEqual(relocated.annotationAnchor?.prefix, "甲")
+        XCTAssertEqual(relocated.annotationAnchor?.quote, "甲甲")
+    }
+
     func testR05RelocateRejectsDifferentSource() throws {
         let sourceA = try makeSource("原来源", body: "甲的一段引文。")
         let sourceB = try makeSource("另一篇", body: "乙的一段引文。")

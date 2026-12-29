@@ -56,14 +56,14 @@ enum AnnotationRelocation {
         guard let bestScore = scored.map(\.score).max() else { return .staleSelection }
         let best = scored.filter { $0.score == bestScore }
         guard best.count == 1, best[0].range == selected else { return .ambiguous }
-        guard anchor.resolvedRange(in: source) == selected else { return .ambiguous }
         return nil
     }
 
     /// 全文里 `quote` 的全部不重叠出现处及上下文得分。
     ///
-    /// 口径与 `AnnotationAnchor.resolvedRange` 一致（同样按 `prefix`/`suffix` 匹配字符数计分），
-    /// 那边不暴露分数，这里保留一份纯函数给歧义判定用。
+    /// 口径与 `AnnotationAnchor` 的上下文计分一致（同样按 `prefix`/`suffix` 匹配字符数计分），
+    /// 并且枚举重叠出现处。当前分支基线的 `AnnotationAnchor` 还没有合并 organize 的
+    /// `candidates(in:)` / `resolution(in:)`，这里先保留一份独立实现；集成后由那份唯一口径替换。
     static func scoredOccurrences(
         of anchor: AnnotationAnchor,
         in source: String
@@ -71,14 +71,17 @@ enum AnnotationRelocation {
         let ns = source as NSString
         guard !anchor.quote.isEmpty, ns.length > 0 else { return [] }
         var result: [(range: NSRange, score: Int)] = []
-        var search = NSRange(location: 0, length: ns.length)
-        while search.length > 0 {
+        var cursor = 0
+        while cursor < ns.length {
+            let search = NSRange(location: cursor, length: ns.length - cursor)
             let found = ns.range(of: anchor.quote, options: [], range: search)
             guard found.location != NSNotFound else { break }
             result.append((found, contextScore(anchor: anchor, candidate: found, in: ns)))
-            let next = NSMaxRange(found)
-            guard next < ns.length else { break }
-            search = NSRange(location: next, length: ns.length - next)
+            // 允许重叠：相交的引文（例如「甲甲甲」里选后两个「甲」）也要进候选。
+            // 从命中起点往后挪一个组合字符边界，而不是跳过整段引文。
+            let next = NSMaxRange(ns.rangeOfComposedCharacterSequence(at: found.location))
+            guard next > cursor else { break }
+            cursor = next
         }
         return result
     }
