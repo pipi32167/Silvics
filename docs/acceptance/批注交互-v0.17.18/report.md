@@ -4,10 +4,11 @@
 
 | 项 | 值 |
 | --- | --- |
-| commit | b6f0828（验收提交）· 基线 2c357d5 · 旧报告 a16d291 |
+| commit | 2d65378（最终代码）· b6f0828（交互截图）· 基线 2c357d5 · 旧版对照 a16d291 |
 | 验收时间 | 2026-12-29 23:17 CST |
 | 环境 | macOS 27 / Xcode 27.2 / Swift 6.4 / 2560x1600 @2x（1280×800 主窗、900×600 窄窗）/ 默认主题（苔绿浅色） |
 | 数据 | b6f0828 UI 证据：独立副本 SilvicsCapture121.app（com.silvics.app.capture121，独立 /tmp 三沙箱）跑 annotation-flow-demo @1280×800、@900×600 与 annotation-search @1280×800 三场景一次，SILVICS_DB + SILVICS_VAULT + SILVICS_NO_SYNC=1 齐全，产出 35 张图；沿用既有验收目录的基线 2c357d5 / 旧版 a16d291 raw 原图与未改界面证据（raw 保留在 artifacts/raw/，旧报告归档 archive-a16d291/）。全量 Debug 测试（b6f0828，内部盘）：Executed 2226 tests, with 0 failures (0 unexpected) in 378.093 (379.183) seconds，** TEST SUCCEEDED **。不碰真实库/vault/偏好/钥匙串/用户运行中的 Silvics；不发 AI 请求。 |
+| 最终回归 | 2d65378 在内置盘完成 Debug 测试。新增的 5 项剪藏用例在修复前全部失败，修复后 59 项定向测试通过。全量结果为 `Executed 2231 tests, with 0 failures (0 unexpected) in 375.396 (376.039) seconds`，`TEST SUCCEEDED`。 |
 | 缓存版本 | 不适用（macOS 原生应用） |
 | 验收人 | agent |
 
@@ -27,7 +28,7 @@
 | 06 | 搜索命中与选择：输入不自动切走，选择后打开实际命中项（b6f0828 宽/窄两尺寸） | 决定：搜索输入不自动切换阅读项，选择后打开实际命中。日志：设查询词「集成唯一词121」后「搜索不自动切走正在读的笔记=通过（搜索前后均为另一段可高亮的文字，选中不变）」；行数=1、正文上下文「…题。正文集成唯一词121 第二行 [[自测目标]] #自测标签」、字段=命中正文、纯高亮不混入；再经 RefinedSelection.step 上下键落到命中项后「上下键按命中列表选择=通过」「结果选择后左栏与主区一致=通过（主区=左栏=第一句自测标题）」「主区打开实际命中项正文=通过 正文含唯一词=true」。图：1280 左栏搜索「集成唯一词121」全部 1 条命中、该行勾选，主区标题/正文/来源条即该命中；900 窄窗按规则隐藏左栏，主区同样打开命中项（左栏数据由日志断言） | 通过 | `artifacts/06-搜索命中与选择-宽窄两尺寸-b6f0828.png` |
 | 07 | 搜索命中来源：不重复显示来源、上下文两行完整（基线 / a16d291 / b6f0828 三版对比） | 决定：命中来源不重复显示来源。b6f0828 命中来源行 meta 只留「命中来源 · 原文已删除」「命中来源 · 待重新定位」，不再重复截断来源；上下文行给完整「来源：…被删除的原文笔记」「来源：…被改写的原文笔记」；命中引文行 meta 仍保留来源、上下文给「引文：…」；第 4 条引文上下文折两行后整词可见「…更有效：合上笔记，先试着自己讲一遍」（lineLimit(2)）；纯高亮不混入、共 4 条命中。三版同夹具同尺寸：基线只有结果行，a16d291 增上下文但 meta 重复来源，b6f0828 去重 + 两行上下文 | 通过 | `artifacts/07-搜索命中来源去重-三版对比-2x.png` |
 | 08 | 重叠批注查看浮层：点左缘 2pt 标记列出全部重叠批注（b6f0828 宽/窄两尺寸） | 自测构造 NSEvent leftMouseDown/leftMouseUp 直接交给 EditorTextView 点左缘标记（标记 {{302.25,96},{7,20}}）后：「点左缘标记查看重叠批注=通过 浮层=显示 条数=2」。图：标题「批注（2）」列出同一引文「被选中的文字在这里」的两条批注（第一句自测标题 / 第二条自测批注），各带引文、正文与「编辑 / 独立打开 / 右栏定位」；1280×800 与 900×600 浮层尺寸一致（680×444 px @2x）；主窗对应帧 capture-annotation-08-viewer-0.png 显示点选前的主窗状态 | 通过 | `artifacts/08-重叠批注查看浮层-宽窄两尺寸-b6f0828.png` |
-| 09 | 只读剪藏阅读版选区工具栏：四项完整、正文未改写（b6f0828 1280×800） | 只读剪藏「选区批注自测只读剪藏」阅读版：setSelectedRange {20,11} + 合成 mouseUp 弹工具栏，引文=只读剪藏里可拖选的文字，四项「高亮｜批注｜问 AI｜复制」完整、工具栏 292×40 pt；「只读剪藏选区弹工具栏=通过」「只读剪藏正文未被改写=通过」；900×600 同一自测同过（见 16）。仅覆盖阅读版，不覆盖剪藏异步重入（另一任务并行处理，见未覆盖） | 通过 | `artifacts/09-只读剪藏选区工具栏-b6f0828-1280.png` |
+| 09 | 只读剪藏阅读版选区工具栏：四项完整、正文未改写（b6f0828 1280×800） | 只读剪藏「选区批注自测只读剪藏」阅读版：setSelectedRange {20,11} + 合成 mouseUp 弹工具栏，引文=只读剪藏里可拖选的文字，四项「高亮｜批注｜问 AI｜复制」完整、工具栏 292×40 pt；「只读剪藏选区弹工具栏=通过」「只读剪藏正文未被改写=通过」；900×600 同一自测同过（见 16）。仅覆盖阅读版。剪藏连续保存由单独的回归测试验证。 | 通过 | `artifacts/09-只读剪藏选区工具栏-b6f0828-1280.png` |
 | 10 | 只读剪藏阅读版：基线与新版逐像素一致、无回归（a16d291 证据，b6f0828 未改阅读版绘制） | clips-reading-demo「三档阅读演示」阅读版：标题、三档控件、正文、列表、引用、表格与基线完全一致；全窗 1280×800 与 900×600 各自 diff=0 px，裁剪区域亦一致。b6f0828 未改剪藏阅读版渲染（仅改搜索命中行与取证自测），沿用既有 raw 原图重新生成对照 | 通过 | `artifacts/10-只读剪藏阅读版-基线2c357d5-vs-a16d291.png` |
 | 11 | 按来源导出 Markdown：模块底部入口与模块列表（a16d291 证据，b6f0828 未改） | 批注模块「全部 5 篇」列表、选中态与副信息两版一致（逐像素差 3504 px 全部在左下导出入口区域）；新版底部固定「导出批注 Markdown…」按钮，图标+文案完整不折行、不挤列表。导出按来源分组、含纯高亮标记/长引文/多行正文/已删除来源，取消不写、拒绝覆盖由 Issue121OrganizeExportTests 覆盖。b6f0828 仅改搜索命中行，模块列表未变 | 通过 | `artifacts/11-导出入口与模块列表-基线2c357d5-vs-a16d291.png` |
 | 12 | 右栏批注页：重叠两条 + 纯高亮一条、900×600 可滚动视口（a16d291 证据） | 自测真实保存的两条批注锚定同一引文（重叠）+ 一条纯高亮：1280×800 右栏批注页三条完整（含纯高亮占位「写批注…（留空即纯高亮）」，动作「独立打开/回到原文/转为笔记/删除」）；900×600 右栏浮层同宽 328 pt、可滚动，仅前两条完整可见。HEAD 代码核对同文案/按钮（RefinedReferencePanel.swift）。像素证据版本为 a16d291：b6f0828 重构右栏草稿落盘与重新关联候选并重排该行，文案未变但本线未重拍 | 通过 | `artifacts/12-重叠批注右栏列表与900滚动-a16d291.png` |
@@ -49,7 +50,7 @@
 | 用例 | 原因 |
 | --- | --- |
 | 系统级真实键鼠/菜单/拖选与中文输入法组字 | 本轮点击、键盘与输入全部是 AppKit 进程内合成事件 / 直接 API：setSelectedRange 设选区、构造 NSEvent.leftMouseUp/rightMouseDown 后直接交 EditorTextView、NSApp.sendAction 触发 addAnnotation:/highlightSelection:、构造 keyEvent 后直接交输入框、composer.insertText、popover.toggleExpanded()、RefinedSelection.step + app.select；未用 CGEvent/osascript/System Events/辅助功能/录屏，未做系统级点击。真实拖选、真实右键菜单点击、真实 Esc/Enter/⌘↩、真点展开/收起、真点左缘标记、真点剪藏选区未覆盖。组字期间隐藏高亮/不抢按键由 Issue121IntegrationTests 与 Issue121EditorInteractionTests 覆盖 |
-| 剪藏异步重入风险（另一任务并行处理） | 同一时间有另一任务处理剪藏异步重入/剪藏编辑态校验。本报告截图只覆盖只读剪藏阅读版选区工具栏（09、16）与阅读版无回归（10），未验证该异步重入风险，不能据此认为该风险已在截图中验过 |
+| 剪藏连续保存时的界面变化 | 截图 09、10、16 覆盖只读阅读版。2d65378 新增 5 条 XCTest，用模拟图片下载验证同篇重开、乱序保存、改回原文、清空、删除及失败重试。未对这些场景重新截图。 |
 | 输入框保存失败/冲突提示与重试、显式取消动作的像素 | 本轮补拍空态、填入两行、展开/收起三态（04、15）；失败/冲突态需要真实保存失败，未拍。保存失败保留同文重试、冲突「载入最新」、取消不写由 Issue121EditorPopoverTests、Issue121IntegrationTests、Issue121AnchorFixTests、Issue121DraftFixTests 覆盖（全量 2226 项通过） |
 | b6f0828 右栏批注页像素（重叠列表、900 滚动、待重新定位入口） | 12、13 沿用 a16d291 旧证据（raw 与 2x 图归档保留）：b6f0828（0b6a348/97b695d）重构右栏草稿停笔落盘与重新关联候选并重排该行。HEAD 代码核对提示/按钮文案与样式未变（RefinedReferencePanel.relocationRow、actions），但本线受保护取证通道只覆盖自测流程，未重拍右栏；b6f0828 新拍的重叠证据为 08 查看浮层与 05 主窗重开标记 |
 | 重新关联点击后的成功/拒绝/歧义提示 | 13 仅拍到入口与待重定位态；点击需系统级鼠标。保留 ID/正文/标题/链接/标签、歧义与跨来源拒绝、删除来源保留、重叠引文候选由 Issue121AnchorFixTests 与 Issue121StorageTests.testR05Relocate* 覆盖（全量） |
@@ -63,13 +64,15 @@
 ## 复现命令
 
 ```bash
-# 1) 全量（内置盘已跑，记录在 /private/tmp/silvics-121-internal.P3TJmfW0/logs/full-reviewed.log，本轮未重跑）：xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug -destination 'platform=macOS' ... test → Executed 2226 tests, with 0 failures (0 unexpected) in 378.093 (379.183) seconds；** TEST SUCCEEDED **
-# 2) b6f0828 三场景取证（内置盘；取证副本 SilvicsCapture121.app，独立 /tmp 沙箱；脚本 /private/tmp/silvics-121-internal.P3TJmfW0/logs/shots/run-scene.sh）：
-R=/private/tmp/silvics-121-internal.P3TJmfW0; "$R/logs/shots/run-scene.sh" annotation-flow-demo-1280x800 annotation-flow-demo annotation 1280x800; "$R/logs/shots/run-scene.sh" annotation-flow-demo-900x600 annotation-flow-demo annotation 900x600; "$R/logs/shots/run-scene.sh" annotation-search-1280x800 annotation-search "" 1280x800  # 启动参数 SILVICS_DB+SILVICS_VAULT+SILVICS_NO_SYNC=1+SILVICS_NO_UPDATE=1，SILVICS_CAPTURE_FRAME=1；每场景只跑一次
+# 1) 按项目 AGENTS.md 的内置盘示例准备 2d65378 的源码副本、依赖与 args，核对路径后运行。
+xcodebuild "${args[@]}" test > "$RUN/test.log" 2>&1
+# 2) 截图版本 b6f0828。按 AGENTS.md 的隔离副本启动示例逐场景运行，每次使用新的内置盘沙箱。
+# 两次交互场景均设置 SILVICS_SHOW=annotation-flow-demo SILVICS_SELFTEST=annotation SILVICS_CAPTURE_FRAME=1，SILVICS_WINDOW_SIZE 分别设为 1280x800 和 900x600。
+# 搜索场景设置 SILVICS_SHOW=annotation-search SILVICS_WINDOW_SIZE=1280x800 SILVICS_CAPTURE_FRAME=1，清除 SILVICS_SELFTEST。
 # 3) 报告输入：b6f0828 新图在 /Volumes/WD_BLACK_2T/tmp/reports/silvics-121/internal-b6f0828/shots/（35 张）；输入裁剪只对原图裁矩形（PIL crop，不拼图）写入 artifacts/raw/b6-*.png；基线 2c357d5 与 a16d291 raw 原图沿用 artifacts/raw/（旧报告归档 archive-a16d291/）
 SC=~/.local/bin/shot-compare; D=/Volumes/WD_BLACK_2T/tmp/reports/silvics-feat-issue-121-interaction; N=/Volumes/WD_BLACK_2T/tmp/reports/silvics-121/internal-b6f0828/shots; R=$D/artifacts/raw  # 4) 全部证据图由 shot-compare 生成（未手写/手拼）：init --project Silvics --branch feat/issue-121-interaction --commit ...；随后 pair/grid --report 生成 01..16（如 $SC grid $N/annotation-flow-demo-1280x800/capture-annotation-02-composer-empty-1.png $N/annotation-flow-demo-1280x800/capture-annotation-03-composer-filled-1.png $N/annotation-flow-demo-1280x800/capture-annotation-04-composer-expanded-1.png --cols 3 --dir $D --out 04-输入框-空态-填入两行-展开-b6f0828-1280.png --report ...）；diff --tolerance 4 只在 /tmp/sc-scratch-121 取数，不写入报告；deviation --verdict 已修复 ×3；uncovered ×11；repro ×5；finish
-sips -Z 1024 <归档图>（11/12/13 再 -Z 900，07 另用 256 色量化减小体积，视觉核对无碍）；cp report.md + artifacts/*.png → docs/acceptance/批注交互-v0.17.18/；整份 ≤ 2MB；只 git add docs/acceptance/批注交互-v0.17.18/ 并提交 [issue-121]
-/Users/million/.local/bin/shot-compare finish --dir 
+# 归档图最长边不超过 1280 px，11、12、13 压到 800 px。07 使用 256 色量化。报告与截图合计不超过 2 MB。
+"$SC" finish --dir "$D"
 ```
 
 ## 证据图
@@ -142,7 +145,7 @@ b6f0828 独立查看浮层窗口：左 1280×800、右 900×600（各 capture-an
 
 <img src="artifacts/09-只读剪藏选区工具栏-b6f0828-1280.png" alt="09-只读剪藏阅读版选区工具栏四项完整正文未改写b6f0828-1280800" width="640">
 
-[原图](artifacts/09-只读剪藏选区工具栏-b6f0828-1280.png) · 通过 · 判据 只读剪藏「选区批注自测只读剪藏」阅读版：setSelectedRange {20,11} + 合成 mouseUp 弹工具栏，引文=只读剪藏里可拖选的文字，四项「高亮｜批注｜问 AI｜复制」完整、工具栏 292×40 pt；「只读剪藏选区弹工具栏=通过」「只读剪藏正文未被改写=通过」；900×600 同一自测同过（见 16）。仅覆盖阅读版，不覆盖剪藏异步重入（另一任务并行处理，见未覆盖）
+[原图](artifacts/09-只读剪藏选区工具栏-b6f0828-1280.png) · 通过 · 判据 只读剪藏「选区批注自测只读剪藏」阅读版：setSelectedRange {20,11} + 合成 mouseUp 弹工具栏，引文=只读剪藏里可拖选的文字，四项「高亮｜批注｜问 AI｜复制」完整、工具栏 292×40 pt；「只读剪藏选区弹工具栏=通过」「只读剪藏正文未被改写=通过」；900×600 同一自测同过（见 16）。仅覆盖阅读版。剪藏连续保存由单独的回归测试验证。
 
 AppKit 合成事件：上为 b6f0828 1280×800 主窗内容区裁剪 artifacts/raw/b6-clip-1280.png（来自 capture-annotation-09-clip-toolbar-0.png，x=560,y=340,w=1740,h=420；完整原图左栏「剪藏 › 1 篇」可见），下为工具栏独立窗口 capture-annotation-09-clip-toolbar-1.png（584×80 px @2x）。
 
