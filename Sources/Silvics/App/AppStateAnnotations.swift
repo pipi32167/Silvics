@@ -7,6 +7,36 @@ struct AnnotationFocusRequest: Equatable {
     var token: Int
 }
 
+/// 选区批注写入动作的结果（issue #121）。
+///
+/// - `saved`：已落库（含重复提交返回已存在那条）。
+/// - `rejected`：来源/选区/内容不合规，没有写，草稿保留。
+/// - `failed`：写盘或索引失败，没有改库，原文保留可重试。
+/// - `conflict`：同一批注在外部被改过，拒绝覆盖，草稿保留。
+/// - `notFound`：批注不存在。
+enum AnnotationMutationResult: Equatable {
+    case saved(Note)
+    case rejected(String)
+    case failed(String)
+    case conflict(String)
+    case notFound(String)
+
+    var note: Note? {
+        if case .saved(let note) = self { return note }
+        return nil
+    }
+
+    var errorMessage: String? {
+        switch self {
+        case .saved: return nil
+        case .rejected(let message), .failed(let message), .conflict(let message), .notFound(let message):
+            return message
+        }
+    }
+
+    var isSaved: Bool { note != nil }
+}
+
 /// 批注的模块数据、右栏动作与「回到原文」（issue #120 阶段 B）。
 ///
 /// 核心读写都在 `GRDBNoteRepository`（阶段 A），这里只做界面状态：
@@ -309,23 +339,331 @@ extension AppState {
     }
 
     /// 右栏就地保存批注正文。正文为空即退回纯高亮；不自动改标题。
+    ///
+    /// 保留给旧调用方：不做外部修改检查。右栏新编辑走带 `expectedBaseBody` 的重载。
     @discardableResult
     func saveAnnotationBody(id: String, body: String) -> Note? {
+        applyAnnotationBodyEdit(id: id, body: body, expectedBaseBody: nil).note
+    }
+
+    /// 按 ID 保存批注正文（右栏、就地编辑共用）。
+    ///
+    /// `expectedBaseBody` 非 nil 时做外部修改检查：库里正文已不是起草时的基线就拒绝覆盖。
+    /// 成功清掉该批注草稿；失败/冲突保留原草稿且不改库，可用同样文本重试。
+    @discardableResult
+    func saveAnnotationBody(
+        id: String,
+        body: String,
+        expectedBaseBody: String?
+    ) -> AnnotationMutationResult {
+        applyAnnotationBodyEdit(id: id, body: body, expectedBaseBody: expectedBaseBody)
+    }
+
+    private func applyAnnotationBodyEdit(
+        id: String,
+        body: String,
+        expectedBaseBody: String?
+    ) -> AnnotationMutationResult {
         guard let existing = try? repo.annotation(id: id) else {
-            notify("找不到这条批注。", level: .warning)
-            return nil
+            let message = "找不到这条批注。"
+            notify(message, level: .warning)
+            return .notFound(message)
         }
+        let key = existingDraftKey(annotation: existing)
         let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard trimmed != existing.body else { return existing }
+        if let expectedBaseBody, trimmed != existing.body, existing.body != expectedBaseBody {
+            annotationDrafts.stash(body: body, baseBody: expectedBaseBody, for: key)
+            refreshSummariesForAnnotation()
+            let message = "这条批注的正文已在外部修改，没有覆盖；草稿已保留，请载入最新正文后再保存。"
+            notify(message, level: .warning)
+            return .conflict(message)
+        }
+        guard trimmed != existing.body else {
+            annotationDrafts.clear(key)
+            return .saved(existing)
+        }
         do {
             let saved = try repo.updateAnnotation(id: id, body: trimmed)
+            annotationDrafts.clear(key)
             refreshSummariesForAnnotation()
             if current?.id == id { adoptAnnotationBodyEdit(saved) }
-            return saved
+            return .saved(saved)
         } catch {
-            notify("保存批注失败：\(error.localizedDescription)", level: .error)
-            return nil
+            annotationDrafts.stash(body: body, baseBody: expectedBaseBody ?? existing.body, for: key)
+            let message = "保存批注失败：\(error.localizedDescription)"
+            notify(message, level: .error)
+            return .failed(message)
         }
+    }
+
+    // MARK: - 选区批注的创建、草稿与重新关联（issue #121 / R02 R03 R05）
+
+    /// 新选区草稿的键：库 + 来源 + 选区指纹。
+    func annotationDraftKey(for anchor: AnnotationAnchor) -> AnnotationDraftKey {
+        .newSelection(anchor, library: annotationLibraryKey)
+    }
+
+    /// 打开（或重开）就地输入框：不建笔记，只清掉上次成功的提交标记并返回可恢复草稿正文。
+    @discardableResult
+    func beginAnnotationDraft(for anchor: AnnotationAnchor) -> String {
+        annotationDrafts.begin(annotationDraftKey(for: anchor))
+    }
+
+    /// 取新选区可恢复草稿（不改变草稿）；取消/成功后为 nil。
+    func restoreAnnotationDraft(for anchor: AnnotationAnchor) -> AnnotationDraft? {
+        annotationDrafts.draft(for: annotationDraftKey(for: anchor))
+    }
+
+    /// 暂存新选区草稿（Esc / 意外收起 / 保存失败）。非空白保留，空白清掉。不建记录。
+    @discardableResult
+    func stashAnnotationDraft(_ body: String, for anchor: AnnotationAnchor) -> Bool {
+        annotationDrafts.stash(body: body, for: annotationDraftKey(for: anchor))
+    }
+
+    /// 取消新选区草稿：明确丢弃。
+    func clearAnnotationDraft(for anchor: AnnotationAnchor) {
+        annotationDrafts.clear(annotationDraftKey(for: anchor))
+    }
+
+    /// 取已有批注的可恢复草稿。
+    func restoreAnnotationDraft(forAnnotationID id: String) -> AnnotationDraft? {
+        guard let existing = try? repo.annotation(id: id) else { return nil }
+        return annotationDrafts.draft(for: existingDraftKey(annotation: existing))
+    }
+
+    /// 暂存已有批注草稿（右栏编辑）。`baseBody` 用于保存时拦住外部修改。
+    @discardableResult
+    func stashAnnotationDraft(_ body: String, forAnnotationID id: String, baseBody: String? = nil) -> Bool {
+        guard let existing = try? repo.annotation(id: id) else { return false }
+        return annotationDrafts.stash(
+            body: body,
+            baseBody: baseBody,
+            for: existingDraftKey(annotation: existing)
+        )
+    }
+
+    /// 清掉已有批注的本地草稿（成功保存 / 用户载入最新 / 取消）。
+    func clearAnnotationDraft(forAnnotationID id: String) {
+        guard let existing = try? repo.annotation(id: id) else { return }
+        annotationDrafts.clear(existingDraftKey(annotation: existing))
+    }
+
+    /// 正式批注：非空正文才保存，标题由首句自动生成；同一输入会话重复提交只建一条。
+    ///
+    /// 打开与取消走草稿 API，不经过这里；只有明确的保存动作才落库。
+    @discardableResult
+    func createAnnotation(anchor: AnnotationAnchor, body: String) -> AnnotationMutationResult {
+        let key = annotationDraftKey(for: anchor)
+        if let submitted = annotationDrafts.submission(for: key, kind: .annotation),
+           let existing = try? repo.annotation(id: submitted) {
+            return .saved(existing)
+        }
+        let trimmed = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            let message = "批注内容为空，没有保存。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        let prepared = resolveNewAnnotation(anchor: anchor, key: key, bodyToKeep: body)
+        guard let resolved = prepared.anchor else { return prepared.failure! }
+        do {
+            let created = try repo.createAnnotation(anchor: resolved, body: trimmed)
+            annotationDrafts.clearBodyKeepSubmission(for: key)
+            annotationDrafts.recordSubmission(annotationId: created.id, kind: .annotation, for: key)
+            refreshSummariesForAnnotation()
+            notify("已保存批注。", level: .success)
+            return .saved(created)
+        } catch {
+            annotationDrafts.stash(body: body, for: key)
+            let message = "保存批注失败：\(error.localizedDescription)"
+            notify(message, level: .error)
+            return .failed(message)
+        }
+    }
+
+    /// 纯高亮：明确的「高亮」动作，立即保存空正文、标题取引文；重复动作只建一条。
+    @discardableResult
+    func createHighlight(anchor: AnnotationAnchor) -> AnnotationMutationResult {
+        let key = annotationDraftKey(for: anchor)
+        if let submitted = annotationDrafts.submission(for: key, kind: .highlight),
+           let existing = try? repo.annotation(id: submitted) {
+            return .saved(existing)
+        }
+        let prepared = resolveNewAnnotation(anchor: anchor, key: key, bodyToKeep: nil)
+        guard let resolved = prepared.anchor else { return prepared.failure! }
+        do {
+            let created = try repo.createAnnotation(anchor: resolved, body: "")
+            annotationDrafts.recordSubmission(annotationId: created.id, kind: .highlight, for: key)
+            refreshSummariesForAnnotation()
+            notify("已添加高亮。", level: .success)
+            return .saved(created)
+        } catch {
+            let message = "添加高亮失败：\(error.localizedDescription)"
+            notify(message, level: .error)
+            return .failed(message)
+        }
+    }
+
+    /// 失锚后把同一条批注重新绑定到原文的新选区（保留同一 ID），歧义/选区失效不写。
+    @discardableResult
+    func relocateAnnotation(id: String, anchor: AnnotationAnchor) -> AnnotationMutationResult {
+        guard let existing = try? repo.annotation(id: id), let oldAnchor = existing.annotationAnchor else {
+            let message = "找不到这条批注。"
+            notify(message, level: .warning)
+            return .notFound(message)
+        }
+        guard anchor.sourceId == oldAnchor.sourceId else {
+            let message = "只能在原来源笔记里重新选择文字，未重新关联。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        if current?.id == anchor.sourceId, !flushPendingSave() {
+            let message = "原文保存失败，暂时不能重新关联，请重试。"
+            notify(message, level: .error)
+            return .failed(message)
+        }
+        guard let source = try? repo.note(id: anchor.sourceId) else {
+            let message = "原文已删除，批注独立保留，无法重新关联。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        if let issue = AnnotationRelocation.verifyRelocation(anchor: anchor, in: source.body) {
+            notify(issue.message, level: .warning)
+            return .rejected(issue.message)
+        }
+        var resolved = anchor
+        resolved.sourceTitle = source.title
+        do {
+            let saved = try repo.relocateAnnotation(id: id, anchor: resolved)
+            refreshSummariesForAnnotation()
+            notify("已重新关联批注。", level: .success)
+            return .saved(saved)
+        } catch {
+            let message = "重新关联失败：\(error.localizedDescription)"
+            notify(message, level: .error)
+            return .failed(message)
+        }
+    }
+
+    /// 右栏「重新关联」：取当前原文编辑区里选中的新文字，绑定回同一条批注。
+    ///
+    /// 没有选区/选的是空白/选区有歧义都明确拒绝并保留原锚点；原文已删除时只提示、保留批注。
+    @discardableResult
+    func relocateAnnotationFromSelection(id: String) -> AnnotationMutationResult {
+        guard let existing = try? repo.annotation(id: id), let oldAnchor = existing.annotationAnchor else {
+            let message = "找不到这条批注。"
+            notify(message, level: .warning)
+            return .notFound(message)
+        }
+        guard let source = try? repo.note(id: oldAnchor.sourceId) else {
+            let message = "原文已删除，批注独立保留，无法重新关联。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        guard current?.id == source.id else {
+            let message = "先回到原文并选中新文字，再重新关联。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        if !flushPendingSave() {
+            let message = "原文保存失败，暂时不能重新关联，请重试。"
+            notify(message, level: .error)
+            return .failed(message)
+        }
+        guard let textView = annotationEditorTextView(matching: source.body) else {
+            let message = "没找到原文编辑区，先选中新文字再重新关联。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        let range = textView.selectedRange()
+        let full = textView.string as NSString
+        guard range.length > 0, NSMaxRange(range) <= full.length else {
+            let message = "先在原文里选中一段新文字，再重新关联。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        let picked = full.substring(with: range)
+        guard !picked.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            let message = "选中的是空白，不能重新关联。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        guard let anchor = AnnotationAnchor.capture(
+            in: textView.string,
+            range: range,
+            sourceId: source.id,
+            sourceTitle: source.title
+        ) else {
+            let message = "这段选区的锚点采不出来，没有重新关联。"
+            notify(message, level: .warning)
+            return .rejected(message)
+        }
+        return relocateAnnotation(id: id, anchor: anchor)
+    }
+
+    /// 待重新定位时「回到原文」：只打开来源、不发选区跳转，供用户选中新文字后重新关联。
+    @discardableResult
+    func openAnnotationSourceForRelocation(id: String) -> Bool {
+        flushPendingSave()
+        guard let annotation = try? repo.annotation(id: id),
+              let anchor = annotation.annotationAnchor
+        else {
+            notify("找不到这条批注。", level: .warning)
+            return false
+        }
+        guard let source = try? repo.note(id: anchor.sourceId) else {
+            notify("原文已删除，批注独立保留，无法重新关联。", level: .warning)
+            return false
+        }
+        let module = Self.module(forNoteType: source.type)
+        if nav.active != module {
+            enterModuleForAnnotation(module)
+        }
+        if !visibleSummaries().contains(where: { $0.id == source.id }) {
+            applyScope(Self.allScope(for: module))
+        }
+        if current?.id != source.id {
+            select(source.id)
+        }
+        notify("引文在原文里找不到，这条批注待重新定位；请在原文选中新文字后重新关联。", level: .warning)
+        return true
+    }
+
+    private func existingDraftKey(annotation: Note) -> AnnotationDraftKey {
+        .existing(
+            annotationId: annotation.id,
+            sourceId: annotation.annotationAnchor?.sourceId ?? "",
+            library: annotationLibraryKey
+        )
+    }
+
+    private func resolveNewAnnotation(
+        anchor: AnnotationAnchor,
+        key: AnnotationDraftKey,
+        bodyToKeep: String?
+    ) -> (anchor: AnnotationAnchor?, failure: AnnotationMutationResult?) {
+        // 当前打开的就是来源：先把没落库的正文存下去，按最新正文校验选区。
+        if current?.id == anchor.sourceId, !flushPendingSave() {
+            if let bodyToKeep { annotationDrafts.stash(body: bodyToKeep, for: key) }
+            let message = "原文保存失败，批注草稿已保留，稍后重试。"
+            notify(message, level: .error)
+            return (nil, .failed(message))
+        }
+        guard let source = try? repo.note(id: anchor.sourceId) else {
+            if let bodyToKeep { annotationDrafts.stash(body: bodyToKeep, for: key) }
+            let message = "来源笔记不存在或已删除，不能添加批注。"
+            notify(message, level: .warning)
+            return (nil, .rejected(message))
+        }
+        if let issue = AnnotationRelocation.verifyNew(anchor: anchor, in: source.body) {
+            if let bodyToKeep { annotationDrafts.stash(body: bodyToKeep, for: key) }
+            let message = bodyToKeep == nil ? issue.message : "\(issue.message)草稿已保留。"
+            notify(message, level: .warning)
+            return (nil, .rejected(message))
+        }
+        var resolved = anchor
+        resolved.sourceTitle = source.title
+        return (resolved, nil)
     }
 
     /// 让右栏某条批注的输入框拿焦点（「添加批注…」之后）。

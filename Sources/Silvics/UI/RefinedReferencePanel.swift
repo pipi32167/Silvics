@@ -746,13 +746,16 @@ private struct RefinedClipMaterialsPage: View {
 
 // MARK: - 批注
 
-/// 批注页（issue #120 / AN15）：当前笔记的批注，按原文位置升序。
+/// 批注页（issue #120 / AN15，issue #121 补保存失败与失锚重新关联）：当前笔记的批注，按原文位置升序。
 ///
 /// 每条：引文（点它跳回正文并选中那段）、批注正文（就地编辑，Enter 换行，⌘↩ 或失焦保存）、
 /// 状态（待重新定位 / 原文已删除）、独立打开、回到原文、转为笔记与删除。
 /// 纯高亮（正文为空）同样列出，点输入框就能补写。
+///
+/// 显式定位请求先滚到目标行再交焦点；普通打开这一页不抢焦点。
 private struct RefinedAnnotationsPage: View {
     @EnvironmentObject private var app: AppState
+    @State private var readyFocus: AnnotationFocusRequest?
 
     private var annotations: [Note] {
         guard let id = app.current?.id else { return [] }
@@ -760,39 +763,95 @@ private struct RefinedAnnotationsPage: View {
     }
 
     var body: some View {
-        if app.current == nil {
-            RefinedPanelHint(text: "选一条笔记查看它的批注。")
-        } else if annotations.isEmpty {
-            RefinedPanelHint(
-                text: "这一条还没有批注。\n在正文里选中一段文字，右键选「添加批注…」或按 ⌥⌘B。"
-            )
-        } else {
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(Array(annotations.enumerated()), id: \.element.id) { index, note in
-                        AnnotationPanelRow(
-                            annotation: note,
-                            focusToken: app.annotationFocusRequest?.id == note.id
-                                ? app.annotationFocusRequest?.token ?? 0 : 0
-                        )
-                        if index < annotations.count - 1 { RefinedRowDivider() }
+        Group {
+            if app.current == nil {
+                RefinedPanelHint(text: "选一条笔记查看它的批注。")
+            } else if annotations.isEmpty {
+                RefinedPanelHint(
+                    text: "这一条还没有批注。\n在正文里选中一段文字，用选区旁的「批注」或「高亮」添加。"
+                )
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(Array(annotations.enumerated()), id: \.element.id) { index, note in
+                                AnnotationPanelRow(
+                                    annotation: note,
+                                    focusToken: focusToken(for: note)
+                                )
+                                .id(note.id)
+                                if index < annotations.count - 1 { RefinedRowDivider() }
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .padding(.top, 22)
+                        .padding(.bottom, 24)
+                    }
+                    .onAppear {
+                        discardStaleFocusRequest()
+                        scheduleFocus(app.annotationFocusRequest, proxy: proxy)
+                    }
+                    .onChange(of: app.annotationFocusRequest) { _, request in
+                        if request == nil { readyFocus = nil }
+                        scheduleFocus(request, proxy: proxy)
+                    }
+                    .onChange(of: app.current?.id) { _, _ in
+                        readyFocus = nil
+                        discardStaleFocusRequest()
                     }
                 }
-                .padding(.horizontal, 20)
-                .padding(.top, 22)
-                .padding(.bottom, 24)
             }
         }
+        .onAppear { discardStaleFocusRequest() }
+        .onChange(of: app.current?.id) { _, _ in
+            discardStaleFocusRequest()
+        }
+    }
+
+    private func focusToken(for note: Note) -> Int {
+        guard let ready = readyFocus, ready.id == note.id,
+              let request = app.annotationFocusRequest, request == ready
+        else { return 0 }
+        return ready.token
+    }
+
+    /// 先把目标行滚进视野（懒加载行滚到才会实例化），再交焦点；
+    /// 请求在等待期间被消费/换掉就放弃，不抢焦点。
+    private func scheduleFocus(_ request: AnnotationFocusRequest?, proxy: ScrollViewProxy) {
+        guard let request, annotations.contains(where: { $0.id == request.id }) else { return }
+        DispatchQueue.main.async {
+            guard app.annotationFocusRequest == request else { return }
+            withAnimation(.none) { proxy.scrollTo(request.id, anchor: .center) }
+            DispatchQueue.main.async {
+                guard app.annotationFocusRequest == request else { return }
+                readyFocus = request
+            }
+        }
+    }
+
+    /// 当前笔记换掉后，不把上一条指向别的笔记的定位请求留到下次打开再抢焦点。
+    private func discardStaleFocusRequest() {
+        guard let request = app.annotationFocusRequest else { return }
+        guard !annotations.contains(where: { $0.id == request.id }) else { return }
+        app.consumeAnnotationFocus(id: request.id, token: request.token)
     }
 }
 
 /// 右栏里的一条批注。正文就地编辑，失焦或 `⌘↩` 保存。
+///
+/// 保存失败不丢稿：草稿按批注 id 暂存在 AppState；编辑器只在成功后推进已保存基线，
+/// 「重试」用同一段文字再走一次；外部改过正文时拒绝覆盖并提供「载入最新」。
 private struct AnnotationPanelRow: View {
     @EnvironmentObject private var app: AppState
     let annotation: Note
     let focusToken: Int
 
     @State private var draft: String = ""
+    @State private var baseBody: String = ""
+    @State private var saveError: String?
+    @State private var isConflict = false
+    @State private var retryToken = 0
+    @State private var relocateError: String?
     @State private var isConfirmingDelete = false
     @State private var convertError: String?
 
@@ -810,12 +869,23 @@ private struct AnnotationPanelRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             quoteButton
+            if placement.isPending { relocationRow }
             bodyEditor
+            if let saveError { saveErrorBanner(saveError) }
             metaLine
             actions
         }
         .padding(.vertical, 4)
-        .onAppear { draft = annotation.body }
+        .onAppear { loadDraft() }
+        .onChange(of: annotation.body) { _, newBody in
+            handleExternalBodyChange(newBody)
+        }
+        .onChange(of: draft) { _, newValue in
+            persistDraft(newValue)
+        }
+        .onChange(of: annotation.annotationAnchor) { _, _ in
+            relocateError = nil
+        }
         .alert("删除这条批注？", isPresented: $isConfirmingDelete) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) { app.deleteAnnotation(id: annotation.id) }
@@ -831,6 +901,119 @@ private struct AnnotationPanelRow: View {
             Text(convertError ?? "")
         }
     }
+
+    // MARK: - 草稿与保存
+
+    private func loadDraft() {
+        guard let saved = app.restoreAnnotationDraft(forAnnotationID: annotation.id) else {
+            baseBody = annotation.body
+            draft = annotation.body
+            saveError = nil
+            isConflict = false
+            return
+        }
+        if saved.body == annotation.body {
+            baseBody = annotation.body
+            draft = annotation.body
+            saveError = nil
+            isConflict = false
+            app.clearAnnotationDraft(forAnnotationID: annotation.id)
+            return
+        }
+        baseBody = saved.baseBody ?? annotation.body
+        draft = saved.body
+        if baseBody != annotation.body {
+            isConflict = true
+            saveError = "正文已在外部修改，草稿保留。载入最新后再保存。"
+        } else {
+            isConflict = false
+            saveError = nil
+        }
+    }
+
+    private func persistDraft(_ value: String) {
+        if value == annotation.body || (saveError == nil && !isConflict && value == baseBody) {
+            app.clearAnnotationDraft(forAnnotationID: annotation.id)
+            return
+        }
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+            app.clearAnnotationDraft(forAnnotationID: annotation.id)
+            return
+        }
+        _ = app.stashAnnotationDraft(value, forAnnotationID: annotation.id, baseBody: baseBody)
+    }
+
+    /// 外部（同步 / 另一窗口 / 载入）改了正文：没改过草稿就跟上；改过就留住草稿等用户决定。
+    private func handleExternalBodyChange(_ newBody: String) {
+        if draft == newBody {
+            baseBody = newBody
+            saveError = nil
+            isConflict = false
+            app.clearAnnotationDraft(forAnnotationID: annotation.id)
+            return
+        }
+        if draft == baseBody {
+            baseBody = newBody
+            draft = newBody
+            saveError = nil
+            isConflict = false
+            app.clearAnnotationDraft(forAnnotationID: annotation.id)
+            return
+        }
+        if baseBody != newBody {
+            isConflict = true
+            saveError = "正文已在外部修改，草稿保留。载入最新后再保存。"
+        }
+    }
+
+    private func saveCurrent(_ value: String) -> Bool {
+        let result = app.saveAnnotationBody(
+            id: annotation.id,
+            body: value,
+            expectedBaseBody: baseBody
+        )
+        switch result {
+        case .saved(let saved):
+            baseBody = saved.body
+            if draft != saved.body { draft = saved.body }
+            saveError = nil
+            isConflict = false
+            app.clearAnnotationDraft(forAnnotationID: annotation.id)
+            return true
+        case .conflict(let message):
+            isConflict = true
+            saveError = message
+            _ = app.stashAnnotationDraft(value, forAnnotationID: annotation.id, baseBody: baseBody)
+            return false
+        case .rejected(let message), .failed(let message), .notFound(let message):
+            isConflict = false
+            saveError = message
+            _ = app.stashAnnotationDraft(value, forAnnotationID: annotation.id, baseBody: baseBody)
+            return false
+        }
+    }
+
+    private func reloadLatest() {
+        let latest = app.annotationNotes.first(where: { $0.id == annotation.id })?.body ?? annotation.body
+        baseBody = latest
+        draft = latest
+        saveError = nil
+        isConflict = false
+        app.clearAnnotationDraft(forAnnotationID: annotation.id)
+    }
+
+    // MARK: - 失锚重新关联
+
+    private func relocateUsingSelection() {
+        switch app.relocateAnnotationFromSelection(id: annotation.id) {
+        case .saved:
+            relocateError = nil
+        case .rejected(let message), .failed(let message), .conflict(let message), .notFound(let message):
+            relocateError = message
+        }
+    }
+
+    // MARK: - 子视图
 
     private var quoteButton: some View {
         Button {
@@ -852,13 +1035,37 @@ private struct AnnotationPanelRow: View {
         .accessibilityLabel("定位引文：\(quote)")
     }
 
+    private var relocationRow: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text(relocateError ?? "引文失锚：在原文选中新文字后可重新关联")
+                .font(RefinedPanelFont.meta)
+                .foregroundStyle(RefinedStyle.panelInk)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            Button("重新关联") { relocateUsingSelection() }
+                .buttonStyle(.plain)
+                .font(RefinedPanelFont.meta)
+                .foregroundStyle(RefinedStyle.panelAccent)
+                .fixedSize()
+                .help("把这条批注关联到原文里当前选中的文字，保留批注 ID")
+                .accessibilityIdentifier("annotation-relocate-\(annotation.id)")
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.orange.opacity(0.12))
+        )
+        .accessibilityElement(children: .contain)
+    }
+
     private var bodyEditor: some View {
         AnnotationBodyEditor(
             text: $draft,
             focusToken: focusToken,
-            onSave: { value in
-                _ = app.saveAnnotationBody(id: annotation.id, body: value)
-            },
+            retryToken: retryToken,
+            onSave: { value in saveCurrent(value) },
             onFocus: {
                 if focusToken > 0 { app.consumeAnnotationFocus(id: annotation.id, token: focusToken) }
             }
@@ -880,6 +1087,43 @@ private struct AnnotationPanelRow: View {
         )
         .accessibilityLabel("批注正文")
         .accessibilityIdentifier("annotation-body-\(annotation.id)")
+    }
+
+    private func saveErrorBanner(_ message: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: RefinedPanelFont.iconSize))
+                .foregroundStyle(RefinedStyle.panelInk)
+            Text(message)
+                .font(RefinedPanelFont.meta)
+                .foregroundStyle(RefinedStyle.panelInk)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 6)
+            if isConflict {
+                Button("载入最新") { reloadLatest() }
+                    .buttonStyle(.plain)
+                    .font(RefinedPanelFont.meta)
+                    .foregroundStyle(RefinedStyle.panelAccent)
+                    .fixedSize()
+                    .accessibilityIdentifier("annotation-reload-latest-\(annotation.id)")
+            } else {
+                Button("重试") { retryToken += 1 }
+                    .buttonStyle(.plain)
+                    .font(RefinedPanelFont.meta)
+                    .foregroundStyle(RefinedStyle.panelAccent)
+                    .fixedSize()
+                    .accessibilityIdentifier("annotation-save-retry-\(annotation.id)")
+            }
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 6)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(Color.orange.opacity(0.12))
+        )
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("annotation-save-error-\(annotation.id)")
     }
 
     private var metaLine: some View {

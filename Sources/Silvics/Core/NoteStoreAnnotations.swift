@@ -13,6 +13,8 @@ extension GRDBNoteRepository {
         case notAnnotation(String)
         case titleTaken(String)
         case invalidTitle(title: String, reason: String)
+        case sourceMissing(String)
+        case invalidSelection(String)
 
         var errorDescription: String? {
             switch self {
@@ -26,6 +28,10 @@ extension GRDBNoteRepository {
                 return "已有同名笔记《\(title)》，请先改标题"
             case .invalidTitle(let title, let reason):
                 return "标题《\(title)》不能转为笔记：\(reason)"
+            case .sourceMissing(let id):
+                return "找不到来源笔记 \(id)，无法关联"
+            case .invalidSelection(let reason):
+                return reason
             }
         }
     }
@@ -153,6 +159,33 @@ extension GRDBNoteRepository {
             note.title = trimmedTitle
         }
         return try save(note)
+    }
+
+    /// 失锚后把同一条批注重新绑定到原文的新选区（同一 id）。
+    ///
+    /// 只按键合并 `annotation:` 段里的锚点字段（保留未来版本写的未知键），正文、标题、
+    /// 标签与双链一个字节都不动。选区必须还在原位，且引文能被上下文唯一确定；
+    /// 歧义、选区失效或原文已删直接抛错，不静默错挂。
+    @discardableResult
+    func relocateAnnotation(id: String, anchor: AnnotationAnchor) throws -> Note {
+        guard var existing = try annotation(id: id) else {
+            throw AnnotationError.notFound(id)
+        }
+        guard !anchor.quote.isEmpty else { throw AnnotationError.emptyQuote }
+        guard let source = try note(id: anchor.sourceId) else {
+            throw AnnotationError.sourceMissing(anchor.sourceId)
+        }
+        if let issue = AnnotationRelocation.verifyRelocation(anchor: anchor, in: source.body) {
+            throw AnnotationError.invalidSelection(issue.message)
+        }
+        var resolved = anchor
+        resolved.sourceTitle = source.title
+        var changes: [String: String?] = [:]
+        for (key, value) in resolved.metaFields {
+            changes[key] = value
+        }
+        existing.mergeMetaFields(changes)
+        return try save(existing)
     }
 
     /// 删除一条批注：先删库，再删 vault 文件。

@@ -262,6 +262,8 @@ final class AppState: ObservableObject {
     /// 批注原文正文缓存（sourceId → body；缺键或 nil 表示原文已删除）。刷新时重算。
     var annotationSourceBodies: [String: String?] = [:]
     var annotationFocusSeq = 0
+    /// 本地批注草稿（issue #121）：按库、来源、选区/已有批注分键，只在库目录旁边落盘，不进 vault。
+    @Published var annotationDrafts = AnnotationDraftStore()
     @Published var isShowingQuickOpen: Bool = false
     /// 底部提示条的一行字。写入口只有 `notify(_:level:)`，清入口只有 `clearStatus()`。
     @Published private(set) var statusMessage: String?
@@ -322,6 +324,17 @@ final class AppState: ObservableObject {
     /// 库文件位置。内存库（测试）没有路径。演示数据播种前按它判沙箱。
     var databasePath: String? { database.fileURL?.path }
 
+    /// 草稿归属的库标识：磁盘库按路径，内存库按进程内实例区分。
+    var annotationLibraryKey: String {
+        if let path = databasePath { return "db:\(path)" }
+        return "memory:\(UInt(bitPattern: ObjectIdentifier(database)))"
+    }
+
+    /// 草稿本地文件：与库文件同目录，随 `SILVICS_DB` 沙箱隔离，不进 vault。
+    static func annotationDraftFileURL(for databaseURL: URL?) -> URL? {
+        databaseURL?.deletingLastPathComponent().appendingPathComponent("annotation-drafts.json")
+    }
+
     /// 模型服务的读写与校验。密钥走 Keychain。
     let providerService = ProviderService()
     private var saveTask: Task<Void, Never>?
@@ -350,11 +363,13 @@ final class AppState: ObservableObject {
             let db = try AppDatabase.makeOnDisk()
             self.database = db
             self.repo = GRDBNoteRepository(db: db)
+            self.annotationDrafts = AnnotationDraftStore(fileURL: Self.annotationDraftFileURL(for: db.fileURL))
         } catch {
             // 磁盘失败时退回内存库，至少让界面能起来。
             let db = try! AppDatabase.makeInMemory()
             self.database = db
             self.repo = GRDBNoteRepository(db: db)
+            self.annotationDrafts = AnnotationDraftStore()
             notify("磁盘数据库打开失败，已改用临时内存库：\(error.localizedDescription)", level: .error)
         }
         // 设置里的日记提及开关要进仓库：保存链路靠它决定扫不扫日记。
@@ -440,6 +455,9 @@ final class AppState: ObservableObject {
         self.repo = repo
         self.clipSettings = clipSettings
         self.persistsNavigation = persistsNavigation
+        self.annotationDrafts = AnnotationDraftStore(
+            fileURL: Self.annotationDraftFileURL(for: repo.db.fileURL)
+        )
         self.appearance = AppearanceSettings.load()
         Tokens.apply(theme: appearance.themeColor)
         self.providerSettings = providerService.settings
