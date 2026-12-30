@@ -1650,6 +1650,8 @@ final class EditorTextView: NSTextView {
         }
         isUpdatingColumn = true
         defer { isUpdatingColumn = false }
+        let previousHeight = frame.height
+        let previousOrigin = enclosingScrollView?.contentView.bounds.origin
 
         let base = baseTextInset.width
         let padding = container.lineFragmentPadding
@@ -1723,6 +1725,46 @@ final class EditorTextView: NSTextView {
         needsDisplay = true
         relayoutTodoCheckboxes()
         notifyImageWidthIfNeeded()
+        restoreLayoutAfterFullInvalidation(
+            previousHeight: previousHeight,
+            previousOrigin: previousOrigin,
+            evenAtTop: true
+        )
+    }
+
+    /// 全篇布局失效后重新排完整篇，并把文档高度与滚动位置放回去（issue #122）。
+    ///
+    /// 为什么需要：TextKit 2 的 `usageBoundsForTextContainer` 在整篇布局失效后先报一个
+    /// 偏小很多的估算高度（实测长文 11822 → 4787），`NSTextView` 跟着把 frame 拍小，
+    /// `NSClipView` 立刻把滚动位置夹回上方；高亮自绘坐标也按失效布局算到别处。
+    /// `ensureLayout` 拿到真实高度后再恢复 `frame` 与 clip 偏移，长文滚动中保存高亮 /
+    /// 改窗宽 / 外观重排都不再跳页，装饰仍落在正文对应行。
+    ///
+    /// 只在原本已经滚出视口（或确实有超出视口的长文）时做，短文本与顶部的普通键入
+    /// 不额外触发整篇排版。
+    func restoreLayoutAfterFullInvalidation(
+        previousHeight: CGFloat,
+        previousOrigin: NSPoint?,
+        evenAtTop: Bool
+    ) {
+        guard let manager = textLayoutManager, let scrollView = enclosingScrollView else { return }
+        let scrolled = (previousOrigin?.y ?? 0) > 0.5
+        let viewportHeight = scrollView.contentView.bounds.height
+        guard scrolled || (evenAtTop && previousHeight > viewportHeight + 1) else { return }
+        manager.ensureLayout(for: manager.documentRange)
+        let contentHeight = manager.usageBoundsForTextContainer.height + textContainerInset.height * 2
+        let targetHeight = max(contentHeight, textContainerInset.height * 2 + 1)
+        if abs(frame.height - targetHeight) > 0.5 {
+            setFrameSize(NSSize(width: frame.width, height: targetHeight))
+        }
+        guard let origin = previousOrigin else { return }
+        let clip = scrollView.contentView
+        let maxY = max(0, frame.height - clip.bounds.height)
+        let targetY = max(0, min(origin.y, maxY))
+        if abs(clip.bounds.origin.y - targetY) > 0.5 {
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: targetY))
+            scrollView.reflectScrolledClipView(clip)
+        }
     }
 
     #if DEBUG
@@ -3813,8 +3855,7 @@ struct NoteEditorView: NSViewRepresentable {
             mentions: mentions,
             appearance: appearance,
             fontRevision: fontRevision,
-            taskTable: taskTable,
-            annotationAnchors: annotationAnchors
+            taskTable: taskTable
         )
     }
 
@@ -3994,8 +4035,11 @@ struct NoteEditorView: NSViewRepresentable {
         private let completion = CompletionPanelController()
         /// 选区批注浮层（工具栏 / 就地输入 / 查看）。未接线的面为 nil。
         private(set) var annotationPopover: AnnotationPopoverController?
-        /// 上一次传入的批注条目。正文没变、条目正文/ID 变了也要重排（不靠 anchors 快照）。
+        /// 上一次传入的批注条目与锚点。批注变化只更新自绘区间，不做全篇 restyle：
+        /// 全篇属性重写会让 TextKit 2 作废整篇布局，滚动中保存高亮会把文档高度估算拍回去、
+        /// 滚动位置被夹走，高亮坐标也跟着错（issue #122）。
         private var lastAnnotationItems: [AnnotationEditorItem] = []
+        private var lastAnnotationAnchors: [AnnotationAnchor] = []
         /// 当前浮层对应的原文区间（滚动时用来重算位置 / 判断是否滚出视口）。
         private var annotationAnchorRange: NSRange?
 
@@ -4140,6 +4184,7 @@ struct NoteEditorView: NSViewRepresentable {
             self.lastStyle = parent.styleSnapshot
             self.appliedRevision = parent.textRevision
             self.lastAnnotationItems = parent.annotationItems
+            self.lastAnnotationAnchors = parent.annotationAnchors
         }
 
         /// 给定宽度把正文排完，量出需要的高度（`autoHeight` 用）。
@@ -4544,11 +4589,57 @@ struct NoteEditorView: NSViewRepresentable {
 
         // MARK: - 选区批注（issue #121）
 
-        /// 批注条目（ID / 正文 / 定位状态）变了就重排：只改正文不改锚点时 snapshots 比不出来。
+        /// 批注条目（ID / 正文 / 定位状态）或锚点变了：只重算批注高亮区间与自绘数据。
+        ///
+        /// 不走 `restyle`：那会重写全篇属性，TextKit 2 作废整篇布局，长文滚动中保存高亮时
+        /// 文档高度估算骤降、滚动位置被夹走，高亮还会按失效布局算到别处（issue #122）。
         func syncAnnotationItems() {
-            guard lastAnnotationItems != parent.annotationItems else { return }
+            let interactionEnabled = parent.annotationActions != nil
+                && parent.annotationSourceId?.isEmpty == false
+                && !parent.compact && !parent.autoHeight
+            guard lastAnnotationItems != parent.annotationItems
+                    || lastAnnotationAnchors != parent.annotationAnchors
+                    || textView?.annotationInteractionEnabled != interactionEnabled else { return }
             lastAnnotationItems = parent.annotationItems
-            restyle(force: true)
+            lastAnnotationAnchors = parent.annotationAnchors
+            guard let textView else { return }
+            applyAnnotationDecorations(
+                to: textView,
+                text: textView.string,
+                interactionEnabled: interactionEnabled,
+                isComposing: textView.hasMarkedText() || textView.isComposingText
+            )
+        }
+
+        /// 把当前批注输入落到编辑器的自绘数据上（不碰正文属性，不触发布局）。
+        private func applyAnnotationDecorations(
+            to textView: EditorTextView,
+            text: String,
+            interactionEnabled: Bool,
+            isComposing: Bool
+        ) {
+            textView.annotationAnchors = parent.annotationAnchors
+            textView.annotationInteractionEnabled = interactionEnabled
+            guard !isComposing else {
+                textView.annotationMarks = []
+                textView.annotationRanges = []
+                return
+            }
+            let annotationItems = parent.annotationItems
+            if annotationItems.isEmpty {
+                textView.annotationPendingItems = []
+                textView.annotationMarks = AnnotationMarks.marks(
+                    anchors: parent.annotationAnchors, in: text, isComposing: false
+                )
+            } else {
+                textView.annotationPendingItems = annotationItems.filter {
+                    !$0.placement.isSourceDeleted && $0.anchor.resolvedRange(in: text) == nil
+                }
+                textView.annotationMarks = AnnotationMarks.marks(
+                    items: annotationItems, in: text, isComposing: false
+                )
+            }
+            textView.annotationRanges = textView.annotationMarks.map(\.range)
         }
 
         /// 以编辑器当前 noteID、真实选区和当前正文快照采锚点；不遍历窗口猜选区。
@@ -5252,6 +5343,8 @@ struct NoteEditorView: NSViewRepresentable {
             guard !textView.hasMarkedText(), !textView.isComposingText else { return }
             isApplyingStyles = true
             defer { isApplyingStyles = false }
+            let previousHeight = textView.frame.height
+            let previousOrigin = textView.enclosingScrollView?.contentView.bounds.origin
             restyleCount += 1
             // 这一轮已经把挂起的档位重排落地（含组字结束后的补排）。
             textView.wantsRestyleAfterComposition = false
@@ -5410,27 +5503,28 @@ struct NoteEditorView: NSViewRepresentable {
             textView.mentionRanges = parent.mentions.map(\.range)
             // 批注高亮（issue #120 / #121）：按当前正文定位锚点；失锚不画；组字期间由
             // `refreshDecorationsDuringComposition` 清空，组字结束的补排在这里恢复。
-            textView.annotationAnchors = parent.annotationAnchors
-            textView.annotationInteractionEnabled = parent.annotationActions != nil
+            let annotationInteractionEnabled = parent.annotationActions != nil
                 && parent.annotationSourceId?.isEmpty == false
                 && !parent.compact && !parent.autoHeight
-            let annotationItems = parent.annotationItems
-            if annotationItems.isEmpty {
-                textView.annotationPendingItems = []
-                textView.annotationMarks = AnnotationMarks.marks(
-                    anchors: parent.annotationAnchors, in: text, isComposing: false
-                )
-            } else {
-                textView.annotationPendingItems = annotationItems.filter {
-                    !$0.placement.isSourceDeleted && $0.anchor.resolvedRange(in: text) == nil
-                }
-                textView.annotationMarks = AnnotationMarks.marks(
-                    items: annotationItems, in: text, isComposing: false
-                )
-            }
-            textView.annotationRanges = textView.annotationMarks.map(\.range)
+            applyAnnotationDecorations(
+                to: textView,
+                text: text,
+                interactionEnabled: annotationInteractionEnabled,
+                isComposing: false
+            )
+            lastAnnotationItems = parent.annotationItems
+            lastAnnotationAnchors = parent.annotationAnchors
             // 自绘插入点与选区（issue #79 P2b）：重排后几何变了，接管状态要重算。
             textView.refreshTableCaretState()
+            // 长文已滚出视口时，全篇属性重写会作废 TextKit 2 布局并让文档高度估算骤降；
+            // 重新排完并把滚动位置放回去，避免跳页与高亮坐标错位（issue #122）。
+            if let previousOrigin, previousOrigin.y > 0.5 {
+                textView.restoreLayoutAfterFullInvalidation(
+                    previousHeight: previousHeight,
+                    previousOrigin: previousOrigin,
+                    evenAtTop: false
+                )
+            }
         }
 
         /// 未链接提及：淡色点状下划线（设计文档 5.4）。
