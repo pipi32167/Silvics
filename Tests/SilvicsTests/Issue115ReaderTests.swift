@@ -937,6 +937,31 @@ final class Issue115ReaderTests: XCTestCase {
         XCTAssertEqual(hosted.textView.string, expected, "新建 AppState 重开后阅读视图里换行与空行仍在")
     }
 
+    /// 测试 / 取证进程不读用户通用剪贴板：`NewClipSheet.onAppear` 的自动带入地址要关掉；
+    /// 真实启动（这些环境变量都没设）照旧读。
+    func testNewClipSheetSkipsSystemPasteboardInTestsAndCapture() {
+        XCTAssertFalse(
+            NewClipSheet.shouldReadSystemPasteboard(environment: ["XCTestConfigurationFilePath": ""]),
+            "测试进程不读通用剪贴板"
+        )
+        XCTAssertFalse(
+            NewClipSheet.shouldReadSystemPasteboard(environment: ["SILVICS_CAPTURE": "/tmp/out.png"]),
+            "截图取证不读通用剪贴板"
+        )
+        XCTAssertFalse(
+            NewClipSheet.shouldReadSystemPasteboard(environment: ["SILVICS_OFFSCREEN": "/tmp/out.png"]),
+            "离屏取证不读通用剪贴板"
+        )
+        XCTAssertFalse(
+            NewClipSheet.shouldReadSystemPasteboard(environment: ["SILVICS_SHOW": "new-clip"]),
+            "取证场景开关不读通用剪贴板"
+        )
+        XCTAssertTrue(
+            NewClipSheet.shouldReadSystemPasteboard(environment: [:]),
+            "真实启动仍自动带入剪贴板里的地址"
+        )
+    }
+
     // MARK: - 表格编辑器辅助
 
     /// 真 TextKit 2 编辑器（不影响普通笔记 / 日记默认路径，只给旧 kern 路径断言用）。

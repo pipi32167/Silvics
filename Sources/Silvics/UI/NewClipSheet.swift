@@ -103,11 +103,29 @@ struct NewClipSheet: View {
             #if DEBUG
             applyDebugStateIfRequested()
             #endif
-            if let text = NSPasteboard.general.string(forType: .string),
+            if NewClipSheet.shouldReadSystemPasteboard(),
+               let text = NSPasteboard.general.string(forType: .string),
                ClipURL.normalized(text) != nil, urlText.isEmpty {
                 urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
+    }
+
+    /// 启动时要不要读系统剪贴板自动带入地址。
+    ///
+    /// 测试与取证（`XCTestConfigurationFilePath` / `SILVICS_CAPTURE` / `SILVICS_OFFSCREEN` /
+    /// `SILVICS_SHOW`）里一律不读：开发、测试、取证不得读用户通用剪贴板，也避免用例之间互相污染。
+    /// 真实启动（环境变量都没设）照旧读。判定只看环境，不猜别的状态。
+    static func shouldReadSystemPasteboard(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        #if DEBUG
+        if TestEnvironment.isRunningTests(environment: environment) { return false }
+        #endif
+        for key in ["SILVICS_CAPTURE", "SILVICS_OFFSCREEN", "SILVICS_SHOW"] where environment[key] != nil {
+            return false
+        }
+        return true
     }
 
     /// 面板的目标高度。内容再多也不会把它撑高（超出部分在内容区里滚）。

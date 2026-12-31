@@ -19,8 +19,6 @@ final class Issue79TableFallbackTests: XCTestCase {
     private let baseInset: CGFloat = 28
 
     private var savedAppearance: AppearanceSettings!
-    /// 复制用例要动系统剪贴板：跑完原样还回去。
-    private var savedPasteboard: String?
 
     override func setUp() {
         super.setUp()
@@ -29,14 +27,9 @@ final class Issue79TableFallbackTests: XCTestCase {
         settings.bodySize = 16.5
         Theme.apply(settings)
         EditorStylePlan.reset()
-        savedPasteboard = NSPasteboard.general.string(forType: .string)
     }
 
     override func tearDown() {
-        if let savedPasteboard {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.setString(savedPasteboard, forType: .string)
-        }
         Theme.apply(savedAppearance)
         savedAppearance = nil
         EditorStylePlan.reset()
@@ -548,10 +541,18 @@ final class Issue79TableFallbackTests: XCTestCase {
             length: row.cells[2].sourceStart + (row.cells[2].text as NSString).length
                 - row.cells[0].sourceStart
         )
+        // 复制走 AppKit 原生 `writeSelection(to:types:)`（与 `copy(_:)` 同一条通路），
+        // 但写进本用例私有剪贴板：不读写用户通用剪贴板。
+        let pasteboard = NSPasteboard.withUniqueName()
+        defer { pasteboard.releaseGlobally() }
+        pasteboard.clearContents()
         textView.setSelectedRange(selection)
-        textView.copy(nil)
+        XCTAssertTrue(
+            textView.writeSelection(to: pasteboard, types: textView.writablePasteboardTypes),
+            "原生复制通路把选区写进私有剪贴板"
+        )
 
-        let copied = try XCTUnwrap(NSPasteboard.general.string(forType: .string), "剪贴板没有内容")
+        let copied = try XCTUnwrap(pasteboard.string(forType: .string), "剪贴板没有内容")
         XCTAssertFalse(copied.isEmpty)
         XCTAssertEqual(copied, (textView.string as NSString).substring(with: selection),
                        "复制出来的应是源码")
