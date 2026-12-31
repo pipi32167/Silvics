@@ -82,8 +82,9 @@ enum ClipSiteExtractor {
             }
         }
         guard let target else {
-            if xLoginWall(raw) { throw ClipExtractionError.loginRequired(site: "X") }
-            if containsAny(raw, xBlockedPhrases) { throw ClipExtractionError.blocked(site: "X") }
+            let scope = xPageScope(in: root)
+            if xHasLoginWall(scope) { throw ClipExtractionError.loginRequired(site: "X") }
+            if xIsBlocked(scope) { throw ClipExtractionError.blocked(site: "X") }
             throw ClipExtractionError.targetNotFound(site: "X 帖子")
         }
 
@@ -94,7 +95,7 @@ enum ClipSiteExtractor {
             body += image
         }
         guard !body.isEmpty else {
-            if xLoginWall(raw) { throw ClipExtractionError.loginRequired(site: "X") }
+            if xHasLoginWall(xPageScope(in: root)) { throw ClipExtractionError.loginRequired(site: "X") }
             throw ClipExtractionError.contentUnavailable(site: "X")
         }
 
@@ -127,14 +128,16 @@ enum ClipSiteExtractor {
                 let lowerKey = key.lowercased()
                 let value = ClipExtractor.decodeEntities(rawValue).trimmingCharacters(in: .whitespacesAndNewlines)
                 guard !value.isEmpty else { continue }
-                if lowerKey == "data-article-id" || lowerKey == "data-id" {
+                if lowerKey == "data-article-id" {
                     if value == id {
                         evidence.target = true
-                    } else if lowerKey == "data-article-id", isNumericID(value) {
+                    } else if isNumericID(value) {
                         evidence.other = true
                     }
                 }
-                if lowerKey == "data-testid", !id.isEmpty, value.lowercased().contains(id) {
+                // 目标 ID 必须整段命中（前后不是数字 / 字母），`article-12345` 不能顶 `1234`。
+                if lowerKey == "data-testid", !id.isEmpty,
+                   containsMatchPattern(value, pattern: #"(?i)(?<![0-9a-z])"# + escapedID + #"(?![0-9a-z])"#) {
                     evidence.target = true
                 }
                 if value.contains("/article/") || value.lowercased().contains("articleid")
@@ -225,9 +228,10 @@ enum ClipSiteExtractor {
                     < xArticleCandidateScore(rhs.node, length: rhs.length, target: false)
             }?.node
         }
+        let scope = xPageScope(in: root)
         guard let container = selected else {
-            if xLoginWall(raw) { throw ClipExtractionError.loginRequired(site: "X") }
-            if containsAny(raw, xBlockedPhrases) { throw ClipExtractionError.blocked(site: "X") }
+            if xHasLoginWall(scope) { throw ClipExtractionError.loginRequired(site: "X") }
+            if xIsBlocked(scope) { throw ClipExtractionError.blocked(site: "X") }
             if hasOther { throw ClipExtractionError.targetNotFound(site: "X 长文") }
             throw ClipExtractionError.contentUnavailable(site: "X")
         }
@@ -235,8 +239,9 @@ enum ClipSiteExtractor {
         let truncated = hasTruncationControl(in: container)
         let body = cleanSiteBody(HTMLMarkdown.renderPreWrap(container, baseURL: baseURL))
         // 拿到容器之后、认正文之前先核对登录墙 / 拦截页：登录页也可能带文章容器与文字。
-        if xLoginWall(raw) { throw ClipExtractionError.loginRequired(site: "X") }
-        if containsAny(raw, xBlockedPhrases) { throw ClipExtractionError.blocked(site: "X") }
+        // 证据只看正文区域（见 `xPageScope`），导航里的登录入口与脚本文案不算。
+        if xHasLoginWall(scope) { throw ClipExtractionError.loginRequired(site: "X") }
+        if xIsBlocked(scope) { throw ClipExtractionError.blocked(site: "X") }
         guard !body.isEmpty else {
             throw ClipExtractionError.contentUnavailable(site: "X")
         }
@@ -522,11 +527,59 @@ enum ClipSiteExtractor {
         "这条帖子无法查看", "访问受限", "该帖子已被删除",
     ]
 
-    private static func xLoginWall(_ raw: String) -> Bool {
-        containsAny(raw, [
-            "sign in to x", "log in to x", "登录后查看", "请登录", "登录 x",
-            "/login", "signin", "join x today",
-        ])
+    /// X 页面正文区域：登录 / 拦截证据的取证范围。
+    ///
+    /// 导航 / 页眉 / 页脚外壳（登录入口通常就在那里）与解析时已丢弃的脚本都不计入 ——
+    /// 公开文章页也会带登录导航、`/login` 链接与 `signin` 脚本字段，不能据此判成登录墙。
+    struct XPageScope {
+        var visibleText: String
+        var hasLoginSurface: Bool
+    }
+
+    static func xPageScope(html: String) -> XPageScope {
+        xPageScope(in: HTMLTree.parse(html))
+    }
+
+    private static func xPageScope(in root: HTMLTree.Node) -> XPageScope {
+        let chromeTags: Set<String> = ["nav", "header", "footer"]
+        let chromeRoles: Set<String> = ["navigation", "banner", "contentinfo"]
+        let controlTags: Set<String> = ["a", "button"]
+        var parts: [String] = []
+        var loginSurface = false
+        func walk(_ node: HTMLTree.Node) {
+            switch node.kind {
+            case .text(let text):
+                parts.append(text)
+                return
+            case .element(let name, let attrs):
+                if chromeTags.contains(name) { return }
+                if chromeRoles.contains((attrs["role"] ?? "").lowercased()) { return }
+                // 登录弹层是带文字的区块：`a` / `button` 只是正常登录入口，不算阻塞结构。
+                let testid = (attrs["data-testid"] ?? "").lowercased()
+                if testid == "login" || testid == "signup", !controlTags.contains(name),
+                   !siteVisibleText(node).isEmpty {
+                    loginSurface = true
+                }
+            }
+            for child in node.children { walk(child) }
+        }
+        walk(root)
+        let text = ClipExtractor.normalizeWhitespace(ClipExtractor.decodeEntities(parts.joined()))
+        return XPageScope(visibleText: text, hasLoginSurface: loginSurface)
+    }
+
+    private static let xLoginWallPhrases = [
+        "sign in to x", "log in to x", "join x today", "登录后查看", "请登录", "登录 x",
+    ]
+
+    private static func xHasLoginWall(_ scope: XPageScope) -> Bool {
+        if scope.hasLoginSurface { return true }
+        let lower = scope.visibleText.lowercased()
+        return xLoginWallPhrases.contains { lower.contains($0) }
+    }
+
+    private static func xIsBlocked(_ scope: XPageScope) -> Bool {
+        containsAny(scope.visibleText, xBlockedPhrases)
     }
 
     // MARK: - 微信公众号
@@ -597,8 +650,7 @@ enum ClipSiteExtractor {
                     issue: issue
                 )
             }
-            if wechatHasErrorShell(raw),
-               let issue = wechatMarkerCategory(in: raw + "\n" + contentText) {
+            if let issue = wechatErrorShellNotice(root: root, content: contentNode) {
                 return WeChatPageAssessment(
                     contentNode: contentNode,
                     hasContentNode: hasContentNode,
@@ -675,24 +727,38 @@ enum ClipSiteExtractor {
         return .loginRequired(site: "微信")
     }
 
-    private static func wechatMarkerCategory(in text: String) -> ClipExtractionError? {
-        let lower = ClipExtractor.decodeEntities(text).lowercased()
-        if wechatUnavailableMarkers.contains(where: { lower.contains($0.lowercased()) }) {
-            return .contentUnavailable(site: "微信")
-        }
-        if wechatBlockedMarkers.contains(where: { lower.contains($0.lowercased()) }) {
-            return .blocked(site: "微信")
-        }
-        if wechatLoginMarkers.contains(where: { lower.contains($0.lowercased()) }) {
-            return .loginRequired(site: "微信")
+    /// 错误壳（`weui-msg` / `js_error_page` / 验证码页）必须是页面上能看到的结构：
+    /// 只在它自己渲染出来的文字里找提示语，且排除正文容器。
+    /// 模板里的空壳、内联脚本与 meta 里的词不算 —— 正常公众号文章页也会带这些。
+    private static func wechatErrorShellNotice(
+        root: HTMLTree.Node,
+        content: HTMLTree.Node?
+    ) -> ClipExtractionError? {
+        let shellMarkers = ["js_error_page", "weui-msg", "mp-verify", "verify_page", "captcha"]
+        for node in allDescendants(root) where node.isElement {
+            let signature = (attr(node, "class") ?? "").lowercased()
+                + " " + (attr(node, "id") ?? "").lowercased()
+            guard shellMarkers.contains(where: { signature.contains($0) }) else { continue }
+            let text = siteVisibleText(of: node, excluding: content)
+            if let issue = wechatNoticeIssue(in: text) { return issue }
         }
         return nil
     }
 
-    private static func wechatHasErrorShell(_ raw: String) -> Bool {
-        containsMatchPattern(raw, pattern: #"(?is)(?:id|class)\s*=\s*["'][^"']*js_error_page[^"']*["']"#)
-            || containsMatchPattern(raw, pattern: #"(?is)class\s*=\s*["'][^"']*weui-msg[^"']*["']"#)
-            || containsMatchPattern(raw, pattern: #"(?is)(?:id|class)\s*=\s*["'][^"']*(?:mp-verify|verify_page|captcha)[^"']*["']"#)
+    /// 子树的可见文字（解析时已丢弃脚本与样式），可排除另一个子树。
+    private static func siteVisibleText(of node: HTMLTree.Node, excluding excluded: HTMLTree.Node?) -> String {
+        var parts: [String] = []
+        func walk(_ current: HTMLTree.Node) {
+            if let excluded, current === excluded { return }
+            if case .text(let text) = current.kind {
+                parts.append(text)
+                return
+            }
+            for child in current.children { walk(child) }
+        }
+        walk(node)
+        return ClipExtractor.normalizeWhitespace(ClipExtractor.decodeEntities(parts.joined()))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private static func wechatTruncated(raw: String, content: HTMLTree.Node?) -> Bool {

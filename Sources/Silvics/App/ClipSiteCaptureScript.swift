@@ -174,13 +174,16 @@ enum ClipSiteCaptureScript {
             if (!m) { continue; }
             if (m[1] === String(cfg.id)) { selfEvidence = true; } else { otherEvidence = true; }
           }
-          var attrs = ['data-article-id', 'data-id'];
+          var attrs = ['data-article-id'];
           for (var a = 0; a < attrs.length; a++) {
             var v = el.getAttribute ? el.getAttribute(attrs[a]) : null;
             if (v && v === String(cfg.id)) { selfEvidence = true; }
           }
           var testid = (el.getAttribute && el.getAttribute('data-testid')) || '';
-          if (testid && testid.indexOf(String(cfg.id)) >= 0) { selfEvidence = true; }
+          // 目标 ID 必须整段命中：`article-12345` 不能当作 `1234` 的证据。
+          if (testid && new RegExp('(^|[^0-9a-z])' + esc(String(cfg.id)) + '([^0-9a-z]|$)', 'i').test(testid)) {
+            selfEvidence = true;
+          }
           var nested = el.parentElement && el.parentElement.closest
             ? el.parentElement.closest('article, [role="article"], [data-testid="article"]') : null;
           var score = textLen;
@@ -309,8 +312,7 @@ enum ClipSiteCaptureScript {
           var hasIdentity = cur.getAttribute && (
             cur.getAttribute('data-zop') || cur.getAttribute('data-za-extra-module') ||
             cur.getAttribute('data-article-id') || cur.getAttribute('data-post-id') ||
-            cur.getAttribute('data-question-id') || cur.getAttribute('data-item-id') ||
-            cur.getAttribute('data-id')
+            cur.getAttribute('data-question-id') || cur.getAttribute('data-item-id')
           );
           if (hasIdentity && roots.indexOf(cur) < 0) { roots.push(cur); break; }
           cur = cur.parentElement;
@@ -319,13 +321,13 @@ enum ClipSiteCaptureScript {
         for (var r = 0; r < roots.length; r++) {
           var root = roots[r];
           if (!root || !root.getAttribute) { continue; }
+          // 只信显式带类型的属性；`data-id` 常是容器序号，不当作实体 ID。
           var plainAttrs = kind === 'zhihuArticle'
-            ? ['data-article-id', 'data-post-id', 'data-item-id', 'data-id']
-            : ['data-question-id', 'data-item-id', 'data-id'];
+            ? ['data-article-id', 'data-post-id', 'data-item-id']
+            : ['data-question-id', 'data-item-id'];
           for (var a = 0; a < plainAttrs.length; a++) {
             var v = root.getAttribute(plainAttrs[a]);
             if (v && /^\d+$/.test(String(v).trim())) {
-              // data-id 可能是容器元素的序号，只信显式带类型的属性；其余按数值收集。
               collect([String(v).trim()]);
             }
           }

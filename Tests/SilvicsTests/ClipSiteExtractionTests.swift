@@ -269,6 +269,82 @@ final class ClipSiteExtractionTests: XCTestCase {
         }
     }
 
+    /// P2-2：公开 X 长文页带登录导航、`/login` 链接与含登录字段的脚本时，不能误判成登录墙。
+    func testXPublicArticleWithLoginNavigationStillExtractsTargetBody() throws {
+        let targetID = "555000111"
+        let body = repeated("公开长文的正文段落，页面虽然带着登录导航与登录脚本，仍应该把这段长文完整抽出来。", 8)
+        let html = """
+        <html><head>
+          <meta property="og:url" content="https://x.com/i/article/\(targetID)">
+          <title>公开长文标题</title>
+          <script>window.__INITIAL_STATE__ = {"loginUrl":"/login","signin":"Sign in to X","copy":"Join X today"};</script>
+        </head><body>
+          <nav><a href="/login" data-testid="login">Sign in</a><a href="/signup" data-testid="signup">Join X today</a></nav>
+          <main>
+            <article data-testid="article">
+              <a href="/i/article/\(targetID)">分享</a>
+              <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(body)</div>
+            </article>
+          </main>
+          <footer>© X Corp.</footer>
+        </body></html>
+        """
+
+        let outcome = try ingest(html, url: "https://x.com/i/article/\(targetID)")
+        XCTAssertTrue(outcome.draft.body.contains("公开长文的正文段落"), outcome.draft.body)
+    }
+
+    /// P2-2：不在导航里的真登录弹层仍要拒，哪怕同一页还能拿到文章容器与正文。
+    func testXArticleLoginSurfaceOutsideNavigationIsStillRejected() throws {
+        let targetID = "555000111"
+        let body = repeated("登录弹层旁边仍保留的长文正文段落，不能因为容器里有文字就当成有效文章。", 8)
+        let html = """
+        <html><head>
+          <meta property="og:url" content="https://x.com/i/article/\(targetID)">
+          <title>X</title>
+        </head><body>
+          <nav><a href="/login">Sign in</a></nav>
+          <main>
+            <article data-testid="article">
+              <a href="/i/article/\(targetID)">分享</a>
+              <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(body)</div>
+            </article>
+          </main>
+          <div role="dialog" data-testid="login"><span>Sign in to X</span><p>登录后查看完整内容。</p></div>
+        </body></html>
+        """
+
+        XCTAssertThrowsError(try ingest(html, url: "https://x.com/i/article/\(targetID)")) { error in
+            let message = errorMessage(error)
+            XCTAssertTrue(message.contains("登录"), message)
+        }
+    }
+
+    /// P2-4：`data-testid` 里的目标 ID 必须整段命中，`article-5550001119` 不能当成 `555000111` 的证据。
+    func testXArticleTestIDPrefixCollisionIsNotTargetEvidence() throws {
+        let targetID = "555000111"
+        let decoyBody = repeated("带前缀碰撞 testid 的长容器正文，故意更长，但它没有目标文章 ID，不能被选中。", 10)
+        let targetBody = repeated("目标 X 长文正文段落，靠 data-testid 整段命中的目标 ID 选中。", 6)
+        let html = """
+        <html><head>
+          <meta property="og:url" content="https://x.com/i/article/\(targetID)">
+          <title>X 长文</title>
+        </head><body><main>
+          <article data-testid="article-\(targetID)9" id="decoy">
+            <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(decoyBody)</div>
+          </article>
+          <article data-testid="article-\(targetID)" id="target">
+            <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(targetBody)</div>
+          </article>
+        </main></body></html>
+        """
+
+        let outcome = try ingest(html, url: "https://x.com/i/article/\(targetID)")
+        let body = outcome.draft.body
+        XCTAssertTrue(body.contains("目标 X 长文正文段落"), body)
+        XCTAssertFalse(body.contains("带前缀碰撞"), "前缀碰撞的容器不能拿到目标 ID 证据：\(body)")
+    }
+
     // MARK: - 微信公众号
 
     func testWeChatKeepsJsContentImprovementsAndMetadata() throws {
@@ -358,6 +434,42 @@ final class ClipSiteExtractionTests: XCTestCase {
         XCTAssertThrowsError(try ingest(html, url: "https://mp.weixin.qq.com/s/verify-long")) { error in
             let message = errorMessage(error)
             XCTAssertFalse(message.isEmpty)
+            XCTAssertTrue(message.contains("拦截") || message.contains("验证"), message)
+        }
+    }
+
+    /// P2-3：正常公众号文章模板带辅助壳类、脚本里带错误词，不能当成验证页。
+    func testWeChatArticleTemplateWithAuxiliaryShellAndScriptErrorWordsIsKept() throws {
+        let html = """
+        <html><head>
+          <meta property="og:site_name" content="微信公众平台">
+          <meta property="og:title" content="普通文章">
+          <script>window.__ERR__ = {"msg":"当前环境异常，完成验证后即可继续访问","code":"验证码"};</script>
+        </head><body>
+          <div id="js_template" class="weui-msg" style="display: none;"></div>
+          <div id="js_content">
+            <p>第一段正常正文，说清楚一个完整的意思，并且长度足以构成一篇真正的文章内容。</p>
+            <p>第二段正常正文，继续补充细节与例子，让内容读起来就是一篇普通的文章。</p>
+          </div>
+        </body></html>
+        """
+
+        let outcome = try ingest(html, url: "https://mp.weixin.qq.com/s/normal-article")
+        XCTAssertTrue(outcome.draft.body.contains("第一段正常正文"), outcome.draft.body)
+        XCTAssertFalse(outcome.draft.body.contains("环境异常"), outcome.draft.body)
+    }
+
+    /// P2-3：带可见验证提示的错误壳（`weui-msg`）即使页面还有 `js_content` 容器，也要判为拦截。
+    func testWeChatVisibleErrorShellWithJsContentIsRejected() throws {
+        let html = """
+        <html><head><meta property="og:site_name" content="微信公众平台"></head><body>
+          <div class="weui-msg"><p>当前环境异常，完成验证后即可继续访问。</p></div>
+          <div id="js_content"><p>这是一段本应展示的文章正文，但页面停在验证提示上。</p></div>
+        </body></html>
+        """
+
+        XCTAssertThrowsError(try ingest(html, url: "https://mp.weixin.qq.com/s/verify-shell")) { error in
+            let message = errorMessage(error)
             XCTAssertTrue(message.contains("拦截") || message.contains("验证"), message)
         }
     }

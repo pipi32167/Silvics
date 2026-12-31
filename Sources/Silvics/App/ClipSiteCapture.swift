@@ -431,15 +431,18 @@ enum ClipSiteCapture {
         let length = visible.count
         switch target.site {
         case .x:
+            // 登录 / 拦截证据只看正文区域（`ClipSiteExtractor.XPageScope`）：
+            // 导航里的登录入口与脚本文案不算。
+            let scope = ClipSiteExtractor.xPageScope(html: html)
             if target.kind == .xArticle {
                 // X 长文页即使还带着文章容器与正文，只要页面停在登录墙/拦截页也不能当有效文章。
-                if let login = xLoginIssue(html: html, visible: visible) { return login }
-                if let blocked = xBlockedIssue(visible) { return blocked }
+                if let login = xLoginIssue(scope) { return login }
+                if let blocked = xBlockedIssue(scope) { return blocked }
             }
             if hasXStrongContent(html: html, target: target, visibleLength: length) { return nil }
-            if let login = xLoginIssue(html: html, visible: visible) { return login }
+            if let login = xLoginIssue(scope) { return login }
             if let unavailable = xUnavailableIssue(visible) { return unavailable }
-            if let blocked = xBlockedIssue(visible) { return blocked }
+            if let blocked = xBlockedIssue(scope) { return blocked }
             if hasXWeakEvidence(html: html, target: target), !metaDescription(in: html).isEmpty {
                 return nil
             }
@@ -553,16 +556,12 @@ enum ClipSiteCapture {
         }
     }
 
-    private static func xLoginIssue(html: String, visible: String) -> ClipWebCaptureError? {
-        let rawLower = html.lowercased()
-        if rawLower.contains("data-testid=\"login\"") || rawLower.contains("data-testid='login'")
-            || rawLower.contains("data-testid=\"signup\"") || rawLower.contains("data-testid='signup'") {
-            return .loginRequired("X 页面停留在登录界面")
-        }
-        let lower = visible.lowercased()
+    private static func xLoginIssue(_ scope: ClipSiteExtractor.XPageScope) -> ClipWebCaptureError? {
+        if scope.hasLoginSurface { return .loginRequired("X 页面停留在登录界面") }
+        let lower = scope.visibleText.lowercased()
         let markers = [
             "sign in to x", "log in to x", "join x today", "不要错过你感兴趣的内容",
-            "创建账号", "使用 apple 登录", "手机号、邮箱或用户名",
+            "使用 apple 登录", "手机号、邮箱或用户名",
         ]
         if markers.contains(where: { lower.contains($0) }) {
             return .loginRequired("X 页面提示需要登录")
@@ -584,8 +583,8 @@ enum ClipSiteCapture {
         return nil
     }
 
-    private static func xBlockedIssue(_ visible: String) -> ClipWebCaptureError? {
-        let lower = visible.lowercased()
+    private static func xBlockedIssue(_ scope: ClipSiteExtractor.XPageScope) -> ClipWebCaptureError? {
+        let lower = scope.visibleText.lowercased()
         let markers = [
             "rate limit", "too many requests", "请求过于频繁", "请稍后再试",
             "something went wrong. try reloading", "出错了，请重试",
@@ -610,7 +609,7 @@ enum ClipSiteCapture {
             let patterns = [
                 #"/answer/"# + id + #"(?:[/?"'#&]|$)"#,
                 #"(?i)\bname\s*=\s*["']"# + id + #"["']"#,
-                #"(?i)\bid\s*=\s*["'](?:answer-)?"# + id + #"["']"#,
+                #"(?i)\bid\s*=\s*["']answer-"# + id + #"["']"#,
                 #"(?i)(?:itemId|answerId|answer_id)(?:&quot;|["'])?\s*[:=]\s*(?:&quot;|["'])?"# + id + #"(?:\D|$)"#,
                 #"(?i)["']id["']\s*:\s*["']?"# + id + #"(?:\D|$)"#,
             ]
@@ -619,7 +618,7 @@ enum ClipSiteCapture {
             let patterns = [
                 #"/question/"# + id + #"(?:[/?"'#&]|$)"#,
                 #"(?i)(?:questionId|question_id|itemId)(?:&quot;|["'])?\s*[:=]\s*(?:&quot;|["'])?"# + id + #"(?:\D|$)"#,
-                #"(?i)\bid\s*=\s*["'](?:question-|question_)?"# + id + #"["']"#,
+                #"(?i)\bid\s*=\s*["']question[-_]"# + id + #"["']"#,
                 #"(?i)data-(?:question)-id\s*=\s*["']"# + id + #"["']"#,
             ]
             return patterns.contains { containsMatch(html, pattern: $0) }
@@ -628,7 +627,7 @@ enum ClipSiteCapture {
                 #"/p/"# + id + #"(?:[/?"'#&]|$)"#,
                 #"/article/"# + id + #"(?:[/?"'#&]|$)"#,
                 #"(?i)(?:postId|articleId|itemId)(?:&quot;|["'])?\s*[:=]\s*(?:&quot;|["'])?"# + id + #"(?:\D|$)"#,
-                #"(?i)\bid\s*=\s*["'](?:article-|article_|post-|post_)?"# + id + #"["']"#,
+                #"(?i)\bid\s*=\s*["'](?:article|post)[-_]"# + id + #"["']"#,
                 #"(?i)data-(?:article|post|item)-id\s*=\s*["']"# + id + #"["']"#,
             ]
             return patterns.contains { containsMatch(html, pattern: $0) }

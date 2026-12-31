@@ -474,6 +474,57 @@ final class ClipSiteCaptureTests: XCTestCase {
         XCTAssertNil(ClipSiteCapture.inspect(html: rightQuestion, url: questionURL, target: questionTarget))
     }
 
+    /// P2-4：知乎强内容证据只认带类型的 ID 字段，裸 `id="789"` / `data-id="789"` 不算。
+    func testInspectZhihuStrongContentRejectsBareNumericIDEvidence() {
+        let articleTarget = ClipSiteTarget.parse(URL(string: "https://zhuanlan.zhihu.com/p/789")!)!
+        let articleURL = URL(string: "https://zhuanlan.zhihu.com/p/789")!
+        let bareID = """
+        <html><body><div id="789" class="Post-Main"><div class="RichText ztext">只有裸数字 id 的专栏页面，不能当作目标文章证据。</div></div></body></html>
+        """
+        if case .targetUnavailable = ClipSiteCapture.inspect(html: bareID, url: articleURL, target: articleTarget) {
+            // 预期
+        } else {
+            XCTFail("裸 id 不能当目标专栏文章的证据")
+        }
+        let typedID = """
+        <html><body><div id="article-789" class="Post-Main"><div class="RichText ztext">带类型的 id 是知乎专栏页明确的目标证据。</div></div></body></html>
+        """
+        XCTAssertNil(
+            ClipSiteCapture.inspect(html: typedID, url: articleURL, target: articleTarget),
+            "带类型的 id 是合法 DOM 证据，不能一并收紧"
+        )
+
+        let questionTarget = ClipSiteTarget.parse(URL(string: "https://www.zhihu.com/question/123")!)!
+        let questionURL = URL(string: "https://www.zhihu.com/question/123")!
+        let bareQuestion = """
+        <html><body><div id="123" class="QuestionItem"><div class="RichText ztext">只有裸数字 id 的问题页，不能当作目标问题证据。</div></div></body></html>
+        """
+        if case .targetUnavailable = ClipSiteCapture.inspect(html: bareQuestion, url: questionURL, target: questionTarget) {
+            // 预期
+        } else {
+            XCTFail("裸 id 不能当目标问题证据")
+        }
+    }
+
+    /// P2-2：公开 X 长文页的导航里就有登录入口（`/login`、`data-testid="login"`），不能据此拒掉。
+    func testInspectXPublicArticleWithLoginNavigationIsAccepted() {
+        let target = ClipSiteTarget.parse(URL(string: "https://x.com/i/article/555000111")!)!
+        let url = URL(string: "https://x.com/i/article/555000111")!
+        let html = """
+        <html><head><meta property="og:url" content="https://x.com/i/article/555000111"><title>公开长文</title></head>
+        <body>
+          <nav><a href="/login" data-testid="login">Sign in</a><a href="/signup" data-testid="signup">Join X today</a></nav>
+          <main><article data-testid="article"><a href="/i/article/555000111">分享</a>
+          <div dir="auto" lang="zh" class="whitespace-pre-wrap">目标 X 长文的公开正文，导航里带着登录入口也不该被拒。</div></article></main>
+        </body></html>
+        """
+
+        XCTAssertNil(
+            ClipSiteCapture.inspect(html: html, url: url, target: target),
+            "登录入口在导航里，不是登录墙"
+        )
+    }
+
     /// F4：微信短技术正文提到错误词不应被 inspect 误拒；带 js_content 的长异常页也不能放过。
     func testInspectWeChatUnifiesNoticeRulesAroundJsContent() {
         let wechat = ClipSiteTarget.parse(URL(string: "https://mp.weixin.qq.com/s/tech-note")!)!
@@ -1211,6 +1262,58 @@ final class ClipSiteCaptureTests: XCTestCase {
         XCTAssertTrue(focused.contains("目标 X 长文开头，这是第一段正文内容"))
         XCTAssertTrue(focused.contains("目标 X 长文展开后的结尾"))
         XCTAssertFalse(focused.contains("别的 X 长文正文"), "目标容器候选不能换成别的长文")
+    }
+
+    /// P2-4：渲染路径里 `data-testid` 证据要整段命中，`article-9870` 不能顶成目标 `987`。
+    func testXArticleCaptureIgnoresTestIDPrefixCollision() async throws {
+        let decoyText = String(repeating: "testid 前缀碰撞的长容器正文，故意更长，不能被选成目标长文。", count: 15)
+        let page = """
+        <!DOCTYPE html><html><head><meta charset="utf-8"><title>X 长文</title></head><body><main>
+        <article data-testid="article-9870" id="decoy">
+          <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(decoyText)</div>
+        </article>
+        <article data-testid="article-987" id="target">
+          <a href="/i/article/987">分享</a>
+          <div dir="auto" lang="zh" class="whitespace-pre-wrap">目标 X 长文开头，第一段正文，长度足够通过脚本的正文阈值。</div>
+        </article>
+        </main></body></html>
+        """
+        let server = try await startServer(["/i/article/987": .html(page)])
+        let target = localXArticleTarget(url: server.url("/i/article/987").absoluteString, id: "987")
+
+        let result = try await captureLocal(server.url("/i/article/987"), target: target, timeout: 10)
+        let focused = try XCTUnwrap(result.focusedHTML)
+        XCTAssertTrue(focused.contains("目标 X 长文开头，第一段正文"), focused)
+        XCTAssertFalse(focused.contains("testid 前缀碰撞的长容器正文"), "前缀碰撞的 testid 不能当目标证据")
+    }
+
+    /// P2-4：渲染路径里知乎实体证据也只信带类型的属性，`data-id` 数值不能顶替目标专栏。
+    func testZhihuCaptureIgnoresNumericDataIDOverTargetArticle() async throws {
+        let decoyText = String(repeating: "只有 data-id 的专栏容器正文，故意比目标长，不能被选成 focused 容器。", count: 18)
+        let page = """
+        <!DOCTYPE html><html><head><meta charset="utf-8"><title>知乎专栏</title></head><body><main>
+        <article class="Post-Main" data-id="987" id="decoy">
+          <div class="RichText ztext">\(decoyText)</div>
+        </article>
+        <article class="Post-Main" data-zop='{"itemId":987,"type":"article"}' id="target">
+          <a href="/p/987">分享</a>
+          <div class="RichText ztext">目标专栏文章正文开头，这是第一段内容，长度足够通过脚本的正文阈值。</div>
+        </article>
+        </main></body></html>
+        """
+        let server = try await startServer(["/p/987": .html(page)])
+        let parsed = server.url("/p/987")
+        let target = ClipSiteTarget(
+            site: .zhihu,
+            kind: .zhihuArticle,
+            id: "987",
+            allowedHost: parsed.host ?? "127.0.0.1"
+        )
+
+        let result = try await captureLocal(parsed, target: target, timeout: 10)
+        let focused = try XCTUnwrap(result.focusedHTML)
+        XCTAssertTrue(focused.contains("目标专栏文章正文开头"), focused)
+        XCTAssertFalse(focused.contains("只有 data-id 的专栏容器正文"), "data-id 不能当目标证据")
     }
 
     func testSiteLoginAndDeletedWallsFailFastWithLocalizedErrors() async throws {
