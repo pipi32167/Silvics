@@ -49,7 +49,7 @@ struct ClipSnapshotRefreshControl: View {
                     .font(bodyFont)
                     .foregroundStyle(actionInk)
                     .disabled(state.isRunning)
-                    .help("重新渲染网页并更新原版快照；同时把正文里仍是远程地址的图片存到本地。正文文字、标题、摘要、批注与阅读状态都不动。")
+                    .help(ClipOriginalCopy.refreshHelp)
                     .accessibilityLabel("补抓原版")
                     .accessibilityIdentifier("clip-snapshot-refresh")
                     if state.isRunning {

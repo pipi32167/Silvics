@@ -62,7 +62,7 @@ enum DebugCapture {
     /// 其余场景只改界面状态（开面板、切模块、选中），取证要看它们，不拦。
     static let writingPanels: Set<String> = [
         "clips-demo", "clips-reading-demo", "journal-task-row", "clip-pdf", "lists", "lists-demo", "link-demo",
-        "clip-images", "image-demo", "fence-demo", "keys-demo", "lv5-demo",
+        "clip-images", "image-demo", "fence-demo", "keys-demo", "lv5-demo", "issue115-images",
         "inline-images", "inline-images-note", "ai-link-demo", "indent", "indent-demo",
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
@@ -580,6 +580,7 @@ enum DebugCapture {
             case "issue97-demo": seedIssue97Demo(app)
             case "link-demo": seedLinkDemo(app)
             case "clip-images": seedClipImageDemo(app)
+            case "issue115-images": ClipImageBackfillFixture.seedForCapture(app)
             case "image-demo": seedImageNoteDemo(app)
             case "fence-demo": seedFenceDemo(app)
             case "keys-demo": seedKeyDemo(app)
@@ -865,6 +866,40 @@ enum DebugCapture {
                     fflush(stdout)
                     app.select(clip.id)
                 }
+            }
+        }
+    }
+
+    /// 仅取证：`SILVICS_SELFTEST=issue115-images-backfill`（issue #115）。
+    ///
+    /// 配 `SILVICS_SHOW=issue115-images` 用：先摆旧剪藏（正文远程图 + 旧占位快照），
+    /// 再走一次真实的 `refreshClipSnapshot`（夹具的渲染 / 图片下载是桩，不联网），
+    /// 拍补抓后的界面并打印正文、快照、批注定位结果。
+    @MainActor
+    static func runClipImageBackfillSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[issue115-images] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let clip = app.clipSummaries.first(where: { $0.title == ClipImageBackfillFixture.title }) else {
+                log("找不到夹具剪藏：\(ClipImageBackfillFixture.title)")
+                return
+            }
+            let started = await ClipImageBackfillFixture.backfill(app)
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            let stored = (try? app.repo.clip(id: clip.id))?.body ?? "nil"
+            let remoteGone = !stored.contains(ClipImageBackfillFixture.imageURL)
+            let textKept = stored.contains("图片下方正文与批注锚点保持不变。")
+            let state = app.clipSnapshotRefresh(for: clip.id)
+            let snapshot = (try? ClipSnapshotStore.load(noteID: clip.id, vaultURL: app.repo.vaultURL)) ?? ""
+            let snapshotHasPNG = snapshot.contains("data:image/png;base64,")
+            log("started=\(started) remoteGone=\(remoteGone) textKept=\(textKept)"
+                + " localized=\(state.localizedImages) warning=\(state.warning ?? "nil")"
+                + " snapshotPNG=\(snapshotHasPNG)")
+            NSApp.activate(ignoringOtherApps: true)
+            capture("issue115-images-after")
+            if ProcessInfo.processInfo.environment["SILVICS_QUIT_AFTER_SELFTEST"] == "1" {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                NSApp.terminate(nil)
             }
         }
     }
@@ -3481,6 +3516,7 @@ enum DebugCapture {
         case "undo-switch": runUndoSwitchSelfTest(app)
         case "clip-switch": runClipSwitchProbe(app)
         case "clip-edit": runClipBodyEditSelfTest(app)
+        case "issue115-images-backfill": runClipImageBackfillSelfTest(app)
         case "enter-continue": runEnterContinueProbe(app)
         case "undo-rename": runUndoRenameSelfTest(app)
         case "undo-spaced": runUndoSpacedSelfTest(app)
