@@ -18,6 +18,8 @@ import SwiftUI
 /// - `SILVICS_NOTICE_LEVEL=success|info|warning|error`：`SILVICS_SHOW=status-notice` 时摆哪一级的提示（这一场景不自动消失）。
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
+/// - `SILVICS_CLIP_EDIT=1`：选中剪藏后进入正文编辑会话（与用户点「编辑正文」同一入口），
+///   配 `SILVICS_CARET` 取证编辑态光标段落的转义露源（issue #115）。
 /// - `SILVICS_STREAM_STATE=begin|mid|final|stop|fail|switch`：`SILVICS_SHOW=issue102-stream` 摆哪一态（issue #102 第 3 条）。
 /// - `SILVICS_LONG_REPLY_STATE=short|collapsed|expanded`：`SILVICS_SHOW=issue102-long` 摆哪一态（issue #102 第 4 条）。
 /// - `SILVICS_SKILL_STATE=opened|filtered|selected|inserted|nomatch|send`：`SILVICS_SHOW=issue102-skills` 摆哪一态（issue #102 第 5 条）。
@@ -62,7 +64,7 @@ enum DebugCapture {
     /// 其余场景只改界面状态（开面板、切模块、选中），取证要看它们，不拦。
     static let writingPanels: Set<String> = [
         "clips-demo", "clips-reading-demo", "journal-task-row", "clip-pdf", "lists", "lists-demo", "link-demo",
-        "clip-images", "image-demo", "fence-demo", "keys-demo", "lv5-demo",
+        "clip-images", "image-demo", "fence-demo", "keys-demo", "lv5-demo", "issue115-images",
         "inline-images", "inline-images-note", "ai-link-demo", "indent", "indent-demo",
         "tables", "tables-demo", "journal-templates", "journal-template", "templates",
         "templates-result", "backdate-result", "journal-today", "ai-chat", "ai-sending", "ai-error",
@@ -311,6 +313,12 @@ enum DebugCapture {
         if let mode = ClipReadingMode.envValue(ProcessInfo.processInfo.environment["SILVICS_CLIP_MODE"]),
            app.current?.type == NoteTypes.clipID {
             app.enterClipReadingMode(mode)
+        }
+        // `SILVICS_CLIP_EDIT=1`：取证时进入剪藏正文编辑会话，与用户点「编辑正文」同一入口
+        // （issue #115 的「光标段露源码」只在编辑态生效）。只改界面会话状态，不自动保存。
+        if ProcessInfo.processInfo.environment["SILVICS_CLIP_EDIT"] == "1",
+           app.current?.type == NoteTypes.clipID {
+            app.beginClipBodyEdit()
         }
         // `SILVICS_WEBSEARCH_PROBE=1`：真打一次网络，结果落地后再截图。
         // 放在 `applyPanelFlag` 之后：设置窗得先开出来，探测结果才有地方显示。
@@ -580,6 +588,7 @@ enum DebugCapture {
             case "issue97-demo": seedIssue97Demo(app)
             case "link-demo": seedLinkDemo(app)
             case "clip-images": seedClipImageDemo(app)
+            case "issue115-images": ClipImageBackfillFixture.seedForCapture(app)
             case "image-demo": seedImageNoteDemo(app)
             case "fence-demo": seedFenceDemo(app)
             case "keys-demo": seedKeyDemo(app)
@@ -865,6 +874,40 @@ enum DebugCapture {
                     fflush(stdout)
                     app.select(clip.id)
                 }
+            }
+        }
+    }
+
+    /// 仅取证：`SILVICS_SELFTEST=issue115-images-backfill`（issue #115）。
+    ///
+    /// 配 `SILVICS_SHOW=issue115-images` 用：先摆旧剪藏（正文远程图 + 旧占位快照），
+    /// 再走一次真实的 `refreshClipSnapshot`（夹具的渲染 / 图片下载是桩，不联网），
+    /// 拍补抓后的界面并打印正文、快照、批注定位结果。
+    @MainActor
+    static func runClipImageBackfillSelfTest(_ app: AppState, after delay: TimeInterval = 2.5) {
+        @MainActor func log(_ line: String) { DebugLog.write("[issue115-images] \(line)") }
+        Task { @MainActor in
+            try? await Task.sleep(nanoseconds: UInt64(delay * 1_000_000_000))
+            guard let clip = app.clipSummaries.first(where: { $0.title == ClipImageBackfillFixture.title }) else {
+                log("找不到夹具剪藏：\(ClipImageBackfillFixture.title)")
+                return
+            }
+            let started = await ClipImageBackfillFixture.backfill(app)
+            try? await Task.sleep(nanoseconds: 600_000_000)
+            let stored = (try? app.repo.clip(id: clip.id))?.body ?? "nil"
+            let remoteGone = !stored.contains(ClipImageBackfillFixture.imageURL)
+            let textKept = stored.contains("图片下方正文与批注锚点保持不变。")
+            let state = app.clipSnapshotRefresh(for: clip.id)
+            let snapshot = (try? ClipSnapshotStore.load(noteID: clip.id, vaultURL: app.repo.vaultURL)) ?? ""
+            let snapshotHasPNG = snapshot.contains("data:image/png;base64,")
+            log("started=\(started) remoteGone=\(remoteGone) textKept=\(textKept)"
+                + " localized=\(state.localizedImages) warning=\(state.warning ?? "nil")"
+                + " snapshotPNG=\(snapshotHasPNG)")
+            NSApp.activate(ignoringOtherApps: true)
+            capture("issue115-images-after")
+            if ProcessInfo.processInfo.environment["SILVICS_QUIT_AFTER_SELFTEST"] == "1" {
+                try? await Task.sleep(nanoseconds: 500_000_000)
+                NSApp.terminate(nil)
             }
         }
     }
@@ -3481,6 +3524,7 @@ enum DebugCapture {
         case "undo-switch": runUndoSwitchSelfTest(app)
         case "clip-switch": runClipSwitchProbe(app)
         case "clip-edit": runClipBodyEditSelfTest(app)
+        case "issue115-images-backfill": runClipImageBackfillSelfTest(app)
         case "enter-continue": runEnterContinueProbe(app)
         case "undo-rename": runUndoRenameSelfTest(app)
         case "undo-spaced": runUndoSpacedSelfTest(app)
@@ -7566,7 +7610,18 @@ enum DebugCapture {
 
     @MainActor
     private static func captureAll(to path: String) {
-        let windows = NSApp.windows.filter { $0.isVisible && $0.contentView != nil && $0.contentView?.bounds.width ?? 0 > 80 }
+        // 仅取证：`SILVICS_CAPTURE_WEBSNAP=1` 时用 `WKWebView.takeSnapshot` 把隔离快照
+        // 的内容画回窗口图里（离屏 `cacheDisplay` / `dataWithPDF` 拍不到 WebKit 的远程层）。
+        if ProcessInfo.processInfo.environment["SILVICS_CAPTURE_WEBSNAP"] == "1" {
+            Task { @MainActor in await captureAllWithWebSnapshots(to: path) }
+            return
+        }
+        captureAllSync(to: path)
+    }
+
+    @MainActor
+    private static func captureAllSync(to path: String) {
+        let windows = visibleCaptureWindows()
         guard !windows.isEmpty else {
             print("[Silvics] capture: 没有可见窗口")
             return
@@ -7580,15 +7635,103 @@ enum DebugCapture {
             Self.restore(restored)
             guard let data else { continue }
             let target = windows.count == 1 ? path : path.replacingOccurrences(of: ".png", with: "-\(index).png")
-            let url = URL(fileURLWithPath: target)
-            try? FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            do {
-                try data.write(to: url)
-                print("[Silvics] captured \(target) (\(Int(bounds.width))x\(Int(bounds.height)))")
-            } catch {
-                print("[Silvics] capture failed: \(error)")
+            writeCapture(data, to: target, bounds: bounds)
+        }
+    }
+
+    @MainActor
+    private static func visibleCaptureWindows() -> [NSWindow] {
+        NSApp.windows.filter { $0.isVisible && $0.contentView != nil && ($0.contentView?.bounds.width ?? 0) > 80 }
+    }
+
+    @MainActor
+    private static func writeCapture(_ data: Data, to target: String, bounds: NSRect) {
+        let url = URL(fileURLWithPath: target)
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        do {
+            try data.write(to: url)
+            print("[Silvics] captured \(target) (\(Int(bounds.width))x\(Int(bounds.height)))")
+        } catch {
+            print("[Silvics] capture failed: \(error)")
+        }
+    }
+
+    /// 窗口图 + `ClipSnapshotWebView` 自己的 `takeSnapshot`。坐标按窗口内容视图的缩放换算，
+    /// 只替换隔离快照那块区域，其余像素来自同一张窗口图。
+    @MainActor
+    private static func captureAllWithWebSnapshots(to path: String) async {
+        let windows = visibleCaptureWindows()
+        guard !windows.isEmpty else {
+            print("[Silvics] capture: 没有可见窗口")
+            return
+        }
+        for (index, window) in windows.enumerated() {
+            guard let content = window.contentView else { continue }
+            let view = capturesWindowFrame ? (content.superview ?? content) : content
+            let bounds = view.bounds
+            let restored = Self.neutraliseEffectViews(in: view)
+            let data = Self.pngData(of: view, bounds: bounds)
+            Self.restore(restored)
+            guard let data else { continue }
+            var output = data
+            let snapshots = snapshotWebViews(in: view)
+            if !snapshots.isEmpty, let baseImage = NSImage(data: data),
+               let baseCG = baseImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                let width = baseCG.width
+                let height = baseCG.height
+                if let ctx = CGContext(
+                    data: nil,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    ctx.interpolationQuality = .high
+                    ctx.draw(baseCG, in: CGRect(x: 0, y: 0, width: width, height: height))
+                    let scaleX = CGFloat(width) / max(bounds.width, 1)
+                    let scaleY = CGFloat(height) / max(bounds.height, 1)
+                    for snapshot in snapshots {
+                        guard let image = await webSnapshotImage(of: snapshot),
+                              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+                        var rect = snapshot.convert(snapshot.bounds, to: view)
+                        // SwiftUI 宿主视图多为 flipped：NSView 坐标从顶往下，CGContext 从底往上。
+                        if view.isFlipped {
+                            rect.origin.y = bounds.height - rect.origin.y - rect.height
+                        }
+                        ctx.draw(cg, in: CGRect(
+                            x: rect.minX * scaleX, y: rect.minY * scaleY,
+                            width: rect.width * scaleX, height: rect.height * scaleY
+                        ))
+                    }
+                    if let composed = ctx.makeImage(),
+                       let encoded = NSBitmapImageRep(cgImage: composed).representation(using: .png, properties: [:]) {
+                        output = encoded
+                    }
+                }
+            }
+            let target = windows.count == 1 ? path : path.replacingOccurrences(of: ".png", with: "-\(index).png")
+            writeCapture(output, to: target, bounds: bounds)
+        }
+    }
+
+    @MainActor
+    private static func snapshotWebViews(in view: NSView) -> [ClipSnapshotWebView] {
+        guard !view.isHiddenOrHasHiddenAncestor else { return [] }
+        var out: [ClipSnapshotWebView] = []
+        if let snapshot = view as? ClipSnapshotWebView { out.append(snapshot) }
+        for sub in view.subviews { out += snapshotWebViews(in: sub) }
+        return out
+    }
+
+    @MainActor
+    private static func webSnapshotImage(of view: ClipSnapshotWebView) async -> NSImage? {
+        await withCheckedContinuation { continuation in
+            view.takeSnapshot(with: nil) { image, _ in
+                continuation.resume(returning: image)
             }
         }
     }

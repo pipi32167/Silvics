@@ -1,5 +1,137 @@
 import Foundation
 
+/// 本机持久化的待处理冲突快照。只用于判断用户是否已经修改本地来解除冲突；
+/// 存在 `.base/.pending-conflicts.json`，不进 git，也不改 vault 文件格式。
+private struct SyncPendingConflict: Codable, Equatable {
+    var local: Data?
+    var remote: Data?
+    /// 仅由明确的解决动作写入（Core API）。普通编辑不会设置它。
+    var resolvedLocal: Data?
+    var resolvedDeleted = false
+
+    init(local: Data?, remote: Data?, resolvedLocal: Data? = nil, resolvedDeleted: Bool = false) {
+        self.local = local
+        self.remote = remote
+        self.resolvedLocal = resolvedLocal
+        self.resolvedDeleted = resolvedDeleted
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        local = try c.decodeIfPresent(Data.self, forKey: .local)
+        remote = try c.decodeIfPresent(Data.self, forKey: .remote)
+        resolvedLocal = try c.decodeIfPresent(Data.self, forKey: .resolvedLocal)
+        resolvedDeleted = try c.decodeIfPresent(Bool.self, forKey: .resolvedDeleted) ?? false
+    }
+}
+
+private struct SyncConflictTracker {
+    let pending: [String: SyncPendingConflict]
+    var current: [String: SyncPendingConflict] = [:]
+
+    /// 只有明确的解决动作绑定了这一份冲突版本，且本地内容正是当时确认的结果，才放行。
+    /// 普通编辑（标题、时间戳、正文）都不算解决。
+    mutating func resolved(key: String, local: Data?, remote: Data?) -> Bool {
+        guard let previous = pending[key], previous.remote == remote else { return false }
+        if previous.resolvedDeleted { return local == nil }
+        guard let resolvedLocal = previous.resolvedLocal else { return false }
+        return local == resolvedLocal
+    }
+
+    mutating func record(key: String, local: Data?, remote: Data?) {
+        current[key] = SyncPendingConflict(local: local, remote: remote)
+    }
+
+    var mergedPending: [String: SyncPendingConflict] {
+        var result = pending
+        for (key, value) in current { result[key] = value }
+        return result
+    }
+}
+
+/// 一处让同步停下来的冲突。
+///
+/// 只有带 `conflict` 的才能在冲突面板里「采用结果」；模板、附件、原页快照、删除、
+/// 元数据、标题这些没有一键采用的入口，界面只展示 `reason` 与安全指引。
+/// 二进制内容永远不进 `conflict`，不会被交给模型。
+struct SyncBlocker: Equatable, Identifiable {
+    enum Kind: String, Equatable {
+        /// 笔记正文两边都改了，`LineMerge` 合不干净。
+        case note
+        /// 标题 / 标题键归属冲突。
+        case title
+        /// 类型、状态、未知键等元数据两边不同。
+        case metadata
+        /// `templates/*.md`。
+        case template
+        /// 剪藏原页快照。
+        case snapshot
+        /// 附件与其他未识别文件。
+        case attachment
+        /// 一边删除、另一边改过。
+        case deletion
+        /// 重新打开剪藏同步时发现两边都改过。
+        case reenable
+    }
+
+    /// 待处理清单里的键：`note:<id>` / `template:<名字>` / `file:<路径>`。
+    var key: String
+    var kind: Kind
+    /// 给人看的原因（与 `Report.conflicts` 同一句话）。
+    var reason: String
+    /// 只有笔记正文冲突带它，才在冲突面板里有「采用结果」。
+    var conflict: VaultConflict?
+
+    var id: String { key + "|" + reason }
+
+    /// 能否在冲突面板里点「采用结果」。
+    var isAdoptable: Bool { conflict != nil }
+}
+
+/// 一轮远端合并先算出完整计划；只要还有冲突，就一个字节都不写回、不提交、不推送。
+private struct SyncDisabledBaseEntry: Codable, Equatable {
+    var path: String
+    var baseSha: String?
+}
+
+private struct SyncDisabledState: Codable, Equatable {
+    var entries: [SyncDisabledBaseEntry] = []
+}
+
+private struct SyncReenablePlan {
+    var fileWrites: [(path: String, data: Data)] = []
+    var fileDeletions: [String] = []
+    var noteImports: [VaultFormat.Note] = []
+    var noteDeletions: [String] = []
+    var noteTrash: [VaultFormat.Note] = []
+    var conflicts: [String] = []
+    var notes: [String] = []
+    var lastConflicts: [VaultConflict] = []
+    var blockers: [SyncBlocker] = []
+}
+
+private struct SyncRemotePlan {
+    var imports: [VaultFormat.Note] = []
+    var imported = 0
+    var removed = 0
+    var noteTrash: [VaultFormat.Note] = []
+    var noteDeletions: [String] = []
+    var templateWrites: [(url: URL, data: Data)] = []
+    var templateDeletions: [URL] = []
+    var templateCount = 0
+    var snapshotWrites: [(url: URL, data: Data)] = []
+    var snapshotDeletions: [URL] = []
+    var snapshotCount = 0
+    var fileWrites: [(path: String, data: Data)] = []
+    var fileDeletions: [String] = []
+    var staged: Set<String> = []
+    var conversationWrites: [(noteID: String, messages: [AIMessage])] = []
+    var indexUpdates: [(path: String, mode: String?, sha: String?)] = []
+    var conflicts: [String] = []
+    var notes: [String] = []
+    var blockers: [SyncBlocker] = []
+}
+
 /// vault 的导出、恢复、校验，以及基于 git 的双向同步。
 ///
 /// 分工：git 只负责搬字节；合并由这里自己算。
@@ -10,6 +142,12 @@ final class VaultSync {
     var settings: SyncSettings
     /// 最近一次同步里无法自动合并的正文冲突。由 `sync()` 重置。
     private(set) var lastConflicts: [VaultConflict] = []
+    /// 最近一次同步里**全部**阻断同步的冲突（含模板 / 附件 / 原页快照 / 删除 / 元数据 / 标题）。
+    /// 由 `sync()` 重置；`verify()` / `exportAll()` / `importAll()` 都不碰它。
+    private(set) var lastBlockers: [SyncBlocker] = []
+    /// 最近一次 `sync()` 的报表。校验、导出、导入不写它 —— 界面靠它区分
+    /// 「这次真的跑了同步」与「只做了别的 vault 操作」，免得校验时把冲突状态误清。
+    private(set) var lastSyncReport: Report?
 
     init(repo: NoteRepository, settings: SyncSettings) {
         self.repo = repo
@@ -22,6 +160,8 @@ final class VaultSync {
     var notesURL: URL { vaultURL.appendingPathComponent(VaultFormat.notesDir, isDirectory: true) }
     var baseURL: URL { vaultURL.appendingPathComponent(VaultFormat.baseDir, isDirectory: true) }
     var conflictsURL: URL { vaultURL.appendingPathComponent(VaultFormat.conflictsDir, isDirectory: true) }
+    private var pendingConflictsURL: URL { baseURL.appendingPathComponent(".pending-conflicts.json") }
+    private var disabledStateURL: URL { baseURL.appendingPathComponent(".disabled-sync-bases.json") }
     var trashURL: URL { vaultURL.appendingPathComponent(VaultFormat.trashDir, isDirectory: true) }
     /// 日记模板目录。模板没有 id、不进库，真相就是这个目录里的文件。
     var templatesURL: URL { vaultURL.appendingPathComponent(VaultFormat.templatesDir, isDirectory: true) }
@@ -394,7 +534,37 @@ final class VaultSync {
     /// 双向同步。失败抛错，调用方负责提示。
     func sync() throws -> Report {
         lastConflicts = []
+        lastBlockers = []
         var report = Report()
+        // 抛错也记下这次同步跑过：界面据此更新冲突状态，而不是停在旧的一份。
+        defer { lastSyncReport = report }
+
+        // 重新打开「同步剪藏」后，先把关闭期间远端留下的剪藏/附件与本地基线逐项核对：
+        // 本地没改才取远端，只有一边改才保留那一边，两边都改则阻断并留档，绝不静默覆盖。
+        if settings.syncClips {
+            let disabled = try loadDisabledState()
+            if !disabled.entries.isEmpty {
+                let earlyGit = self.git
+                if earlyGit.isRepository(), settings.isConfigured {
+                    if earlyGit.remoteURL() != settings.remoteURL {
+                        try earlyGit.setRemote(settings.remoteURL)
+                    }
+                    try earlyGit.fetch()
+                    let branch = (try? earlyGit.currentBranch()) ?? settings.branch
+                    if earlyGit.remoteBranchExists(branch) {
+                        let early = try reconcileReenabledClipPaths(git: earlyGit, branch: branch)
+                        if !early.conflicts.isEmpty {
+                            report.conflicts += early.conflicts
+                            report.notes += early.notes
+                            lastConflicts += early.lastConflicts
+                            lastBlockers += early.blockers
+                            return report
+                        }
+                        report.notes += early.notes
+                    }
+                }
+            }
+        }
 
         // 先补齐「vault 里有、库里没有」的笔记。
         // 换机器、库文件丢了、库被清空，都靠这一步自动恢复 —— 用户不需要先点「从 vault 恢复」。
@@ -430,6 +600,8 @@ final class VaultSync {
             try git.push(branch: branch, setUpstream: true)
             report.pushed = true
             try writeBaseFiles()
+            clearPendingConflicts()
+            if settings.syncClips { clearDisabledState() }
             return report
         }
 
@@ -445,6 +617,12 @@ final class VaultSync {
                 report.snapshotsSynced += resolution.snapshots
                 report.conflicts += resolution.conflicts
                 report.notes += resolution.notes
+                lastBlockers += resolution.blockers
+                if !resolution.conflicts.isEmpty {
+                    // 冲突时 resolveRemote 只写了归档与待处理清单；不写回、不提交、不合并、不推送，
+                    // 也不调用 writeBaseFiles()，共同基线停在冲突前。
+                    return report
+                }
 
                 // 顺序很重要：先把合并结果提交成普通提交，工作区干净了才能让 git 记录合并。
                 // 反过来的话，`git merge` 会因为暂存区有改动而失败，历史里就没有远端那个父提交。
@@ -480,17 +658,25 @@ final class VaultSync {
         }
 
         try writeBaseFiles()
+        clearPendingConflicts()
+        if settings.syncClips { clearDisabledState() }
         return report
     }
 
     enum SyncError: LocalizedError {
         case notConfigured
         case badRemote(String)
+        case unsafePath(String)
+        case invalidConflictState
+        case titleConflict([String])
 
         var errorDescription: String? {
             switch self {
             case .notConfigured: return "还没配置远端仓库地址"
             case .badRemote(let url): return "远端地址不像是 git 仓库：\(url)"
+            case .unsafePath(let path): return "远端仓库含有不安全的路径，已停止同步：\(path)"
+            case .invalidConflictState: return "本机待处理冲突记录无法读取，已保留本机与远端内容并停止同步。"
+            case .titleConflict(let conflicts): return conflicts.joined(separator: "；")
             }
         }
     }
@@ -553,173 +739,810 @@ final class VaultSync {
         var snapshots = 0
         var conflicts: [String] = []
         var notes: [String] = []
+        var blockers: [SyncBlocker] = []
     }
 
     private func resolveRemote(branch: String) throws -> Resolution {
         var result = Resolution()
         let git = self.git
-        let baseRev = git.mergeBase("origin/\(branch)") ?? "HEAD"
-        let changed = git.changedPaths(from: baseRev, to: "origin/\(branch)")
+        let remoteRef = "origin/\(branch)"
+        let baseRev = git.mergeBase(remoteRef) ?? "HEAD"
+        let changed = git.changedPaths(from: baseRev, to: remoteRef)
+        let changedNoRenames = git.changedPaths(from: baseRev, to: remoteRef, noRenames: true)
 
-        // AI 会话按消息 id 三方合并，写回本地。
-        // `beginMergeKeepingOurs` 会让 git 保留我们的版本，所以必须先合完再交给 git。
-        mergeRemoteConversations(git: git, baseRev: baseRev, branch: branch, changed: changed)
+        // 远端路径先过安全校验，再决定是否读写本机或索引。
+        for path in Set(changed).union(changedNoRenames).sorted()
+        where path != VaultFormat.manifestName && path != ".gitignore" {
+            guard isSafeVaultRelativePath(path) else { throw SyncError.unsafePath(path) }
+        }
 
-        // 模板真相是文件，直接按行三方合并写回 `templates/`。
-        // 模板要关改名检测：改名在另一边是「删旧 + 建新」两条，不能只收到新的那份。
-        let templateChanges = git.changedPaths(from: baseRev, to: "origin/\(branch)", noRenames: true)
-        let templates = resolveTemplates(git: git, branch: branch, changed: templateChanges)
-        result.templates = templates.changed
-        result.conflicts += templates.conflicts
-        result.notes += templates.notes
+        var tracker = SyncConflictTracker(pending: try loadPendingConflicts())
+        var plan = SyncRemotePlan()
 
-        // 原页快照按文件逐个三方合并。合并提交走 `-s ours`（树取我方），不处理的话
-        // 远端新增/更新的 `attachments/<id>/original.html` 会被我们推正文时嫌掉。
-        let snapshots = try resolveSnapshots(git: git, branch: branch, baseRev: baseRev, changed: changed)
-        result.snapshots = snapshots.resolved
-        result.conflicts += snapshots.conflicts
-        result.notes += snapshots.notes
+        // 关闭「同步剪藏」时，远端已有 clips/ 与 attachments/ 条目必须原样留在推送树里，
+        // 但一个字节都不能写进本机工作区，也不能让本机被排除的改动混进远端。
+        let disabledPaths: [String]
+        if settings.syncClips {
+            disabledPaths = []
+        } else {
+            disabledPaths = changedNoRenames.filter { isDisabledClipSyncPath($0) }
+        }
+        let disabledSet = Set(disabledPaths)
+        if !disabledPaths.isEmpty {
+            plan.indexUpdates += try remoteIndexUpdates(git: git, branch: branch, baseRev: baseRev, paths: disabledPaths)
+        }
 
+        // AI 会话按消息 id 三方合并（只生成计划，冲突时不写本机）。
+        planConversationMerges(
+            git: git, baseRev: baseRev, branch: branch,
+            changed: changedNoRenames.filter { !disabledSet.contains($0) }, plan: &plan
+        )
+
+        // 模板按行三方合并。
+        planTemplates(
+            git: git, branch: branch,
+            changed: changedNoRenames.filter { VaultFormat.isTemplatePath($0) && !disabledSet.contains($0) },
+            tracker: &tracker, plan: &plan
+        )
+
+        // 原页快照按字节三方合并；关闭快照同步时只在索引里保留远端版本。
+        try planSnapshots(
+            git: git, branch: branch, baseRev: baseRev,
+            changed: changedNoRenames, disabled: disabledSet,
+            tracker: &tracker, plan: &plan
+        )
+
+        // 其余附件与未识别文件按原始字节三方保留。
+        try planGenericFiles(
+            git: git, branch: branch, baseRev: baseRev,
+            changed: changedNoRenames, disabled: disabledSet,
+            tracker: &tracker, plan: &plan
+        )
+
+        // 笔记按 id 合并。
+        try planNotes(
+            git: git, branch: branch, baseRev: baseRev,
+            changed: changed, disabled: disabledSet,
+            tracker: &tracker, plan: &plan
+        )
+
+        if !plan.conflicts.isEmpty {
+            // 归档已写、待处理清单落盘；本机笔记/附件/模板正文和基线都不动。
+            try savePendingConflicts(tracker.mergedPending)
+            result.conflicts = plan.conflicts
+            result.notes = plan.notes
+            result.blockers = plan.blockers
+            return result
+        }
+
+        // 没有冲突：按计划写回本机，随后由 sync() 正常提交、合并、推送。
+        if !disabledPaths.isEmpty {
+            var state = try loadDisabledState()
+            var known = Set(state.entries.map(\.path))
+            for path in disabledPaths.sorted() where !known.contains(path) {
+                let baseEntry = try git.fileEntry(path: path, ref: baseRev)
+                state.entries.append(SyncDisabledBaseEntry(path: path, baseSha: baseEntry?.sha))
+                known.insert(path)
+            }
+            try saveDisabledState(state)
+        }
+        try applyRemotePlan(plan, git: git)
+        result.imported = plan.imported
+        result.removed = plan.removed
+        result.templates = plan.templateCount
+        result.snapshots = plan.snapshotCount
+        result.notes = plan.notes
+        return result
+    }
+
+    // MARK: - 冲突与路径辅助
+
+    private func loadPendingConflicts() throws -> [String: SyncPendingConflict] {
+        let url = pendingConflictsURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return [:] }
+        do {
+            let data = try Data(contentsOf: url)
+            return try JSONDecoder().decode([String: SyncPendingConflict].self, from: data)
+        } catch {
+            throw SyncError.invalidConflictState
+        }
+    }
+
+    private func savePendingConflicts(_ pending: [String: SyncPendingConflict]) throws {
+        guard !pending.isEmpty else {
+            clearPendingConflicts()
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        do {
+            let data = try encoder.encode(pending)
+            _ = try VaultFormat.writeAtomic(data, to: pendingConflictsURL)
+        } catch {
+            throw SyncError.invalidConflictState
+        }
+    }
+
+    private func clearPendingConflicts() {
+        guard FileManager.default.fileExists(atPath: pendingConflictsURL.path) else { return }
+        try? FileManager.default.removeItem(at: pendingConflictsURL)
+    }
+
+    // MARK: - 明确的冲突解决确认（供 AppState 在“采用结果”后接线）
+
+    /// 只核对不写盘：这份冲突仍是待处理冲突里的那一份（本机 / 远端版本都对得上），
+    /// 且当前本机笔记正文正好是 `currentBody`。
+    ///
+    /// `applyConflictResolution` 写库前先问它：过期面板 / 远端又改过在这里就拦住，不动正文。
+    func validateConflictResolution(_ conflict: VaultConflict, currentBody: String) throws -> Bool {
+        let pending = try loadPendingConflicts()
+        let key = "note:\(conflict.noteId)"
+        guard let entry = pending[key] else { return false }
+        guard let localNote = entry.local.flatMap({ String(data: $0, encoding: .utf8) })
+                .flatMap({ try? VaultFormat.decode($0) }),
+              localNote.title == conflict.title,
+              localNote.body == conflict.ours else { return false }
+        let remoteBody: String
+        if let remoteData = entry.remote {
+            guard let text = String(data: remoteData, encoding: .utf8),
+                  let remoteNote = try? VaultFormat.decode(text) else { return false }
+            remoteBody = remoteNote.body
+        } else {
+            remoteBody = ""
+        }
+        guard remoteBody == conflict.theirs else { return false }
+        guard let current = try vaultNotesForResolution().first(where: { $0.id == conflict.noteId }),
+              current.body == currentBody else { return false }
+        return true
+    }
+
+    /// 记录一次显式的笔记冲突解决。必须在写入合并结果后调用。
+    /// 只接受与当前待处理冲突的本地/远端版本一致的 `VaultConflict`，并绑定刚保存的 `resolvedBody`。
+    @discardableResult
+    func acknowledgeConflictResolution(_ conflict: VaultConflict, resolvedBody: String) throws -> Bool {
+        guard try validateConflictResolution(conflict, currentBody: resolvedBody) else { return false }
+        var pending = try loadPendingConflicts()
+        let key = "note:\(conflict.noteId)"
+        guard let entry = pending[key],
+              let current = try vaultNotesForResolution().first(where: { $0.id == conflict.noteId }) else {
+            return false
+        }
+        pending[key] = SyncPendingConflict(
+            local: entry.local, remote: entry.remote,
+            resolvedLocal: Data(VaultFormat.encode(current).utf8), resolvedDeleted: false
+        )
+        try savePendingConflicts(pending)
+        return true
+    }
+
+    /// 不依赖旧 `VaultConflict` 的显式解决：把当前本机笔记（或当前删除）记为已确认结果。
+    @discardableResult
+    func acknowledgeConflictResolution(noteID: String) throws -> Bool {
+        var pending = try loadPendingConflicts()
+        let key = "note:\(noteID)"
+        guard let entry = pending[key] else { return false }
+        let current = try vaultNotesForResolution().first(where: { $0.id == noteID })
+        pending[key] = SyncPendingConflict(
+            local: entry.local, remote: entry.remote,
+            resolvedLocal: current.map { Data(VaultFormat.encode($0).utf8) },
+            resolvedDeleted: current == nil
+        )
+        try savePendingConflicts(pending)
+        return true
+    }
+
+    /// 显式确认一个普通文件/附件的冲突解决：把当前本机字节（或当前删除）记为已确认结果。
+    @discardableResult
+    func acknowledgeConflictResolution(filePath: String) throws -> Bool {
+        var pending = try loadPendingConflicts()
+        let key = "file:\(filePath)"
+        guard let entry = pending[key] else { return false }
+        let data = try readWorkingFile(try safeVaultURL(for: filePath))
+        pending[key] = SyncPendingConflict(
+            local: entry.local, remote: entry.remote,
+            resolvedLocal: data, resolvedDeleted: data == nil
+        )
+        try savePendingConflicts(pending)
+        return true
+    }
+
+    /// 显式确认一个模板冲突的解决。
+    @discardableResult
+    func acknowledgeConflictResolution(template fileName: String) throws -> Bool {
+        var pending = try loadPendingConflicts()
+        let key = "template:\(fileName)"
+        guard let entry = pending[key] else { return false }
+        let url = templatesURL.appendingPathComponent(fileName)
+        let data = FileManager.default.fileExists(atPath: url.path) ? try Data(contentsOf: url) : nil
+        pending[key] = SyncPendingConflict(
+            local: entry.local, remote: entry.remote,
+            resolvedLocal: data, resolvedDeleted: data == nil
+        )
+        try savePendingConflicts(pending)
+        return true
+    }
+
+    private func vaultNotesForResolution() throws -> [VaultFormat.Note] {
+        try repo.vaultNotes()
+    }
+
+    private func loadDisabledState() throws -> SyncDisabledState {
+        let url = disabledStateURL
+        guard FileManager.default.fileExists(atPath: url.path) else { return SyncDisabledState() }
+        do {
+            return try JSONDecoder().decode(SyncDisabledState.self, from: Data(contentsOf: url))
+        } catch {
+            throw SyncError.invalidConflictState
+        }
+    }
+
+    private func saveDisabledState(_ state: SyncDisabledState) throws {
+        guard !state.entries.isEmpty else {
+            clearDisabledState()
+            return
+        }
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        do {
+            _ = try VaultFormat.writeAtomic(try encoder.encode(state), to: disabledStateURL)
+        } catch {
+            throw SyncError.invalidConflictState
+        }
+    }
+
+    private func clearDisabledState() {
+        guard FileManager.default.fileExists(atPath: disabledStateURL.path) else { return }
+        try? FileManager.default.removeItem(at: disabledStateURL)
+    }
+
+    /// 重新启用「同步剪藏」时，关闭期间保留在索引/历史里的远端剪藏与附件要按旧的 base 做三方判定。
+    private func reconcileReenabledClipPaths(git: GitClient, branch: String) throws -> SyncReenablePlan {
+        var plan = SyncReenablePlan()
+        let state = try loadDisabledState()
+        guard !state.entries.isEmpty else { return plan }
+        var tracker = SyncConflictTracker(pending: try loadPendingConflicts())
+        let clipsPrefix = VaultFormat.noteDir(for: NoteTypes.clipID) + "/"
+        let remoteRef = "origin/\(branch)"
+        let repoById = Dictionary(uniqueKeysWithValues: try repo.vaultNotes().map { ($0.id, $0) })
+
+        func decodeNote(_ data: Data?) -> VaultFormat.Note? {
+            guard let data, let text = String(data: data, encoding: .utf8) else { return nil }
+            return try? VaultFormat.decode(text)
+        }
+
+        for entry in state.entries.sorted(by: { $0.path < $1.path }) {
+            let path = entry.path
+            guard isSafeVaultRelativePath(path) else { throw SyncError.unsafePath(path) }
+            let localURL = try safeVaultURL(for: path)
+            let local = try readWorkingFile(localURL)
+            let remote = try git.fileData(path: path, ref: remoteRef)
+            let base: Data?
+            if let sha = entry.baseSha {
+                base = try git.blobData(sha: sha)
+            } else {
+                base = nil
+            }
+            let isClipNote = VaultFormat.isNotePath(path) && path.hasPrefix(clipsPrefix)
+            let localNote = decodeNote(local)
+            let remoteNote = decodeNote(remote)
+            let baseNote = decodeNote(base)
+            let key: String
+            if isClipNote {
+                let noteID = localNote?.id ?? remoteNote?.id
+                    ?? VaultFormat.noteID(fromFileName: (path as NSString).lastPathComponent) ?? path
+                key = "note:\(noteID)"
+            } else {
+                key = "file:\(path)"
+            }
+
+            func refreshLocalClipInRepo() {
+                guard isClipNote, let localNote else { return }
+                if let existing = repoById[localNote.id],
+                   Data(VaultFormat.encode(existing).utf8) == local {
+                    return
+                }
+                plan.noteImports.append(localNote)
+            }
+
+            if local == remote {
+                refreshLocalClipInRepo()
+                continue
+            }
+            if local == base {
+                // 本地没改：跟随远端（含远端删除）。
+                if let remote {
+                    if isClipNote, let remoteNote { plan.noteImports.append(remoteNote) }
+                    plan.fileWrites.append((path, remote))
+                    plan.notes.append("恢复剪藏同步：拉入远端 \(path)")
+                } else {
+                    if isClipNote, let localNote {
+                        plan.noteTrash.append(localNote)
+                        plan.noteDeletions.append(localNote.id)
+                    }
+                    plan.fileDeletions.append(path)
+                    plan.notes.append("恢复剪藏同步：跟随远端删除 \(path)")
+                }
+                continue
+            }
+            if remote == base {
+                // 只有本地改了：保留本地，随后正常同步推送。
+                refreshLocalClipInRepo()
+                plan.notes.append("恢复剪藏同步：保留本地 \(path)")
+                continue
+            }
+            // 两边都改（或两边各自新建）：先看是否为已解决冲突后的本地修改。
+            if tracker.resolved(key: key, local: local, remote: remote) {
+                refreshLocalClipInRepo()
+                plan.notes.append("恢复剪藏同步：采用已解决的本地 \(path)")
+                continue
+            }
+            tracker.record(key: key, local: local, remote: remote)
+            let reenableReason = "《\(path)》恢复剪藏同步时本地与远端都有改动，已保留本机，远端版本已留档"
+            plan.conflicts.append(reenableReason)
+            var reenableConflict: VaultConflict?
+            if isClipNote, (localNote != nil || remoteNote != nil) {
+                archiveConflict(localNote, remote: remoteNote, id: localNote?.id ?? remoteNote?.id ?? path)
+                if let localNote, let remoteNote {
+                    let conflict = VaultConflict(
+                        noteId: localNote.id, title: localNote.title,
+                        base: baseNote?.body ?? "", ours: localNote.body, theirs: remoteNote.body
+                    )
+                    reenableConflict = conflict
+                    plan.lastConflicts.append(conflict)
+                }
+            } else {
+                try archiveFileConflict(path: path, local: local, remote: remote)
+            }
+            plan.blockers.append(SyncBlocker(
+                key: key, kind: .reenable, reason: reenableReason, conflict: reenableConflict
+            ))
+        }
+
+        let titleConflicts = try previewImportTitleConflicts(plan.noteImports)
+        if !titleConflicts.isEmpty {
+            plan.conflicts.append(contentsOf: titleConflicts)
+            plan.blockers += titleConflicts.map {
+                SyncBlocker(key: "title", kind: .title, reason: $0, conflict: nil)
+            }
+        }
+        if !plan.conflicts.isEmpty {
+            try savePendingConflicts(tracker.mergedPending)
+            return plan
+        }
+
+        for action in plan.fileWrites {
+            let url = try safeVaultURL(for: action.path)
+            _ = try VaultFormat.writeAtomic(action.data, to: url)
+        }
+        for path in plan.fileDeletions {
+            let url = try safeVaultURL(for: path)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
+        for note in plan.noteTrash {
+            archiveToTrash(note, reason: "remote-deleted")
+        }
+        if !plan.noteImports.isEmpty {
+            let report = try repo.importVaultNotes(plan.noteImports)
+            if !report.titleConflicts.isEmpty { throw SyncError.titleConflict(report.titleConflicts) }
+        }
+        for id in plan.noteDeletions {
+            try? repo.delete(id: id)
+            try? removeFromVault(id: id)
+        }
+        return plan
+    }
+
+    private func isDisabledClipSyncPath(_ path: String) -> Bool {
+        guard !settings.syncClips else { return false }
+        let clips = VaultFormat.noteDir(for: NoteTypes.clipID)
+        let attachments = ClipAttachments.dirName
+        return path == clips || path.hasPrefix(clips + "/")
+            || path == attachments || path.hasPrefix(attachments + "/")
+    }
+
+    private func isConversationPath(_ path: String) -> Bool {
+        let parts = path.split(separator: "/")
+        guard parts.count == 2, parts[0] == Substring(VaultFormat.aiDir) else { return false }
+        return AIConversation.noteID(fromFileName: String(parts[1])) != nil
+    }
+
+    private func isHandledBySpecialResolver(_ path: String) -> Bool {
+        if path == VaultFormat.manifestName || path == ".gitignore" { return true }
+        if VaultFormat.isNotePath(path) || VaultFormat.isTemplatePath(path) { return true }
+        if isConversationPath(path) { return true }
+        if ClipSnapshotStore.noteID(fromRelativePath: path) != nil { return true }
+        return false
+    }
+
+    private func isSafeVaultRelativePath(_ path: String) -> Bool {
+        guard !path.isEmpty, path.utf8.count < 4096, !path.hasPrefix("/"), !path.contains("\\") else {
+            return false
+        }
+        guard !path.unicodeScalars.contains(where: { CharacterSet.controlCharacters.contains($0) }) else {
+            return false
+        }
+        let parts = path.split(separator: "/", omittingEmptySubsequences: false).map(String.init)
+        guard !parts.isEmpty, parts.allSatisfy({ !$0.isEmpty && $0 != "." && $0 != ".." && $0.utf8.count <= 255 }) else {
+            return false
+        }
+        let foldLocale = Locale(identifier: "en_US_POSIX")
+        let privateNames: Set<String> = [".base", ".trash", ".conflicts", ".agent-history", ".git", ".ds_store"]
+        for part in parts {
+            let folded = part.folding(options: [.caseInsensitive, .widthInsensitive], locale: foldLocale)
+            if privateNames.contains(folded) || part.hasPrefix(".tmp-") { return false }
+        }
+        let knownRoots = VaultFormat.noteDirs
+            + [VaultFormat.aiDir, VaultFormat.templatesDir, VaultFormat.agentDir, ClipAttachments.dirName]
+        let root = parts[0]
+        let rootFolded = root.folding(options: [.caseInsensitive, .widthInsensitive], locale: foldLocale)
+        if let expected = knownRoots.first(where: { $0.folding(options: [.caseInsensitive, .widthInsensitive, .diacriticInsensitive], locale: foldLocale) == rootFolded }) {
+            if expected != root || parts.count == 1 { return false }
+        }
+        return true
+    }
+
+    private func safeVaultURL(for path: String) throws -> URL {
+        guard isSafeVaultRelativePath(path) else { throw SyncError.unsafePath(path) }
+        let root = vaultURL.standardizedFileURL
+        let target = root.appendingPathComponent(path).standardizedFileURL
+        let rootPath = root.path.hasSuffix("/") ? root.path : root.path + "/"
+        guard target.path.hasPrefix(rootPath) else { throw SyncError.unsafePath(path) }
+        var current = root
+        let parts = path.split(separator: "/").map(String.init)
+        for (index, part) in parts.enumerated() {
+            current = current.appendingPathComponent(part)
+            if let values = try? current.resourceValues(forKeys: [.isSymbolicLinkKey, .isDirectoryKey]) {
+                if values.isSymbolicLink == true { throw SyncError.unsafePath(path) }
+                if index < parts.count - 1, values.isDirectory != true { throw SyncError.unsafePath(path) }
+            }
+        }
+        return target
+    }
+
+    private func remoteIndexUpdates(
+        git: GitClient,
+        branch: String,
+        baseRev: String,
+        paths: [String]
+    ) throws -> [(path: String, mode: String?, sha: String?)] {
+        var updates: [(path: String, mode: String?, sha: String?)] = []
+        for path in paths {
+            let remote = try git.fileEntry(path: path, ref: "origin/\(branch)")
+            let base = try git.fileEntry(path: path, ref: baseRev)
+            if let remote {
+                guard base?.sha != remote.sha else { continue }
+                updates.append((path, remote.mode, remote.sha))
+            } else if base != nil {
+                updates.append((path, nil, nil))
+            }
+        }
+        return updates
+    }
+
+    private func archiveBytesIfNeeded(prefix: String, suffix: String, data: Data) -> Bool {
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: conflictsURL.path)) ?? []
+        for name in names where name.hasPrefix(prefix) && name.hasSuffix(suffix) {
+            if let existing = try? Data(contentsOf: conflictsURL.appendingPathComponent(name)), existing == data {
+                return true
+            }
+        }
+        return false
+    }
+
+    private func archiveFileConflict(path: String, local: Data?, remote: Data?) throws {
+        let token = String(VaultFormat.hash(path).prefix(16))
+        let prefix = "file-\(token)."
+        let stamp = "\(deviceShortId()).\(timestamp())"
+        if let remote, !archiveBytesIfNeeded(prefix: prefix, suffix: ".remote", data: remote) {
+            try VaultFormat.writeAtomic(remote, to: conflictsURL.appendingPathComponent("\(prefix)\(stamp).remote"))
+        }
+        if let local, !archiveBytesIfNeeded(prefix: prefix, suffix: ".local", data: local) {
+            try VaultFormat.writeAtomic(local, to: conflictsURL.appendingPathComponent("\(prefix)\(stamp).local"))
+        }
+    }
+
+    private func recordNoteConflict(
+        id: String,
+        key: String,
+        kind: SyncBlocker.Kind,
+        local: VaultFormat.Note?,
+        remote: VaultFormat.Note?,
+        remoteBytes: Data?,
+        messages: [String],
+        last: VaultConflict? = nil,
+        tracker: inout SyncConflictTracker,
+        plan: inout SyncRemotePlan
+    ) -> Bool {
+        let localBytes = local.map { Data(VaultFormat.encode($0).utf8) }
+        if tracker.resolved(key: key, local: localBytes, remote: remoteBytes) { return false }
+        tracker.record(key: key, local: localBytes, remote: remoteBytes)
+        plan.conflicts.append(contentsOf: messages)
+        for message in messages {
+            plan.blockers.append(SyncBlocker(key: key, kind: kind, reason: message, conflict: last))
+        }
+        if let last { lastConflicts.append(last) }
+        if local != nil || remote != nil {
+            archiveConflict(local, remote: remote, id: id)
+        }
+        return true
+    }
+
+    private func applyRemotePlan(_ plan: SyncRemotePlan, git: GitClient) throws {
+        let store = AIConversationStore(vaultURL: vaultURL)
+        for item in plan.conversationWrites {
+            _ = try store.save(item.messages, noteID: item.noteID)
+        }
+        for action in plan.templateWrites {
+            _ = try VaultFormat.writeAtomic(action.data, to: action.url)
+        }
+        for url in plan.templateDeletions where FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        for action in plan.snapshotWrites {
+            _ = try VaultFormat.writeAtomic(action.data, to: action.url)
+        }
+        for url in plan.snapshotDeletions where FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+        for action in plan.fileWrites {
+            let url = try safeVaultURL(for: action.path)
+            _ = try VaultFormat.writeAtomic(action.data, to: url)
+        }
+        for path in plan.fileDeletions {
+            let url = try safeVaultURL(for: path)
+            if FileManager.default.fileExists(atPath: url.path) {
+                try FileManager.default.removeItem(at: url)
+            }
+        }
+        for update in plan.indexUpdates {
+            if let mode = update.mode, let sha = update.sha {
+                try git.updateIndex(mode: mode, sha: sha, path: update.path)
+            } else {
+                try git.removeFromIndex([update.path])
+            }
+        }
+        if !plan.staged.isEmpty {
+            try git.stage(plan.staged.sorted())
+        }
+        for note in plan.noteTrash {
+            archiveToTrash(note, reason: "remote-deleted")
+        }
+        if !plan.imports.isEmpty {
+            let report = try repo.importVaultNotes(plan.imports)
+            if !report.titleConflicts.isEmpty { throw SyncError.titleConflict(report.titleConflicts) }
+        }
+        for id in plan.noteDeletions {
+            try? repo.delete(id: id)
+            try? removeFromVault(id: id)
+        }
+    }
+
+    private func planConversationMerges(
+        git: GitClient,
+        baseRev: String,
+        branch: String,
+        changed: [String],
+        plan: inout SyncRemotePlan
+    ) {
+        let store = AIConversationStore(vaultURL: vaultURL)
+        for path in changed where isConversationPath(path) {
+            guard let name = path.split(separator: "/").last.map(String.init),
+                  let noteID = AIConversation.noteID(fromFileName: name)
+            else { continue }
+            let remoteText = git.fileContent(path: path, ref: "origin/\(branch)") ?? ""
+            let baseText = git.fileContent(path: path, ref: baseRev) ?? ""
+            let local = store.load(noteID: noteID).messages
+            let remote = AIConversation.decode(remoteText).messages
+            let base = AIConversation.decode(baseText).messages
+            let merged = AIConversation.merge(base: base, local: local, remote: remote)
+            guard !merged.isEmpty, merged != local else { continue }
+            plan.conversationWrites.append((noteID, merged))
+        }
+    }
+
+    private func planNotes(
+        git: GitClient,
+        branch: String,
+        baseRev: String,
+        changed: [String],
+        disabled: Set<String>,
+        tracker: inout SyncConflictTracker,
+        plan: inout SyncRemotePlan
+    ) throws {
+        let clipsDir = VaultFormat.noteDir(for: NoteTypes.clipID)
         var localById: [String: VaultFormat.Note] = [:]
         for note in try repo.vaultNotes() { localById[note.id] = note }
 
-        var toImport: [VaultFormat.Note] = []
-        var toDelete: [String] = []
-
         for path in changed {
-            guard VaultFormat.isNotePath(path) else { continue }
-            // 关闭「同步剪藏」时，clips/ 的变化一律不处理。文件留在 vault 里，不删。
-            if !settings.syncClips, path.hasPrefix(VaultFormat.noteDir(for: NoteTypes.clipID) + "/") {
-                continue
-            }
+            guard VaultFormat.isNotePath(path), !disabled.contains(path) else { continue }
+            if !settings.syncClips, path.hasPrefix(clipsDir + "/") { continue }
             guard let id = VaultFormat.noteID(fromFileName: (path as NSString).lastPathComponent) else { continue }
 
             let remoteText = git.fileContent(path: path, ref: "origin/\(branch)")
             let remote = remoteText.flatMap { try? VaultFormat.decode($0) }
             let base = readBase(id).flatMap { try? VaultFormat.decode($0) }
             let local = localById[id]
+            let key = "note:\(id)"
+            let remoteBytes = remoteText.map { Data($0.utf8) }
+
+            if remoteText != nil, remote == nil {
+                let resolved = recordNoteConflict(
+                    id: id, key: key, kind: .note, local: local, remote: nil, remoteBytes: remoteBytes,
+                    messages: ["《\(local?.title ?? id)》远端笔记无法解析，已保留本机并阻断推送"],
+                    tracker: &tracker, plan: &plan
+                )
+                if !resolved { plan.notes.append("已保留本机冲突解决《\(local?.title ?? id)》") }
+                continue
+            }
 
             switch (remote, local) {
             case (nil, nil):
                 continue
 
             case (nil, let local?):
-                // 远端删了。本地没改就跟着删，改过就保留。
-                if base == nil || (base!.body == local.body) {
-                    toDelete.append(id)
-                    archiveToTrash(local, reason: "remote-deleted")
-                    result.removed += 1
+                let localData = Data(VaultFormat.encode(local).utf8)
+                if tracker.resolved(key: key, local: localData, remote: nil) {
+                    plan.notes.append("保留已解决冲突《\(local.title)》")
+                    continue
+                }
+                if let base, base == local {
+                    plan.noteTrash.append(local)
+                    plan.noteDeletions.append(id)
+                    plan.removed += 1
                 } else {
-                    result.conflicts.append("《\(local.title)》远端已删除，本地有改动，已保留")
+                    _ = recordNoteConflict(
+                        id: id, key: key, kind: .deletion, local: local, remote: nil, remoteBytes: nil,
+                        messages: ["《\(local.title)》远端已删除，本地有改动，已保留"],
+                        tracker: &tracker, plan: &plan
+                    )
                 }
 
             case (let remote?, nil):
-                // 本地没有，远端有。要么是新笔记，要么是本机删了而远端改过。
-                // 没 base 说明没同步过 → 直接收；有 base 且远端没变 → 尊重本机删除；否则复活。
-                if base == nil || base!.body != remote.body {
-                    toImport.append(remote)
-                    result.imported += 1
-                    result.notes.append("拉入《\(remote.title)》")
+                let remoteData = remoteBytes
+                if tracker.resolved(key: key, local: nil, remote: remoteData) {
+                    plan.notes.append("尊重已解决冲突的本地删除《\(remote.title)》")
+                    continue
+                }
+                if base == nil || base! != remote {
+                    plan.imports.append(remote)
+                    plan.imported += 1
+                    plan.notes.append("拉入《\(remote.title)》")
                 }
 
             case (let remote?, let local?):
                 if remote.body == local.body {
-                    // 正文相同，元数据按全字段三方合并。真变了才写，否则每次同步都白跑一遍。
                     let merge = mergeMetadata(base: base, local: local, remote: remote)
                     if !merge.conflicts.isEmpty {
-                        result.conflicts += merge.conflicts
-                        archiveConflict(local, remote: remote, id: id)
-                    }
-                    if merge.note != local {
-                        toImport.append(merge.note)
-                        result.imported += 1
+                        let resolved = recordNoteConflict(
+                            id: id, key: key, kind: .metadata, local: local, remote: remote,
+                            remoteBytes: remoteBytes,
+                            messages: merge.conflicts, tracker: &tracker, plan: &plan
+                        )
+                        if !resolved { plan.notes.append("保留已解决冲突《\(local.title)》") }
+                    } else if merge.note != local {
+                        plan.imports.append(merge.note)
+                        plan.imported += 1
                     }
                     continue
                 }
                 if base?.body == local.body {
-                    // 本地没改正文：正文取远端，元数据仍要三方合并（本地可能改过 frontmatter）。
                     let merge = mergeMetadata(base: base, local: local, remote: remote)
+                    if !merge.conflicts.isEmpty {
+                        let resolved = recordNoteConflict(
+                            id: id, key: key, kind: .metadata, local: local, remote: remote,
+                            remoteBytes: remoteBytes,
+                            messages: merge.conflicts, tracker: &tracker, plan: &plan
+                        )
+                        if !resolved { plan.notes.append("保留已解决冲突《\(local.title)》") }
+                        continue
+                    }
                     var pulled = merge.note
                     pulled.body = remote.body
-                    if !merge.conflicts.isEmpty {
-                        result.conflicts += merge.conflicts
-                        archiveConflict(local, remote: remote, id: id)
-                    }
-                    toImport.append(pulled)
-                    result.imported += 1
-                    result.notes.append("拉入《\(pulled.title)》")
+                    plan.imports.append(pulled)
+                    plan.imported += 1
+                    plan.notes.append("拉入《\(pulled.title)》")
                     continue
                 }
                 if base?.body == remote.body {
-                    // 远端没改正文（可能只改了 frontmatter）：正文保留本地，元数据仍要三方合并。
-                    // 直接 continue 会把对面只改 frontmatter 的修改弄丢（issue #120 批注按字段合并）。
                     let merge = mergeMetadata(base: base, local: local, remote: remote)
                     if !merge.conflicts.isEmpty {
-                        result.conflicts += merge.conflicts
-                        archiveConflict(local, remote: remote, id: id)
+                        let resolved = recordNoteConflict(
+                            id: id, key: key, kind: .metadata, local: local, remote: remote,
+                            remoteBytes: remoteBytes,
+                            messages: merge.conflicts, tracker: &tracker, plan: &plan
+                        )
+                        if !resolved { plan.notes.append("保留已解决冲突《\(local.title)》") }
+                        continue
                     }
                     if merge.note != local {
                         var kept = merge.note
                         kept.body = local.body
-                        toImport.append(kept)
-                        result.imported += 1
-                        result.notes.append("合并《\(kept.title)》")
+                        plan.imports.append(kept)
+                        plan.imported += 1
+                        plan.notes.append("合并《\(kept.title)》")
                     }
                     continue
                 }
-                // 两边都改了正文
                 if local.title != remote.title {
-                    result.conflicts.append("《\(local.title)》两边都改了标题，未合并")
-                    lastConflicts.append(VaultConflict(
-                        noteId: id,
-                        title: local.title,
-                        base: base?.body ?? "",
-                        ours: local.body,
-                        theirs: remote.body
-                    ))
-                    archiveConflict(local, remote: remote, id: id)
+                    let conflict = VaultConflict(
+                        noteId: id, title: local.title, base: base?.body ?? "",
+                        ours: local.body, theirs: remote.body
+                    )
+                    let resolved = recordNoteConflict(
+                        id: id, key: key, kind: .title, local: local, remote: remote, remoteBytes: remoteBytes,
+                        messages: ["《\(local.title)》两边都改了标题，未合并"],
+                        last: conflict, tracker: &tracker, plan: &plan
+                    )
+                    if !resolved { plan.notes.append("保留已解决冲突《\(local.title)》") }
                     continue
                 }
                 guard let base, let outcome = LineMerge.merge(
                     base: base.body, ours: local.body, theirs: remote.body
                 ), outcome.isClean else {
-                    result.conflicts.append("《\(local.title)》正文两边都改了，未合并，已留档")
-                    lastConflicts.append(VaultConflict(
-                        noteId: id,
-                        title: local.title,
-                        base: base?.body ?? "",
-                        ours: local.body,
-                        theirs: remote.body
-                    ))
-                    archiveConflict(local, remote: remote, id: id)
+                    let conflict = VaultConflict(
+                        noteId: id, title: local.title, base: base?.body ?? "",
+                        ours: local.body, theirs: remote.body
+                    )
+                    let resolved = recordNoteConflict(
+                        id: id, key: key, kind: .note, local: local, remote: remote, remoteBytes: remoteBytes,
+                        messages: ["《\(local.title)》正文两边都改了，未合并，已留档"],
+                        last: conflict, tracker: &tracker, plan: &plan
+                    )
+                    if !resolved { plan.notes.append("保留已解决冲突《\(local.title)》") }
                     continue
                 }
-                var merge = mergeMetadata(base: base, local: local, remote: remote)
+                let merge = mergeMetadata(base: base, local: local, remote: remote)
+                if !merge.conflicts.isEmpty {
+                    let resolved = recordNoteConflict(
+                        id: id, key: key, kind: .metadata, local: local, remote: remote, remoteBytes: remoteBytes,
+                        messages: merge.conflicts, tracker: &tracker, plan: &plan
+                    )
+                    if !resolved { plan.notes.append("保留已解决冲突《\(local.title)》") }
+                    continue
+                }
                 var merged = merge.note
                 merged.body = outcome.text
                 merged.updatedAt = max(local.updatedAt, remote.updatedAt)
-                if !merge.conflicts.isEmpty {
-                    result.conflicts += merge.conflicts
-                    archiveConflict(local, remote: remote, id: id)
-                }
-                toImport.append(merged)
-                result.imported += 1
-                result.notes.append("合并《\(merged.title)》")
+                plan.imports.append(merged)
+                plan.imported += 1
+                plan.notes.append("合并《\(merged.title)》")
             }
         }
 
-        if !toImport.isEmpty {
-            // 标题被别的 id 占住时不能覆盖。这类冲突也要报出来，否则看起来「同步成功」实际丢了一篇。
-            let importReport = try repo.importVaultNotes(toImport)
-            result.conflicts += importReport.titleConflicts
+        // 标题被别的 id 占住时不能覆盖。提前按导入顺序检查，冲突时不应用导入、不推送。
+        let titleConflicts = try previewImportTitleConflicts(plan.imports)
+        if !titleConflicts.isEmpty {
+            plan.conflicts.append(contentsOf: titleConflicts)
+            plan.blockers += titleConflicts.map {
+                SyncBlocker(key: "title", kind: .title, reason: $0, conflict: nil)
+            }
         }
-        for id in toDelete {
-            try? repo.delete(id: id)
-            // 远端删了，本地文件也要删。只删库的话，本机遗留的 md 会随下一次合并提交
-            // 被推回远端，剪藏在两台设备之间反复复活。
-            try? removeFromVault(id: id)
+    }
+
+    private func previewImportTitleConflicts(_ imports: [VaultFormat.Note]) throws -> [String] {
+        var occupied: [String: String] = [:]
+        var titleKeysById: [String: String] = [:]
+        for note in try repo.vaultNotes() {
+            let key = TextNormalizer.key(note.title)
+            occupied[key] = note.id
+            titleKeysById[note.id] = key
         }
-        return result
+        var conflicts: [String] = []
+        for item in imports {
+            let key = TextNormalizer.key(item.title)
+            if let oldKey = titleKeysById[item.id], oldKey != key, occupied[oldKey] == item.id {
+                occupied.removeValue(forKey: oldKey)
+            }
+            if let occupiedBy = occupied[key], occupiedBy != item.id {
+                conflicts.append("《\(item.title)》在库里已属于 \(occupiedBy)，与 \(item.id) 冲突，已跳过")
+                continue
+            }
+            occupied[key] = item.id
+            titleKeysById[item.id] = key
+        }
+        return conflicts
     }
 
     // MARK: - 模板同步
@@ -737,7 +1560,7 @@ final class VaultSync {
         try? String(contentsOf: baseTemplateURL(fileName), encoding: .utf8)
     }
 
-    /// 远端改动过的模板做三方合并，结果写回本地 `templates/`。
+    /// 远端改动过的模板做三方合并，结果记入计划；冲突时不写回。
     ///
     /// 规则与笔记一致：
     /// - 一边改（另一边等于 base）：取改的那边。
@@ -747,14 +1570,13 @@ final class VaultSync {
     ///
     /// 不能交给 git：`beginMergeKeepingOurs` 的合并提交树取我方，
     /// 只在远端存在的模板会被下一次推送删掉，两台机器就会来回推翻。
-    private func resolveTemplates(
+    private func planTemplates(
         git: GitClient,
         branch: String,
-        changed: [String]
-    ) -> (changed: Int, conflicts: [String], notes: [String]) {
-        var count = 0
-        var conflicts: [String] = []
-        var notes: [String] = []
+        changed: [String],
+        tracker: inout SyncConflictTracker,
+        plan: inout SyncRemotePlan
+    ) {
         for path in changed where VaultFormat.isTemplatePath(path) {
             guard let fileName = path.split(separator: "/").last.map(String.init) else { continue }
             let name = fileName.hasSuffix(".md") ? String(fileName.dropLast(3)) : fileName
@@ -762,6 +1584,9 @@ final class VaultSync {
             let remote = git.fileContent(path: path, ref: "origin/\(branch)")
             let base = readBaseTemplate(fileName)
             let local = try? String(contentsOf: localURL, encoding: .utf8)
+            let key = "template:\(fileName)"
+            let remoteData = remote.map { Data($0.utf8) }
+            let localData = local.map { Data($0.utf8) }
 
             switch (remote, local) {
             case (nil, nil):
@@ -769,43 +1594,50 @@ final class VaultSync {
 
             case (nil, let local?):
                 if base == nil || base == local {
-                    try? FileManager.default.removeItem(at: localURL)
-                    count += 1
+                    plan.templateDeletions.append(localURL)
+                    plan.templateCount += 1
                 } else {
-                    conflicts.append("模板《\(name)》远端已删除，本地有改动，已保留")
+                    if tracker.resolved(key: key, local: localData, remote: nil) { continue }
+                    tracker.record(key: key, local: localData, remote: nil)
+                    plan.conflicts.append("模板《\(name)》远端已删除，本地有改动，已保留")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .template, reason: "模板《\(name)》远端已删除，本地有改动，已保留", conflict: nil
+                    ))
                     archiveTemplateToTrash(fileName, text: local)
                 }
 
             case (let remote?, nil):
                 // 没有 base 是远端新建；有 base 且远端没变，说明本机删了它，尊重删除。
+                if tracker.resolved(key: key, local: nil, remote: remoteData) { continue }
                 if base == nil || base != remote {
-                    if (try? VaultFormat.writeAtomic(Data(remote.utf8), to: localURL)) == true {
-                        count += 1
-                    }
-                    notes.append("拉入模板《\(name)》")
+                    plan.templateWrites.append((localURL, Data(remote.utf8)))
+                    plan.templateCount += 1
+                    plan.notes.append("拉入模板《\(name)》")
                 }
 
             case (let remote?, let local?):
                 if remote == local || base == remote { continue }
                 if base == local {
-                    if (try? VaultFormat.writeAtomic(Data(remote.utf8), to: localURL)) == true {
-                        count += 1
-                    }
+                    plan.templateWrites.append((localURL, Data(remote.utf8)))
+                    plan.templateCount += 1
                     continue
                 }
                 guard let merged = LineMerge.merge(base: base ?? "", ours: local, theirs: remote),
                       merged.isClean
                 else {
-                    conflicts.append("模板《\(name)》两边都改了，未合并，已留档")
+                    if tracker.resolved(key: key, local: localData, remote: remoteData) { continue }
+                    tracker.record(key: key, local: localData, remote: remoteData)
+                    plan.conflicts.append("模板《\(name)》两边都改了，未合并，已留档")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .template, reason: "模板《\(name)》两边都改了，未合并，已留档", conflict: nil
+                    ))
                     archiveTemplateConflict(fileName, local: local, remote: remote)
                     continue
                 }
-                if (try? VaultFormat.writeAtomic(Data(merged.text.utf8), to: localURL)) == true {
-                    count += 1
-                }
+                plan.templateWrites.append((localURL, Data(merged.text.utf8)))
+                plan.templateCount += 1
             }
         }
-        return (count, conflicts, notes)
     }
 
     // MARK: - 原页快照合并
@@ -828,36 +1660,37 @@ final class VaultSync {
     /// - 远端删、本机没改：跟着删；本机改过：保留本机并报冲突。
     /// - 远端没改：不动本机（本机的改/删由同步开头那次提交带上去）。
     ///
-    /// **关掉任一开关**时走 `preserveRemoteSnapshotsInIndex`：本机文件原样不动，
-    /// 只把远端那一份写进 git 索引（`update-index --cacheinfo`）或从索引拿掉，
-    /// 不从本地内容暂存。同路径本机与远端不同时，索引里是远端版本、工作区仍是本地内容。
+    /// **关掉任一开关**时只在索引里保留远端条目，本机工作区一个字节都不碰。
     ///
     /// 任何一步读/写/留档失败都抛错中止同步（不合并、不推送）；**git 读失败绝不当成「远端删了」**。
-    private func resolveSnapshots(
+    private func planSnapshots(
         git: GitClient,
         branch: String,
         baseRev: String,
-        changed: [String]
-    ) throws -> (resolved: Int, conflicts: [String], notes: [String]) {
-        let snapshotPaths = changed.filter { ClipSnapshotStore.noteID(fromRelativePath: $0) != nil }
-        guard !snapshotPaths.isEmpty else { return (0, [], []) }
-        guard snapshotsSynced else {
-            try preserveRemoteSnapshotsInIndex(git: git, branch: branch, baseRev: baseRev, paths: snapshotPaths)
-            return (0, [], [])
+        changed: [String],
+        disabled: Set<String>,
+        tracker: inout SyncConflictTracker,
+        plan: inout SyncRemotePlan
+    ) throws {
+        let snapshotPaths = changed.filter {
+            ClipSnapshotStore.noteID(fromRelativePath: $0) != nil && !disabled.contains($0)
         }
-
-        var resolved = 0
-        var conflicts: [String] = []
-        var notes: [String] = []
-        var staged: [String] = []
+        guard !snapshotPaths.isEmpty else { return }
+        guard snapshotsSynced else {
+            plan.indexUpdates += try remoteIndexUpdates(git: git, branch: branch, baseRev: baseRev, paths: snapshotPaths)
+            return
+        }
 
         for path in snapshotPaths {
             guard let noteID = ClipSnapshotStore.noteID(fromRelativePath: path) else { continue }
-            let localURL = vaultURL.appendingPathComponent(path)
+            let localURL = try safeVaultURL(for: path)
             let local = try readWorkingFile(localURL)
             // `fileData` 只在「该版本里真没有这个文件」时返回 nil，读失败抛错。
             let remote = try git.fileData(path: path, ref: "origin/\(branch)")
             let base = try git.fileData(path: path, ref: baseRev)
+            let key = "file:\(path)"
+            let localData = local
+            let remoteData = remote
 
             switch (remote, local) {
             case (nil, nil):
@@ -868,12 +1701,18 @@ final class VaultSync {
                 guard let base else { continue }
                 if local == base {
                     // 本机没改：跟着删，删除也要进暂存（合并树里才真的没有它）。
-                    try FileManager.default.removeItem(at: localURL)
-                    staged.append(path)
-                    resolved += 1
-                    notes.append("删除原页快照")
+                    plan.snapshotDeletions.append(localURL)
+                    plan.staged.insert(path)
+                    plan.snapshotCount += 1
+                    plan.notes.append("删除原页快照")
                 } else {
-                    conflicts.append("《\(noteID)》原页快照远端已删除、本机有改动，已保留本机")
+                    if tracker.resolved(key: key, local: localData, remote: nil) { continue }
+                    tracker.record(key: key, local: localData, remote: nil)
+                    plan.conflicts.append("《\(noteID)》原页快照远端已删除、本机有改动，已保留本机")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .snapshot,
+                        reason: "《\(noteID)》原页快照远端已删除、本机有改动，已保留本机", conflict: nil
+                    ))
                     try archiveSnapshotConflict(noteID: noteID, remote: nil, local: local)
                 }
 
@@ -882,37 +1721,115 @@ final class VaultSync {
                 if let base, remote == base { continue } // 远端没改：保留本机
                 guard let base, local == base else {
                     // 两边都改（含各自新建不同的一份）：保留本机，远端那份留档。
-                    conflicts.append("《\(noteID)》原页快照两边都改了，保留本机，远端版本已留档")
+                    if tracker.resolved(key: key, local: localData, remote: remoteData) { continue }
+                    tracker.record(key: key, local: localData, remote: remoteData)
+                    plan.conflicts.append("《\(noteID)》原页快照两边都改了，保留本机，远端版本已留档")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .snapshot,
+                        reason: "《\(noteID)》原页快照两边都改了，保留本机，远端版本已留档", conflict: nil
+                    ))
                     try archiveSnapshotConflict(noteID: noteID, remote: remote, local: local)
                     continue
                 }
-                // 本机没改，取远端：写失败就抛出中止同步，不能留个缺快照的树继续推。
-                try VaultFormat.writeAtomic(remote, to: localURL)
-                staged.append(path)
-                resolved += 1
-                notes.append("拉入原页快照")
+                // 本机没改，取远端：写失败会在 apply 阶段抛出并中止同步。
+                plan.snapshotWrites.append((localURL, remote))
+                plan.staged.insert(path)
+                plan.snapshotCount += 1
+                plan.notes.append("拉入原页快照")
 
             case (let remote?, nil):
                 // 本机没有：远端新增（无 base），或本机删了而远端改了。
                 if let base {
                     if remote != base {
                         // 本机删了、远端改了：尊重本机删除，远端新版本留档并报冲突。
-                        conflicts.append("《\(noteID)》原页快照远端有改动、本机已删除，已保留本机的删除，远端版本已留档")
+                        if tracker.resolved(key: key, local: nil, remote: remoteData) { continue }
+                        tracker.record(key: key, local: nil, remote: remoteData)
+                        plan.conflicts.append("《\(noteID)》原页快照远端有改动、本机已删除，已保留本机的删除，远端版本已留档")
+                        plan.blockers.append(SyncBlocker(
+                            key: key, kind: .snapshot,
+                            reason: "《\(noteID)》原页快照远端有改动、本机已删除，已保留本机的删除，远端版本已留档", conflict: nil
+                        ))
                         try archiveSnapshotConflict(noteID: noteID, remote: remote, local: nil)
                     }
                     continue
                 }
-                try VaultFormat.writeAtomic(remote, to: localURL)
-                staged.append(path)
-                resolved += 1
-                notes.append("拉入原页快照")
+                plan.snapshotWrites.append((localURL, remote))
+                plan.staged.insert(path)
+                plan.snapshotCount += 1
+                plan.notes.append("拉入原页快照")
             }
         }
+    }
 
-        // 取远端 / 跟着删的几份单独放回暂存区：`stageAll(excluding:)` 可能跳过快照路径，
-        // 显式暂存保证合并树里是处理后的正确内容。
-        try git.stage(staged)
-        return (resolved, conflicts, notes)
+    /// 处理附件、agent 文件和其他未识别文件：按原始字节和三方 base 保留，绝不交给 git 自动合并。
+    private func planGenericFiles(
+        git: GitClient,
+        branch: String,
+        baseRev: String,
+        changed: [String],
+        disabled: Set<String>,
+        tracker: inout SyncConflictTracker,
+        plan: inout SyncRemotePlan
+    ) throws {
+        for path in changed where !disabled.contains(path) && !isHandledBySpecialResolver(path) {
+            let localURL = try safeVaultURL(for: path)
+            let local = try readWorkingFile(localURL)
+            let remote = try git.fileData(path: path, ref: "origin/\(branch)")
+            let base = try git.fileData(path: path, ref: baseRev)
+            let key = "file:\(path)"
+            let localData = local
+            let remoteData = remote
+
+            switch (remote, local) {
+            case (nil, nil):
+                continue
+
+            case (nil, let local?):
+                if base == nil { continue }
+                if local == base {
+                    plan.fileDeletions.append(path)
+                } else {
+                    if tracker.resolved(key: key, local: localData, remote: nil) { continue }
+                    tracker.record(key: key, local: localData, remote: nil)
+                    plan.conflicts.append("《\(path)》远端已删除、本机有改动，已保留本机")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .attachment, reason: "《\(path)》远端已删除、本机有改动，已保留本机", conflict: nil
+                    ))
+                    try archiveFileConflict(path: path, local: local, remote: nil)
+                }
+
+            case (let remote?, let local?):
+                if local == remote { continue }
+                if let base, remote == base { continue }
+                if let base, local == base {
+                    plan.fileWrites.append((path, remote))
+                    plan.staged.insert(path)
+                    continue
+                }
+                if tracker.resolved(key: key, local: localData, remote: remoteData) { continue }
+                tracker.record(key: key, local: localData, remote: remoteData)
+                plan.conflicts.append("《\(path)》两边有不同改动，已保留本机，远端版本已留档")
+                plan.blockers.append(SyncBlocker(
+                    key: key, kind: .attachment, reason: "《\(path)》两边有不同改动，已保留本机，远端版本已留档", conflict: nil
+                ))
+                try archiveFileConflict(path: path, local: local, remote: remote)
+
+            case (let remote?, nil):
+                if let base {
+                    if remote == base { continue }
+                    if tracker.resolved(key: key, local: nil, remote: remoteData) { continue }
+                    tracker.record(key: key, local: nil, remote: remoteData)
+                    plan.conflicts.append("《\(path)》远端有改动、本机已删除，已保留本机的删除")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .attachment, reason: "《\(path)》远端有改动、本机已删除，已保留本机的删除", conflict: nil
+                    ))
+                    try archiveFileConflict(path: path, local: nil, remote: remote)
+                    continue
+                }
+                plan.fileWrites.append((path, remote))
+                plan.staged.insert(path)
+            }
+        }
     }
 
     /// 读工作区文件的原始字节。不存在返回 nil；存在但读失败抛错（不能当删除）。
@@ -921,42 +1838,17 @@ final class VaultSync {
         return try Data(contentsOf: url)
     }
 
-    /// 关闭快照同步（或同步剪藏）时保住远端树里的快照：**只动 git 索引，不碰本机文件**。
-    ///
-    /// - 远端有、相对 base 变了（或新出现）：`update-index --cacheinfo` 放远端那一份。
-    ///   不用 `git add`：那会把工作区里的本地内容暂存上去，把远端版本盖掉。
-    /// - 远端删了（base 里有）：`update-index --force-remove` 从索引拿掉，工作区文件不删。
-    /// - 远端没改：索引维持本机现状。
-    ///
-    /// git 读失败会抛错中止同步，不当成「远端删了」。
-    private func preserveRemoteSnapshotsInIndex(
-        git: GitClient,
-        branch: String,
-        baseRev: String,
-        paths: [String]
-    ) throws {
-        for path in paths {
-            let remote = try git.fileEntry(path: path, ref: "origin/\(branch)")
-            let base = try git.fileEntry(path: path, ref: baseRev)
-            if let remote {
-                guard base?.sha != remote.sha else { continue } // 远端没改
-                try git.updateIndex(mode: remote.mode, sha: remote.sha, path: path)
-            } else if base != nil {
-                try git.removeFromIndex([path])
-            }
-        }
-    }
-
     /// 原页快照冲突留档：远端与本机各一份（有的才写），放 `.conflicts/`，不进 git。
     /// 写失败抛错：不能把留档失败吞掉后继续推送，那等于把对面那份丢了。
     private func archiveSnapshotConflict(noteID: String, remote: Data?, local: Data?) throws {
-        let stem = "snapshot-\(noteID).\(deviceShortId()).\(timestamp())"
-        if let remote {
+        let prefix = "snapshot-\(noteID)."
+        let stem = "\(prefix)\(deviceShortId()).\(timestamp())"
+        if let remote, !archiveBytesIfNeeded(prefix: prefix, suffix: ".remote.html", data: remote) {
             try VaultFormat.writeAtomic(
                 remote, to: conflictsURL.appendingPathComponent("\(stem).remote.html")
             )
         }
-        if let local {
+        if let local, !archiveBytesIfNeeded(prefix: prefix, suffix: ".local.html", data: local) {
             try VaultFormat.writeAtomic(
                 local, to: conflictsURL.appendingPathComponent("\(stem).local.html")
             )
@@ -965,13 +1857,20 @@ final class VaultSync {
 
     /// 模板冲突留档：两边原文各一份，路径能看出是哪一份模板。
     private func archiveTemplateConflict(_ fileName: String, local: String, remote: String) {
-        let stem = "template-\(templateStem(fileName)).\(deviceShortId()).\(timestamp())"
-        try? VaultFormat.writeAtomic(
-            Data(remote.utf8), to: conflictsURL.appendingPathComponent("\(stem).remote.md")
-        )
-        try? VaultFormat.writeAtomic(
-            Data(local.utf8), to: conflictsURL.appendingPathComponent("\(stem).local.md")
-        )
+        let prefix = "template-\(templateStem(fileName))."
+        let stem = "\(prefix)\(deviceShortId()).\(timestamp())"
+        let remoteData = Data(remote.utf8)
+        let localData = Data(local.utf8)
+        if !archiveBytesIfNeeded(prefix: prefix, suffix: ".remote.md", data: remoteData) {
+            try? VaultFormat.writeAtomic(
+                remoteData, to: conflictsURL.appendingPathComponent("\(stem).remote.md")
+            )
+        }
+        if !archiveBytesIfNeeded(prefix: prefix, suffix: ".local.md", data: localData) {
+            try? VaultFormat.writeAtomic(
+                localData, to: conflictsURL.appendingPathComponent("\(stem).local.md")
+            )
+        }
     }
 
     /// 远端删、本地改过时留下的副本。删错了能从 `.trash/` 找回来。
@@ -1143,14 +2042,19 @@ final class VaultSync {
     /// 同步成功后把当前文件全部记为 base。下次三方合并要用。
     private func writeBaseFiles() throws {
         try prepareDirectories()
+        let clipsDir = VaultFormat.noteDir(for: NoteTypes.clipID)
         var live = Set<String>()
         for dir in noteDirURLs {
+            // 关闭「同步剪藏」时，本机剪藏文件没参与同步，不能更新也不能删掉它的 base；
+            // 否则重新打开后会被误判为「本机没改」而静默覆盖本地编辑。
+            if !settings.syncClips, dir.lastPathComponent == clipsDir { continue }
             let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
             for name in names where name.hasSuffix(".md") {
                 let url = dir.appendingPathComponent(name)
                 guard let data = try? Data(contentsOf: url) else { continue }
                 // 日记的文件名是日期，id 只能从内容里读。
                 guard let note = try? VaultFormat.decode(String(decoding: data, as: UTF8.self)) else { continue }
+                guard shouldSync(type: note.type) else { continue }
                 live.insert(note.id)
                 try VaultFormat.writeAtomic(data, to: baseFileURL(note.id))
             }
@@ -1158,7 +2062,13 @@ final class VaultSync {
         let bases = (try? FileManager.default.contentsOfDirectory(atPath: baseURL.path)) ?? []
         for name in bases where name.hasSuffix(".md") {
             guard let id = VaultFormat.id(fromFileName: name), !live.contains(id) else { continue }
-            try? FileManager.default.removeItem(at: baseFileURL(id))
+            let url = baseFileURL(id)
+            if let data = try? Data(contentsOf: url),
+               let note = try? VaultFormat.decode(String(decoding: data, as: UTF8.self)),
+               !shouldSync(type: note.type) {
+                continue
+            }
+            try? FileManager.default.removeItem(at: url)
         }
 
         // 模板同样记 base：一份文件一份快照，删掉的把快照也删掉。
@@ -1173,16 +2083,27 @@ final class VaultSync {
         }
     }
 
-    private func archiveConflict(_ local: VaultFormat.Note, remote: VaultFormat.Note, id: String) {
+    private func archiveConflict(_ local: VaultFormat.Note?, remote: VaultFormat.Note?, id: String) {
+        let prefix = "\(id)."
         let stamp = timestamp()
-        let remoteURL = conflictsURL.appendingPathComponent(
-            "\(id).\(deviceShortId()).\(stamp).remote.md"
-        )
-        try? VaultFormat.writeAtomic(Data(VaultFormat.encode(remote).utf8), to: remoteURL)
-        let localURL = conflictsURL.appendingPathComponent(
-            "\(id).\(deviceShortId()).\(stamp).local.md"
-        )
-        try? VaultFormat.writeAtomic(Data(VaultFormat.encode(local).utf8), to: localURL)
+        if let remote {
+            let data = Data(VaultFormat.encode(remote).utf8)
+            if !archiveBytesIfNeeded(prefix: prefix, suffix: ".remote.md", data: data) {
+                let remoteURL = conflictsURL.appendingPathComponent(
+                    "\(prefix)\(deviceShortId()).\(stamp).remote.md"
+                )
+                try? VaultFormat.writeAtomic(data, to: remoteURL)
+            }
+        }
+        if let local {
+            let data = Data(VaultFormat.encode(local).utf8)
+            if !archiveBytesIfNeeded(prefix: prefix, suffix: ".local.md", data: data) {
+                let localURL = conflictsURL.appendingPathComponent(
+                    "\(prefix)\(deviceShortId()).\(stamp).local.md"
+                )
+                try? VaultFormat.writeAtomic(data, to: localURL)
+            }
+        }
     }
 
     private func archiveToTrash(_ note: VaultFormat.Note, reason: String) {

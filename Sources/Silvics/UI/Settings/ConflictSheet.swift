@@ -13,6 +13,9 @@ struct ConflictSheet: View {
 
     private var conflicts: [VaultConflict] { app.syncConflicts }
 
+    /// 没有「采用结果」入口的阻断（模板 / 附件 / 原页快照 / 删除 / 元数据 / 标题）。
+    private var manualBlockers: [SyncBlocker] { app.syncBlockers.filter { !$0.isAdoptable } }
+
     private var selected: VaultConflict? {
         conflicts.first { $0.noteId == selectedId } ?? conflicts.first
     }
@@ -20,6 +23,10 @@ struct ConflictSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             header
+
+            if !conflicts.isEmpty, !manualBlockers.isEmpty {
+                manualBlockerNotice
+            }
 
             Divider()
 
@@ -188,18 +195,69 @@ struct ConflictSheet: View {
         }
     }
 
+    @ViewBuilder
     private var emptyState: some View {
-        VStack(spacing: 8) {
-            Image(systemName: "checkmark.circle")
-                .font(.system(size: 28, weight: .light))
-                .foregroundStyle(.secondary)
-            Text("没有待处理的冲突")
-                .font(.system(size: 12))
-            Text("自动合并能处理的都不会出现在这里。")
+        if app.isSyncPaused {
+            pausedState
+        } else {
+            VStack(spacing: 8) {
+                Image(systemName: "checkmark.circle")
+                    .font(.system(size: 28, weight: .light))
+                    .foregroundStyle(.secondary)
+                Text("没有待处理的冲突")
+                    .font(.system(size: 12))
+                Text("自动合并能处理的都不会出现在这里。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// 同步被没有「采用结果」入口的阻断停下来：逐条列原因，给安全指引。
+    private var pausedState: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 8) {
+                Label("同步已暂停", systemImage: "pause.circle.fill")
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(.orange)
+                ForEach(app.syncBlockers) { blocker in
+                    Text(blocker.reason)
+                        .font(.system(size: 12))
+                        .textSelection(.enabled)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                Text(AppState.syncManualGuidance)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .padding(8)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .frame(maxHeight: .infinity)
+    }
+
+    private var manualBlockerNotice: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Label("另有 \(manualBlockers.count) 处阻断没有「采用结果」入口", systemImage: "pause.circle.fill")
+                .font(.system(size: 12, weight: .medium))
+                .foregroundStyle(.orange)
+            ForEach(manualBlockers) { blocker in
+                Text(blocker.reason)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+            }
+            Text(AppState.syncManualGuidance)
                 .font(.caption)
                 .foregroundStyle(.secondary)
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(
+            RoundedRectangle(cornerRadius: 7, style: .continuous)
+                .fill(Color.orange.opacity(0.08))
+        )
     }
 
     // MARK: - 动作

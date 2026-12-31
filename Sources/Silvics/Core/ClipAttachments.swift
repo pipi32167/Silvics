@@ -98,6 +98,16 @@ enum ClipAttachments {
         var downloaded: Int = 0
         var reused: Int = 0
         var skipped: [String] = []
+        /// 本次调用新写到磁盘的相对 vault 路径。
+        /// 任务在途中笔记被删除时，调用方据此把刚落的文件清掉，不留孤儿附件。
+        var createdFiles: [String] = []
+    }
+
+    /// 正文里是否还有可下载的远程图片（`![](http…)`）。
+    static func hasRemoteImages(_ body: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: imagePattern) else { return false }
+        let range = NSRange(location: 0, length: (body as NSString).length)
+        return regex.firstMatch(in: body, options: [], range: range) != nil
     }
 
     /// 把正文里的远程图片换成本地路径。**不抛错**：失败与超预算都只是保留原地址。
@@ -138,6 +148,7 @@ enum ClipAttachments {
             case .stored(let path):
                 resolved[raw] = path
                 result.downloaded += 1
+                result.createdFiles.append(path)
             case .reused(let path):
                 resolved[raw] = path
                 result.reused += 1

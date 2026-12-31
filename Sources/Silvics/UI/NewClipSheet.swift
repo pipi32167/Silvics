@@ -95,16 +95,46 @@ struct NewClipSheet: View {
                 cancelAndClose()
             }
         }
+        // 仅测试：验证「真实粘贴纯文本 → ingestPaste → save（只保存正文）」整条链路（issue #115）。
+        // 与 `SILVICS_CLIP_PASTE` + `SILVICS_CLIP_AUTOSAVE=1` 走同一对私有方法，不伪造界面状态。
+        .onChange(of: input.pastedBody) { _, newValue in
+            #if DEBUG
+            guard NewClipSheet.debugAutosaveAfterPaste, phase == .input, !newValue.isEmpty else { return }
+            NewClipSheet.debugAutosaveAfterPaste = false
+            Task {
+                await ingestPaste()
+                await save(keepPreviewMetadata: false)
+            }
+            #endif
+        }
         .onAppear {
             isClosed = false
             #if DEBUG
             applyDebugStateIfRequested()
             #endif
-            if let text = NSPasteboard.general.string(forType: .string),
+            if NewClipSheet.shouldReadSystemPasteboard(),
+               let text = NSPasteboard.general.string(forType: .string),
                ClipURL.normalized(text) != nil, input.urlText.isEmpty {
                 input.urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
+    }
+
+    /// 启动时要不要读系统剪贴板自动带入地址。
+    ///
+    /// 测试与取证（`XCTestConfigurationFilePath` / `SILVICS_CAPTURE` / `SILVICS_OFFSCREEN` /
+    /// `SILVICS_SHOW`）里一律不读：开发、测试、取证不得读用户通用剪贴板，也避免用例之间互相污染。
+    /// 真实启动（环境变量都没设）照旧读。判定只看环境，不猜别的状态。
+    static func shouldReadSystemPasteboard(
+        environment: [String: String] = ProcessInfo.processInfo.environment
+    ) -> Bool {
+        #if DEBUG
+        if TestEnvironment.isRunningTests(environment: environment) { return false }
+        #endif
+        for key in ["SILVICS_CAPTURE", "SILVICS_OFFSCREEN", "SILVICS_SHOW"] where environment[key] != nil {
+            return false
+        }
+        return true
     }
 
     /// 面板的目标高度。内容再多也不会把它撑高（超出部分在内容区里滚）。
@@ -120,6 +150,10 @@ struct NewClipSheet: View {
     }
 
     #if DEBUG
+    /// 仅测试：粘贴进「粘贴正文」面板后自动走 `ingestPaste` + `save(keepPreviewMetadata: false)`。
+    /// 用例自己置 true、用完复位；生产路径不会读它。
+    nonisolated(unsafe) static var debugAutosaveAfterPaste = false
+
     /// `SILVICS_CLIP_PASTE` 的值：是存在的文件就读它，否则当纯文本。
     private func pasteSource(_ raw: String) -> String {
         let path = (raw as NSString).expandingTildeInPath

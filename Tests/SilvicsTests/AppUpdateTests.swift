@@ -106,9 +106,47 @@ final class AppUpdateVersionTests: XCTestCase {
     }
 
     func testRejectsPrereleaseAndMalformed() {
-        for raw in ["0.18.0-beta.1", "v0.18", "0.18.0.1", "", "0.18.x", "0..0"] {
+        for raw in ["0.18.0-beta.1", "2026.48.1-beta.1", "v0.18", "0.18.0.1", "", "0.18.x", "0..0"] {
             XCTAssertNil(AppUpdateVersion(raw), raw)
         }
+    }
+
+    func testParsesYearWeekMinorFormat() {
+        XCTAssertEqual(AppUpdateVersion("v2026.07.1")?.description, "2026.07.1")
+        XCTAssertEqual(AppUpdateVersion("2026.48.1")?.description, "2026.48.1")
+        XCTAssertEqual(AppUpdateVersion(" v2026.53.12 ")?.description, "2026.53.12")
+        XCTAssertEqual(AppUpdateVersion("v2026.7.1")?.description, "2026.07.1", "ISO 周号补零到两位")
+    }
+
+    func testYearWeekOrderingUsesWeekBeforeMinor() {
+        // 跨年周：第 53 周后是下一 ISO 年的第 1 周，不是第 54 周。
+        XCTAssertLessThan(AppUpdateVersion("2026.53.2")!, AppUpdateVersion("2027.01.1")!)
+        XCTAssertLessThan(AppUpdateVersion("2026.52.9")!, AppUpdateVersion("2026.53.1")!)
+        XCTAssertLessThan(AppUpdateVersion("2026.01.1")!, AppUpdateVersion("2026.53.1")!)
+    }
+
+    func testSameWeekMinorOrderingIsNumeric() {
+        let first = AppUpdateVersion("2026.48.1")!
+        let second = AppUpdateVersion("2026.48.2")!
+        let tenth = AppUpdateVersion("2026.48.10")!
+        XCTAssertLessThan(first, second)
+        XCTAssertLessThan(second, tenth, "同周 minor 按数值比，不按字符串")
+        XCTAssertFalse(second < second)
+        XCTAssertTrue(tenth > second)
+    }
+
+    func testYearWeekVersionIsNewerThanLegacyVersions() {
+        let legacy = AppUpdateVersion("0.17.20")!
+        let yearWeek = AppUpdateVersion("2026.01.1")!
+        XCTAssertLessThan(legacy, yearWeek)
+        XCTAssertTrue(yearWeek > legacy)
+    }
+
+    func testDescriptionPadsWeekOnlyForYearWeekVersions() {
+        XCTAssertEqual(AppUpdateVersion("v2026.07.1")?.description, "2026.07.1")
+        XCTAssertEqual(AppUpdateVersion("v2026.7.1")?.description, "2026.07.1")
+        XCTAssertEqual(AppUpdateVersion("v0.17.10")?.description, "0.17.10", "旧版本保持不补零")
+        XCTAssertEqual(AppUpdateVersion("v1.0.0")?.description, "1.0.0")
     }
 }
 

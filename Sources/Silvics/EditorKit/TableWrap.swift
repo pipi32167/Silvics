@@ -1,24 +1,62 @@
 import AppKit
 import Foundation
 
-/// 折行后的一个单元格：文本（已去掉源码里的首尾空格）、每行的字符区间与宽度。
+/// 折行后的一个单元格：显示文本（已去掉源码里的首尾空格与渲染态隐藏的反斜杠转义）、
+/// 每行的字符区间与宽度，以及回落到源码 UTF-16 偏移的映射。
 struct WrappedCell {
-    /// 单元格源码去掉首尾空白后的文本。
+    /// 显示文本：单元格源码去掉首尾空白，再去掉渲染态隐藏的反斜杠。
     var text: String
+    /// 单元格在源码里（去首尾空白后）的 UTF-16 长度，含被隐藏的字符。
+    var sourceLength: Int = 0
+    /// `text` 里每个 UTF-16 单元相对 `sourceStart` 的源码偏移。
+    /// nil = 没有隐藏字符，显示偏移与源码偏移恒等（不为普通表格分配映射表）。
+    var visibleSourceIndices: [Int]?
     /// `text` 在整篇正文里的起始 UTF-16 偏移。
     var sourceStart: Int
     var lines: [CellLine]
 
     var isEmpty: Bool { text.isEmpty }
+
+    /// 该格源码在整篇正文里的末尾偏移（含被隐藏的字符）。
+    var sourceEnd: Int { sourceStart + sourceLength }
+
+    /// 显示边界偏移（0...text.length）→ 相对 `sourceStart` 的源码偏移。
+    /// 隐藏字符归到它前面的显示段。
+    func sourceOffset(forDisplayBoundary offset: Int) -> Int {
+        guard let visible = visibleSourceIndices else {
+            return min(max(offset, 0), sourceLength)
+        }
+        let length = (text as NSString).length
+        if offset <= 0 { return 0 }
+        if offset >= length { return sourceLength }
+        return visible[offset]
+    }
+
+    /// 相对 `sourceStart` 的源码偏移 → 显示边界偏移；落在隐藏字符上时归到前一个显示边界。
+    func displayOffset(forSourceOffset offset: Int) -> Int {
+        guard let visible = visibleSourceIndices else {
+            return min(max(offset, 0), sourceLength)
+        }
+        guard offset > 0 else { return 0 }
+        var low = 0
+        var high = visible.count
+        while low < high {
+            let mid = (low + high) / 2
+            if visible[mid] < offset { low = mid + 1 } else { high = mid }
+        }
+        return low
+    }
 }
 
 /// 单元格里的一视觉行。
+///
+/// `range` 相对 `WrappedCell.text`（显示文本）；`sourceRange` 是整篇正文的 UTF-16 源码区间。
 struct CellLine {
     /// 相对 `WrappedCell.text` 的区间（不含换行）。
     var range: NSRange
-    /// 绝对区间（= `sourceStart + range.location`）。
+    /// 整篇正文里的绝对源码区间（含这一行对应的隐藏反斜杠）。
     var sourceRange: NSRange
-    /// 这一行实测宽度（CoreText 整形）。
+    /// 这一行实测宽度（按显示文本整形）。
     var width: CGFloat
 }
 
@@ -86,7 +124,7 @@ struct WrappedTable {
         for row in rows {
             for (columnIndex, cell) in row.cells.enumerated() where columnIndex < columns.count {
                 let start = cell.sourceStart
-                let end = start + (cell.text as NSString).length
+                let end = cell.sourceEnd
                 if index >= start, index <= end { return (row, columnIndex, cell) }
             }
         }
@@ -100,17 +138,22 @@ struct WrappedTable {
     /// 返回的是**源码**区间（= `cell.sourceStart + 格内偏移`），系统可以直接 `setSelectedRange`。
     func wordRange(at index: Int) -> NSRange? {
         guard let hit = cell(at: index) else { return nil }
-        let ns = hit.cell.text as NSString
+        let cell = hit.cell
+        let ns = cell.text as NSString
         let length = ns.length
-        guard length > 0 else { return NSRange(location: hit.cell.sourceStart, length: 0) }
-        var local = min(max(index - hit.cell.sourceStart, 0), length)
+        guard length > 0 else { return NSRange(location: cell.sourceStart, length: 0) }
+        let localSource = min(max(index - cell.sourceStart, 0), cell.sourceLength)
+        let display = cell.displayOffset(forSourceOffset: localSource)
+        var local = min(max(display, 0), length)
         if local == length { local -= 1 }
         let anchorIsWord = Self.isWordUnit(ns.character(at: local))
         var start = local
         while start > 0, Self.isWordUnit(ns.character(at: start - 1)) == anchorIsWord { start -= 1 }
         var end = local + 1
         while end < length, Self.isWordUnit(ns.character(at: end)) == anchorIsWord { end += 1 }
-        return NSRange(location: hit.cell.sourceStart + start, length: end - start)
+        let sourceStart = cell.sourceStart + cell.sourceOffset(forDisplayBoundary: start)
+        let sourceEnd = cell.sourceStart + cell.sourceOffset(forDisplayBoundary: end)
+        return NSRange(location: sourceStart, length: max(0, sourceEnd - sourceStart))
     }
 
     /// 三击选一整行：`index` 所在那一行的源码区间（不含行尾换行）。
@@ -166,7 +209,8 @@ struct WrappedTable {
         guard indexInLine != kCFNotFound, indexInLine >= 0 else {
             return line.sourceRange.location
         }
-        return line.sourceRange.location + min(Int(indexInLine), line.range.length)
+        let clamped = min(max(Int(indexInLine), 0), line.range.length)
+        return cell.sourceStart + cell.sourceOffset(forDisplayBoundary: line.range.location + clamped)
     }
 
     /// 源码偏移 → 插入点矩形（高度取该视觉行行高，宽度 1 供画竖线）。
@@ -177,13 +221,13 @@ struct WrappedTable {
         for row in rows {
             for (columnIndex, cell) in row.cells.enumerated() where columnIndex < columns.count {
                 let start = cell.sourceStart
-                let end = start + (cell.text as NSString).length
+                let end = cell.sourceEnd
                 guard index >= start, index <= end else { continue }
                 guard let lineIndex = self.lineIndex(in: cell, at: index) else { return nil }
                 let line = cell.lines[lineIndex]
-                let prefix = prefixText(in: cell, line: line, offset: index)
+                let offset = xOffset(in: cell, line: line, offset: index)
                 return NSRect(
-                    x: columns[columnIndex].x + TableWrap.cellPaddingX + TableWrap.measure(prefix, font: font),
+                    x: columns[columnIndex].x + TableWrap.cellPaddingX + offset,
                     y: row.top + TableWrap.cellPaddingY + CGFloat(lineIndex) * lineHeight,
                     width: 1,
                     height: lineHeight
@@ -263,19 +307,22 @@ struct WrappedTable {
         return chosen
     }
 
-    /// 偏移在该视觉行里的字节之前那一段文本（用于量插入点 x）。
-    private func prefixText(in cell: WrappedCell, line: CellLine, offset: Int) -> String {
-        let local = min(max(offset - line.sourceRange.location, 0), line.range.length)
-        guard local > 0 else { return "" }
-        return (cell.text as NSString).substring(
+    /// 源码偏移相对该视觉行左端的 x。
+    ///
+    /// 隐藏转义不占宽：先换算成显示偏移，再按显示文本量前缀。
+    private func xOffset(in cell: WrappedCell, line: CellLine, offset: Int) -> CGFloat {
+        let lineStart = line.sourceRange.location
+        let lineEnd = lineStart + line.sourceRange.length
+        if offset >= lineEnd { return line.width }
+        if offset <= lineStart { return 0 }
+        let localSource = offset - cell.sourceStart
+        let display = cell.displayOffset(forSourceOffset: localSource)
+        let local = min(max(display - line.range.location, 0), line.range.length)
+        guard local > 0 else { return 0 }
+        let prefix = (cell.text as NSString).substring(
             with: NSRange(location: line.range.location, length: local)
         )
-    }
-
-    /// 偏移相对该视觉行左端的 x。
-    private func xOffset(in cell: WrappedCell, line: CellLine, offset: Int) -> CGFloat {
-        if offset - line.sourceRange.location >= line.range.length { return line.width }
-        return TableWrap.measure(prefixText(in: cell, line: line, offset: offset), font: font)
+        return TableWrap.measure(prefix, font: font)
     }
 }
 
@@ -443,11 +490,16 @@ enum TableWrap {
     ///
     /// `availableWidth` 是正文列能给的宽度（P2 传 `textContainer` 的宽）。
     /// 表格比它宽时按 `columnWidths` 的兜底取最小列宽，`size.width` 如实报告超宽。
+    ///
+    /// - Parameter escapeMarkers: 渲染态要隐藏的反斜杠转义区间（整篇正文的绝对偏移）。
+    ///   隐藏的 `\` 不参与显示文本、量宽与折行；`CellLine.sourceRange` / `sourceStart`
+    ///   仍按源码 UTF-16 偏移映射，插入点、选区与点选命中都能回落到源码。
     static func layout(
         block: TableBlock,
         in text: String,
         availableWidth: CGFloat,
-        font: NSFont = Theme.tableFont
+        font: NSFont = Theme.tableFont,
+        escapeMarkers: [NSRange] = []
     ) -> WrappedTable {
         let ns = text as NSString
         let unit = unitWidth(font: font)
@@ -458,12 +510,13 @@ enum TableWrap {
                                 lineHeight: rowLineHeight, font: font)
         }
 
-        // 每格的去空白文本与它在正文里的起点。
-        let cellsOfRows: [[(text: String, start: Int)]] = drawnRows.map { row in
-            row.cells.map { trimCell(ns, $0) }
+        let hidden: Set<Int> = escapeMarkers.isEmpty ? [] : Set(escapeMarkers.map(\.location))
+        // 每格的去空白文本、显示文本与它在正文里的起点（还没折行）。
+        let cellsOfRows: [[WrappedCell]] = drawnRows.map { row in
+            row.cells.map { displayCell(ns, $0, hidden: hidden) }
         }
 
-        // 每列自然宽（显示宽度单位）：该列各格的最大 `displayWidth`。
+        // 每列自然宽（显示宽度单位）：该列各格显示文本的最大 `displayWidth`。
         var natural = [Int](repeating: 0, count: block.columnCount)
         for cells in cellsOfRows {
             for (column, cell) in cells.enumerated() where column < natural.count {
@@ -494,17 +547,29 @@ enum TableWrap {
                 let interior = max(columnWidth - 2 * cellPaddingX, 1)
                 let ranges = cellLines(source.text, width: interior, font: font)
                 let nsText = source.text as NSString
+                let displayLength = nsText.length
                 let lines: [CellLine] = ranges.map { range in
                     let slice = nsText.substring(with: range)
+                    let displayEnd = range.location + range.length
+                    let sourceStart = range.location == 0
+                        ? 0
+                        : source.sourceOffset(forDisplayBoundary: range.location)
+                    let sourceEnd = displayEnd >= displayLength
+                        ? source.sourceLength
+                        : source.sourceOffset(forDisplayBoundary: displayEnd)
                     return CellLine(
                         range: range,
-                        sourceRange: NSRange(location: source.start + range.location,
-                                             length: range.length),
+                        sourceRange: NSRange(
+                            location: source.sourceStart + sourceStart,
+                            length: max(0, sourceEnd - sourceStart)
+                        ),
                         width: measure(slice, font: font)
                     )
                 }
                 maxLines = max(maxLines, lines.count)
-                cells.append(WrappedCell(text: source.text, sourceStart: source.start, lines: lines))
+                var cell = source
+                cell.lines = lines
+                cells.append(cell)
             }
             let height = CGFloat(maxLines) * rowLineHeight + 2 * cellPaddingY
             rows.append(WrappedRow(top: top, height: height,
@@ -516,6 +581,49 @@ enum TableWrap {
         return WrappedTable(columns: columns, rows: rows,
                             size: NSSize(width: x, height: top),
                             lineHeight: rowLineHeight, font: font)
+    }
+
+    /// 单元格区间 → 尚未折行的 `WrappedCell`（显示文本跳过 `hidden` 里的反斜杠）。
+    private static func displayCell(
+        _ ns: NSString,
+        _ range: NSRange,
+        hidden: Set<Int>
+    ) -> WrappedCell {
+        let trimmed = trimCell(ns, range)
+        let raw = trimmed.text as NSString
+        let length = raw.length
+        guard !hidden.isEmpty, length > 0 else {
+            return WrappedCell(
+                text: trimmed.text, sourceLength: length, visibleSourceIndices: nil,
+                sourceStart: trimmed.start, lines: []
+            )
+        }
+        var hasHidden = false
+        for index in 0..<length where hidden.contains(trimmed.start + index) {
+            hasHidden = true
+            break
+        }
+        guard hasHidden else {
+            return WrappedCell(
+                text: trimmed.text, sourceLength: length, visibleSourceIndices: nil,
+                sourceStart: trimmed.start, lines: []
+            )
+        }
+        var visible: [Int] = []
+        var units: [UInt16] = []
+        visible.reserveCapacity(length)
+        units.reserveCapacity(length)
+        for index in 0..<length where !hidden.contains(trimmed.start + index) {
+            visible.append(index)
+            units.append(raw.character(at: index))
+        }
+        return WrappedCell(
+            text: String(utf16CodeUnits: units, count: units.count),
+            sourceLength: length,
+            visibleSourceIndices: visible,
+            sourceStart: trimmed.start,
+            lines: []
+        )
     }
 
     // MARK: - 去空白

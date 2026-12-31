@@ -75,12 +75,37 @@ enum ClipSnapshotStore {
             .appendingPathComponent(noteID, isDirectory: true)
             .appendingPathComponent(fileName, isDirectory: false)
         // id 已经限定成单层安全字符；再确认一次最终路径确实落在 vault 的 attachments 下。
-        let root = vaultURL.standardizedFileURL.path
-        let target = file.standardizedFileURL.path
+        let root = canonicalPath(vaultURL)
+        let target = canonicalPath(file)
         guard target.hasPrefix(root.hasSuffix("/") ? root : root + "/"),
               target.hasSuffix("/\(ClipAttachments.dirName)/\(noteID)/\(fileName)")
         else { throw SnapshotError.invalidNoteID }
         return file
+    }
+
+    /// 把路径归一到「真实父目录 + 还存在的尾部组件」：从最近存在的父目录解析符号链接，
+    /// 再把尚不存在的组件原样拼回去。
+    ///
+    /// 不能只比 `standardizedFileURL`：它把**已存在**的 `/private/tmp/...` 根目录收成
+    /// `/tmp/...`，对**尚未存在**的 `attachments/<id>/original.html` 却不收，于是新剪藏第一次
+    /// 保存快照会被误判成越界（issue #115 取证时在隔离沙箱实测）。也不能简单剥掉 `/private`
+    /// 前缀：那会把不相干的 `/private/foo` 与 `/foo` 当成同一处。只解析真实存在的父目录，
+    /// 既能对齐别名路径，也能发现 `attachments` 这类指向 vault 外的符号链接。
+    private static func canonicalPath(_ url: URL) -> String {
+        let fm = FileManager.default
+        var existing = url.standardizedFileURL
+        var missingComponents: [String] = []
+        while !fm.fileExists(atPath: existing.path), existing.path != "/" {
+            let parent = existing.deletingLastPathComponent()
+            if parent.path == existing.path { break }
+            missingComponents.insert(existing.lastPathComponent, at: 0)
+            existing = parent
+        }
+        var resolved = existing.resolvingSymlinksInPath().standardizedFileURL
+        for component in missingComponents {
+            resolved.appendPathComponent(component)
+        }
+        return resolved.standardizedFileURL.path
     }
 
     /// 这一篇有没有原页快照。`noteID` 不合法时返回 false（当不存在）。

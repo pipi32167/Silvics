@@ -105,7 +105,8 @@ enum EditorColumnLayout {
         text: String,
         cap: CGFloat,
         availableWidth: CGFloat,
-        wrapEnabled: Bool
+        wrapEnabled: Bool,
+        escapeMarkers: [NSRange] = []
     ) -> CGFloat {
         #if DEBUG
         // 取证开关：同一份二进制拍「修复前 / 修复后」两张对照图（issue #78）。
@@ -119,6 +120,6 @@ enum EditorColumnLayout {
             let fitting = TableWrap.fittingWidth(for: blocks, availableWidth: availableWidth, cap: capped)
             return fitting > availableWidth + 0.5 ? fitting : 0
         }
-        return min(TableLayout.widestTableWidth(blocks, in: text), capped)
+        return min(TableLayout.widestTableWidth(blocks, in: text, escapeMarkers: escapeMarkers), capped)
     }
 }

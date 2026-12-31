@@ -34,7 +34,7 @@ struct AppUpdateBundleInspector: AppUpdateBundleInspecting {
             throw AppUpdateError.install("\(appURL.lastPathComponent) 没有 CFBundleIdentifier")
         }
         guard let version = AppUpdateVersion(info["CFBundleShortVersionString"] as? String ?? "") else {
-            throw AppUpdateError.install("\(appURL.lastPathComponent) 的版本号不是 x.y.z")
+            throw AppUpdateError.install("\(appURL.lastPathComponent) 的版本号不是合法的三段数字版本号（如 2026.48.1）")
         }
         let build = info["CFBundleVersion"] as? String ?? ""
         let executable = info["CFBundleExecutable"] as? String ?? "Silvics"

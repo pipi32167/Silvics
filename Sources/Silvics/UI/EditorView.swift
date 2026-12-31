@@ -830,6 +830,13 @@ final class EditorTextView: NSTextView {
         }
     }
 
+    /// 标题级别上限（issue #115）：剪藏 6 级，概念笔记 / 日记 3 级（S03）。
+    /// 编辑器内部几处直接查 `EditorStylePlan` 的地方（宽表、组字补排）都读它，与 `restyle` 同口径。
+    var maxHeadingLevel: Int = MarkdownStyler.maxHeadingLevel
+
+    /// 剪藏三档只读翻页开关（issue #115）。默认关：概念笔记 / 日记 / AI 气泡不接管 Space。
+    var readOnlyPagingEnabled: Bool = false
+
     /// 表格块（画网格线，对齐 Typora 的「真表格」观感）。
     var tableBlocks: [TableBlock] = [] {
         didSet {
@@ -1580,12 +1587,14 @@ final class EditorTextView: NSTextView {
     private func wideTableWidth(cap: CGFloat, available: CGFloat) -> CGFloat {
         guard managesColumnWidth, limitsLineWidth else { return 0 }
         let text = textStorage?.string ?? string
+        let plan = EditorStylePlan.plan(for: text, maxHeadingLevel: maxHeadingLevel)
         return EditorColumnLayout.wideTableWidth(
-            blocks: EditorStylePlan.plan(for: text).tables,
+            blocks: plan.tables,
             text: text,
             cap: cap,
             availableWidth: available,
-            wrapEnabled: tableWrapEnabled
+            wrapEnabled: tableWrapEnabled,
+            escapeMarkers: showsSource ? [] : plan.spans.escapeMarkers
         )
     }
 
@@ -3363,7 +3372,7 @@ final class EditorTextView: NSTextView {
         // 后面 `setListMarkers` 会触发 `relayoutTodoCheckboxes`，那里的 `taskRowByLocation`
         // 与 `draw` 都读这份缓存（issue #97 第 4 项）。
         composingTaskRows = realignedTaskRows()
-        let plan = EditorStylePlan.plan(for: text)
+        let plan = EditorStylePlan.plan(for: text, maxHeadingLevel: maxHeadingLevel)
         setListMarkers(plan.scan.listMarkers, parsedFrom: text)
         setCollapsedPrefixes(CollapsedPrefix.ranges(in: plan.scan), parsedFrom: text)
         codeBlockRanges = plan.spans.codeBlocks
@@ -3524,7 +3533,35 @@ final class EditorTextView: NSTextView {
         super.insertBacktab(sender)
     }
 
+    /// 剪藏三档只读翻页（issue #115）：Space 下翻、Shift+Space 上翻，每次 85% 视口。
+    ///
+    /// 只在三档只读且本视图被配置为剪藏阅读（`readOnlyPagingEnabled`）时接管；
+    /// 编辑中、组字中、非剪藏视图一概不动，交回默认按键行为。
+    /// 到顶 / 到底也返回 `true`：事件要被吃掉，不能漏给外层去滚列表或响一声。
+    @discardableResult
+    func pageScroll(_ direction: ClipPageScroll.Direction) -> Bool {
+        guard readOnlyPagingEnabled, !isEditable, !hasMarkedText(), !isComposingText,
+              let scrollView = enclosingScrollView else { return false }
+        let clip = scrollView.contentView
+        let viewport = clip.bounds.height
+        let contentHeight = max(frame.height, scrollView.documentView?.frame.height ?? 0)
+        let current = clip.bounds.origin.y
+        let target = ClipPageScroll.target(
+            current: current, viewport: viewport, contentHeight: contentHeight, direction: direction
+        )
+        if abs(target - current) > 0.5 {
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: target))
+            scrollView.reflectScrolledClipView(clip)
+        }
+        return true
+    }
+
     override func keyDown(with event: NSEvent) {
+        // 剪藏只读翻页（issue #115）：只读态吃 Space / Shift+Space；编辑态与组字期间不拦。
+        if !isEditable, !hasMarkedText(), !isComposingText,
+           let direction = ClipPageKeyEvent.direction(for: event), pageScroll(direction) {
+            return
+        }
         if event.modifierFlags.contains([.command, .shift]),
            event.charactersIgnoringModifiers?.lowercased() == "k",
            onConvertMention?() == true {
@@ -3734,6 +3771,30 @@ final class EditorPreviewScrollView: NSScrollView {
     }
 }
 
+// MARK: - 剪藏只读翻页的按键
+
+/// 剪藏三档只读的翻页按键：Space 向下、Shift+Space 向上（issue #115）。
+///
+/// 只看按键与修饰键；不改事件、不判断焦点（焦点闸门在 `ClipReaderPaging` 与视图层）。
+/// 带 ⌘ / ⌥ / ⌃ 的 Space 不拦（那是别的快捷键或菜单）。
+///
+/// 单独成值是为了纯函数单测：与 `EditorTextView.keyDown` / `ClipSnapshotWebView.keyDown` /
+/// 窗口级监听器共用同一份按键口径。
+enum ClipPageKeyEvent {
+
+    /// 空格键的 `keyCode`（AppKit 固定 49）。
+    static let spaceKeyCode: UInt16 = 49
+
+    /// 这一次事件是翻页吗：不是空格键、或带 ⌘ / ⌥ / ⌃ 一律返回 nil。
+    static func direction(for event: NSEvent) -> ClipPageScroll.Direction? {
+        guard event.type == .keyDown, event.keyCode == spaceKeyCode else { return nil }
+        let mods = event.modifierFlags.intersection([.shift, .option, .control, .command])
+        if mods.isEmpty { return .down }
+        if mods == .shift { return .up }
+        return nil
+    }
+}
+
 // MARK: - SwiftUI 桥
 
 struct NoteEditorView: NSViewRepresentable {
@@ -3812,6 +3873,11 @@ struct NoteEditorView: NSViewRepresentable {
     /// `nil`（默认）= 不接管：笔记 / 日记 / 待办照旧用 `⌘/` 在本地来回切；
     /// 非 nil = 由外层按阅读档位驱动（剪藏），`⌘/` 走 `onToggleSourceModeRequest`，不直接改视图。
     var showsSource: Bool? = nil
+    /// 标题级别上限。剪藏阅读版与大纲传 6（issue #115）；概念笔记 / 日记保持默认 3（S03）。
+    var maxHeadingLevel: Int = MarkdownStyler.maxHeadingLevel
+    /// 剪藏三档只读的 Space / Shift+Space 翻页（issue #115）。
+    /// 只在只读态接管：编辑中、组字中被 `EditorTextView` 让回原行为。
+    var readOnlyPagingEnabled: Bool = false
     /// `⌘/` 的接线。nil = 旧行为（本地切 `showsSource`，不动外层状态）。
     /// 剪藏传它把 `⌘/` 接回三档档位（阅读版 ↔ Markdown）：档位是唯一真相，下一次 update 不会翻回。
     var onToggleSourceModeRequest: (() -> Void)? = nil
@@ -3855,7 +3921,8 @@ struct NoteEditorView: NSViewRepresentable {
             mentions: mentions,
             appearance: appearance,
             fontRevision: fontRevision,
-            taskTable: taskTable
+            taskTable: taskTable,
+            maxHeadingLevel: maxHeadingLevel
         )
     }
 
@@ -3930,6 +3997,8 @@ struct NoteEditorView: NSViewRepresentable {
         textView.string = currentText
         // 剪藏的 Markdown 档：一建视图就是源码态（issue #119）。
         textView.showsSource = showsSource ?? false
+        textView.maxHeadingLevel = maxHeadingLevel
+        textView.readOnlyPagingEnabled = readOnlyPagingEnabled
         context.coordinator.wire(textView: textView)
         textView.onOpenWikiLink = { [weak coordinator = context.coordinator] title in
             coordinator?.handleOpenLink(title)
@@ -3980,6 +4049,8 @@ struct NoteEditorView: NSViewRepresentable {
         // 重排走 `restyle` 那一套（它自己处理组字期间让路），这里不直接改属性。
         // `showsSource == nil` = 不接管（笔记 / 日记 / 待办），不碰视图的源码开关。
         if let showsSource { context.coordinator.syncSourceMode(showsSource) }
+        if textView.maxHeadingLevel != maxHeadingLevel { textView.maxHeadingLevel = maxHeadingLevel }
+        textView.readOnlyPagingEnabled = readOnlyPagingEnabled
         if let paperColor {
             if scrollView.backgroundColor != paperColor { scrollView.backgroundColor = paperColor }
             if textView.backgroundColor != paperColor { textView.backgroundColor = paperColor }
@@ -4149,6 +4220,13 @@ struct NoteEditorView: NSViewRepresentable {
         private var lastWrappedTableRanges: [NSRange] = []
         /// 上一次算出来的标题前缀区间（`#` 加其后空格）。光标换行时重算压宽。
         private var lastHeadingMarkers: [NSRange] = []
+        /// 上一次算出来的反斜杠转义区间（issue #115）。
+        private var lastEscapeMarkers: [NSRange] = []
+        /// 上一次落进光标段落的那一组反斜杠转义标记（决定要不要整篇重排露 / 藏）。
+        ///
+        /// 记区间而不是布尔：从含转义的段落 A 直接移到同样含转义的相邻段落 B 时，
+        /// 「有没有转义」两边都是 true，布尔值不变会漏掉重排，A 的反斜杠就露着、B 的还藏着。
+        private var lastCaretEscapeMarkers: [NSRange] = []
         /// 上一次的分桶依据，避免同段落内的每次光标移动都重设属性。
         private var lastCaretParagraph: NSRange?
         /// 行内标记按「光标是否落在这一处」切，同一段内挪光标也要重刷，所以要记选区。
@@ -5076,7 +5154,7 @@ struct NoteEditorView: NSViewRepresentable {
                   !textView.hasMarkedText(), !textView.isComposingText else { return false }
             let text = textView.string
             // 已有链接的区间要解析器给：标签里、`]` 与 `(` 之间粘贴会套出坏链接。
-            let spans = MarkdownStyler.analyze(text)
+            let spans = MarkdownStyler.analyze(text, maxHeadingLevel: textView.maxHeadingLevel)
             guard let conversion = PasteLinkConverter.conversion(
                       clipboard: clipboardText(),
                       text: text,
@@ -5355,7 +5433,7 @@ struct NoteEditorView: NSViewRepresentable {
 
             // 解析 + 逐行扫描 + 表格识别收在一次，并按正文缓存（issue #50）：
             // 长文切换、只读 ↔ 编辑来回切时不再重算整篇。
-            let plan = EditorStylePlan.plan(for: text)
+            let plan = EditorStylePlan.plan(for: text, maxHeadingLevel: parent.maxHeadingLevel)
             let scan = plan.scan
             let spans = plan.spans
             let wikis = parent.rendersWikiLinks ? WikiScanner.scan(text) : []
@@ -5390,7 +5468,8 @@ struct NoteEditorView: NSViewRepresentable {
                         block: block,
                         in: text,
                         availableWidth: textView.currentLineWidth,
-                        font: Theme.tableFont
+                        font: Theme.tableFont,
+                        escapeMarkers: expanded ? [] : spans.escapeMarkers
                     ))
                 }
                 : []
@@ -5412,7 +5491,8 @@ struct NoteEditorView: NSViewRepresentable {
                 // 自绘换行表的块在这里不写：它要等所有字体 / 颜色都写完之后整块折殁。
                 applyTables(
                     tableBlocks, in: text, skip: wrappedTables.map(\.range),
-                    caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                    caretParagraph: caretParagraph, expanded: expanded,
+                    escapeMarkers: spans.escapeMarkers, storage: storage
                 )
                 applyInline(spans, storage, fullRange)
                 applyBlocks(
@@ -5426,6 +5506,10 @@ struct NoteEditorView: NSViewRepresentable {
                 applyWikiLinks(wikis, in: text, storage, fullRange)
                 applyMentions(storage)
                 applyInlineMarks(inlineMarks, caret: caret, expanded: expanded, storage: storage)
+                // 反斜杠转义：渲染态只藏 `\`（宽度 ≈ 0），字还在；源码态 / 光标段落原样显示（issue #115）。
+                applyEscapeMarkers(
+                    spans.escapeMarkers, caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                )
                 // 放在这里：`applyLists` 在光标段落会把整段前缀恢复原宽，缩进要再压回去。
                 applyLineIndents(lineIndents, storage: storage)
                 // 围栏行折殁排在列表 / 引用 / 缩进之后：那几步写的段落样式会把 1 pt 行高与
@@ -5464,7 +5548,9 @@ struct NoteEditorView: NSViewRepresentable {
             lastTableBlocks = tableBlocks
             lastWrappedTableRanges = wrappedTables.map(\.range)
             lastHeadingMarkers = spans.headingMarkers
+            lastEscapeMarkers = spans.escapeMarkers
             lastCaretParagraph = caretParagraph
+            lastCaretEscapeMarkers = caretEscapeMarkers(caretParagraph, markers: spans.escapeMarkers)
             lastCaretKey = caret.map { "\($0.location)-\($0.length)" } ?? "none"
             lastCollapsedCaretRange = collapsedCaretRange(for: caretParagraph)
             // 块底色由视图自绘，区间变了要重画。
@@ -5581,6 +5667,32 @@ struct NoteEditorView: NSViewRepresentable {
 
         private func inlineMarkKey(_ range: NSRange) -> String {
             "\(range.location):\(range.length)"
+        }
+
+        /// 反斜杠转义（issue #115）：渲染态压到 ≈ 0 宽，只藏 `\`；被转义的标点照常显示。
+        ///
+        /// - 源码模式（`expanded`）：一律不动，转义原样可见。
+        /// - 编辑态：光标所在段落保留源码（能看能改），其余段落藏起来。
+        /// - 只读态（`caretParagraph == nil`）：全部藏起来。
+        private func applyEscapeMarkers(
+            _ ranges: [NSRange],
+            caretParagraph: NSRange?,
+            expanded: Bool,
+            storage: NSTextStorage
+        ) {
+            guard !expanded, !ranges.isEmpty else { return }
+            for range in ranges {
+                if let caretParagraph, overlaps(range, caretParagraph) { continue }
+                guard let r = clamp(range, storage.length) else { continue }
+                storage.addAttributes(Theme.zeroWidthAttributes(for: "\\"), range: r)
+            }
+        }
+
+        /// 光标段落里相交的那一组反斜杠转义标记；进出这种段落或换到另一段要整篇重排
+        /// （把 `\` 露出来 / 再藏回去）。
+        private func caretEscapeMarkers(_ caretParagraph: NSRange?, markers: [NSRange]) -> [NSRange] {
+            guard let caretParagraph else { return [] }
+            return markers.filter { overlaps($0, caretParagraph) }
         }
 
         /// 标记露出来时该用的字体：所属那一段里第一个**非标记**字符的字体。
@@ -5732,6 +5844,7 @@ struct NoteEditorView: NSViewRepresentable {
             guard !isApplyingStyles, !textView.hasMarkedText(), !textView.isComposingText else { return }
             guard !lastInlineMarks.isEmpty || !lastListMarkers.isEmpty || !lastQuoteMarks.isEmpty
                     || !lastTableBlocks.isEmpty || !lastHeadingMarkers.isEmpty
+                    || !lastEscapeMarkers.isEmpty
                     || !lastLineIndents.isEmpty || !lastFenceLines.isEmpty
                     || !lastSetextUnderlines.isEmpty || !lastThematicBreaks.isEmpty
                     || !lastImageParagraphs.isEmpty else {
@@ -5746,6 +5859,13 @@ struct NoteEditorView: NSViewRepresentable {
             // 光标进出图片段落：行高与 alt 宽度都要回退 / 压下去，走一次整篇重排。
             // （回车后重排一次本来就发生；这里只是把「只动光标」这条路补齐。）
             if isImageCaretParagraph(caretParagraph) != isImageCaretParagraph(lastCaretParagraph) {
+                restyle(force: true)
+                return
+            }
+
+            // 光标落进的反斜杠转义组变了（进出这种段落，或在两段都含转义的相邻段落间移动）：
+            // 露出 / 藏回 `\` 要整篇重排（issue #115）。
+            if caretEscapeMarkers(caretParagraph, markers: lastEscapeMarkers) != lastCaretEscapeMarkers {
                 restyle(force: true)
                 return
             }
@@ -5785,7 +5905,8 @@ struct NoteEditorView: NSViewRepresentable {
             )
             applyTables(
                 lastTableBlocks, in: storage.string, skip: lastWrappedTableRanges,
-                caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                caretParagraph: caretParagraph, expanded: expanded,
+                escapeMarkers: lastEscapeMarkers, storage: storage
             )
             storage.endEditing()
             lastCaretParagraph = caretParagraph
@@ -5926,6 +6047,7 @@ struct NoteEditorView: NSViewRepresentable {
             skip: [NSRange],
             caretParagraph: NSRange?,
             expanded: Bool,
+            escapeMarkers: [NSRange],
             storage: NSTextStorage
         ) {
             guard !blocks.isEmpty else { return }
@@ -5934,7 +6056,8 @@ struct NoteEditorView: NSViewRepresentable {
                 // 也不给表格段落样式 —— 旧渲染的列宽对齐对它没有意义。
                 guard !skip.contains(block.range) else { continue }
                 for item in TableLayout.attributes(
-                    for: block, in: text, caretParagraph: caretParagraph, expanded: expanded
+                    for: block, in: text, caretParagraph: caretParagraph, expanded: expanded,
+                    escapeMarkers: escapeMarkers
                 ) {
                     guard let r = clamp(item.range, storage.length) else { continue }
                     storage.addAttributes(item.attributes, range: r)

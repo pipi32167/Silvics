@@ -323,8 +323,12 @@ struct ClipSnapshotRefresh: Equatable {
     var completedRevision: Int = 0
     /// 最近一次失败的原因（给人看）。成功后清空。
     var failure: String?
-    /// 成功后附带的降级提示（比如有资源没抓到）。失败或未开始时为 nil。
+    /// 成功后附带的降级提示（比如有资源没抓到、正文图片只存下一部分）。失败或未开始时为 nil。
     var warning: String?
+    /// 最近一次成功补抓时，正文里存到本地（含复用已有文件）的图片张数。
+    var localizedImages: Int = 0
+    /// 最近一次成功补抓时，正文里没能存到本地的图片张数。
+    var skippedImages: Int = 0
 }
 
 /// 一篇剪藏能不能「补抓原版」，以及要抓哪个地址。
@@ -409,6 +413,12 @@ enum ClipSnapshotRefreshText {
         if state.completedRevision > 0 {
             if let warning = state.warning, !warning.isEmpty {
                 return Status(text: warning, isWarning: true)
+            }
+            if state.localizedImages > 0 {
+                return Status(
+                    text: "原版快照已更新，正文有 \(state.localizedImages) 张图片已存到本地。",
+                    isWarning: false
+                )
             }
             return Status(text: "原版快照已更新。", isWarning: false)
         }

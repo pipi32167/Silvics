@@ -3,13 +3,15 @@
 # Silvics 发布脚本。版本、构建、ad-hoc 签名、DMG、打 tag、传 GitHub Release。
 #
 # 用法：
-#   scripts/release.sh 0.1.1                  # 完整发布
-#   scripts/release.sh 0.1.1 --dry-run        # 跑单测 + 构建 + 打包，不提交、不打 tag、不上传
-#   scripts/release.sh 0.1.1 --skip-tests     # 跳过发版前的单测门禁（需在发版记录里写原因）
+#   scripts/release.sh --next                 # 打印当前 ISO 年周下的下一个版本号，不做别的
+#   scripts/release.sh 2026.53.1              # 完整发布
+#   scripts/release.sh 2026.53.1 --dry-run    # 跑单测 + 构建 + 打包，不提交、不打 tag、不上传
+#   scripts/release.sh 2026.53.1 --skip-tests # 跳过发版前的单测门禁（需在发版记录里写原因）
 #   scripts/release.sh --check-upload         # 只验证 GitHub 上传通道（建 draft 再删）
-#   scripts/release.sh --rollback 0.1.1       # 删 release、删远端 tag、删本地 tag
+#   scripts/release.sh --rollback 2026.53.1   # 删 release、删远端 tag、删本地 tag
 #
-# 版本策略：0.1.0 起，小改 patch +1；阶段完成升 minor。
+# 版本策略：<ISO周年>.<ISO周号两位补零>.<minor>，例 2026.48.1、2026.07.1。
+# 同一 ISO 年周内 minor 从 1 开始，每发一次 +1；进入新周重置为 1。
 # 版本号只由本脚本写进 project.yml，不要手改。
 
 set -euo pipefail
@@ -65,6 +67,33 @@ PY
 
 next_build_number() {
   echo $(( $(git rev-list --count HEAD) + 1 ))
+}
+
+# 发布当天的 ISO 年周（周一起始，跨年周归 ISO 周年，周号两位补零）。
+iso_year_week() {
+  date +%G.%V
+}
+
+# 当前 ISO 年周下的下一个版本号：同周已有版本取 minor 最大者 +1，否则 1。
+# 同时看已有 tag（v<年>.<周>.*）与 project.yml 里已写入的版本号（可能还没打 tag）。
+next_version() {
+  local yw tag minor max=0 ver
+  yw="$(iso_year_week)"
+
+  while IFS= read -r tag; do
+    [ -n "$tag" ] || continue
+    minor="${tag#v${yw}.}"
+    [[ "$minor" =~ ^[0-9]+$ ]] || continue
+    if [ "$((10#$minor))" -gt "$max" ]; then max=$((10#$minor)); fi
+  done < <(git tag --list "v${yw}.*" 2>/dev/null || true)
+
+  ver="$(project_version)"
+  if [[ "$ver" =~ ^${yw//./\.}\.([0-9]+)$ ]]; then
+    minor="${BASH_REMATCH[1]}"
+    if [ "$((10#$minor))" -gt "$max" ]; then max=$((10#$minor)); fi
+  fi
+
+  printf '%s.%d\n' "$yw" "$((max + 1))"
 }
 
 require_clean_tree() {
@@ -317,8 +346,11 @@ RELEASE_SUMMARY="${RELEASE_SUMMARY:-}"
 
 case "${1:-}" in
   ""|-h|--help)
-    sed -n '3,13p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '3,15p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
     exit 0
+    ;;
+  --next)
+    next_version; exit 0
     ;;
   --check-upload)
     preflight; check_upload_channel; exit 0
@@ -340,7 +372,12 @@ case "${1:-}" in
     ;;
 esac
 
-[[ "$TARGET_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "版本号要写成 x.y.z，收到：$TARGET_VERSION"
+[[ "$TARGET_VERSION" =~ ^[0-9]{4}\.[0-9]{2}\.[0-9]+$ ]] \
+  || die "版本号要写成 <ISO周年>.<ISO周号两位补零>.<minor>（例 2026.48.1、2026.07.1），收到：$TARGET_VERSION"
+CURRENT_YEAR_WEEK="$(iso_year_week)"
+TARGET_YEAR_WEEK="${TARGET_VERSION%.*}"
+[ "$TARGET_YEAR_WEEK" = "$CURRENT_YEAR_WEEK" ] \
+  || die "版本号 ${TARGET_VERSION} 的年周不是发布当天 $(date +%F) 的 ISO 年周 ${CURRENT_YEAR_WEEK}；期望 ${CURRENT_YEAR_WEEK}.<minor>（如 $(next_version)）"
 TAG="$TAG_PREFIX$TARGET_VERSION"
 
 preflight

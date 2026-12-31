@@ -298,6 +298,15 @@ enum ClipSnapshotHTML {
         )
     }
 
+    /// 标量地址属性：出现危险协议就整条丢弃。懒加载地址属性也在内（快照里不能留脚本协议）。
+    private static let singleURLAttributes: Set<String> = Set([
+        "href", "src", "action", "formaction", "xlink:href", "poster", "background",
+        "data", "cite", "longdesc", "usemap", "profile",
+    ] + ClipImageSource.lazyAttributes)
+
+    /// 多候选地址属性：任意一个候选是危险协议就整条丢弃。
+    private static let srcsetURLAttributes: Set<String> = Set(ClipImageSource.srcsetAttributes)
+
     /// 原地重写一个标签的属性。返回 `nil` 表示整个标签丢掉。
     ///
     /// `<textarea>` 的文本内容归 `clearTextareaContent` 清；这里只摘属性里的敏感值。
@@ -329,11 +338,12 @@ enum ClipSnapshotHTML {
             if tag.name == "input", name == "value" || name == "checked" { continue }
             if tag.name == "option", name == "selected" { continue }
             if ["video", "audio", "source", "track"].contains(tag.name), name == "autoplay" { continue }
-            if ["href", "src", "action", "formaction", "xlink:href", "poster", "background", "data", "cite", "longdesc", "usemap", "profile"].contains(name),
+            if singleURLAttributes.contains(name),
                let value = attribute.value, isDangerousURL(value) {
                 continue
             }
-            if ["srcset", "imagesrcset"].contains(name), let value = attribute.value, containsDangerousSrcset(value) {
+            if srcsetURLAttributes.contains(name),
+               let value = attribute.value, containsDangerousSrcset(value) {
                 continue
             }
             out.append(attribute)

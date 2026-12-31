@@ -608,6 +608,13 @@ extension ClipWebRenderSession {
     })()
     """#
 
+    /// 懒加载地址属性（与 `ClipImageSource.lazyAttributes` 同一份口径）。
+    private static let lazyAttributesJS = ClipImageSource.lazyAttributes
+        .map { "'\($0)'" }.joined(separator: ", ")
+    /// 响应式候选属性（与 `ClipImageSource.srcsetAttributes` 同一份口径）。
+    private static let srcsetAttributesJS = ClipImageSource.srcsetAttributes
+        .map { "'\($0)'" }.joined(separator: ", ")
+
     /// 取出渲染后的 DOM。先把地址都绝对化：outerHTML 里的相对地址离开原站点就解析不了。
     static let serializeScript = #"""
     (function () {
@@ -619,12 +626,31 @@ extension ClipWebRenderSession {
         try { return new URL(v, base).href; } catch (e) { return v; }
       }
       function absSrcset(value) {
-        return String(value).split(',').map(function (part) {
-          var bits = part.trim().split(/\s+/);
-          if (!bits[0]) { return part.trim(); }
-          bits[0] = abs(bits[0]);
-          return bits.join(' ');
-        }).join(', ');
+        var text = String(value);
+        var out = [];
+        var i = 0;
+        function isSep(ch) { return ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r'; }
+        while (i < text.length) {
+          while (i < text.length && (isSep(text[i]) || text[i] === ',')) { i++; }
+          if (i >= text.length) { break; }
+          var urlStart = i;
+          var isData = text.slice(i, i + 5).toLowerCase() === 'data:';
+          if (isData) {
+            while (i < text.length && !isSep(text[i])) { i++; }
+          } else {
+            while (i < text.length && !isSep(text[i]) && text[i] !== ',') { i++; }
+          }
+          var url = text.slice(urlStart, i);
+          var descStart = i;
+          if (i < text.length && isSep(text[i])) {
+            while (i < text.length && text[i] !== ',') { i++; }
+          }
+          var desc = text.slice(descStart, i).trim();
+          if (i < text.length && text[i] === ',') { i++; }
+          if (!url) { continue; }
+          out.push(abs(url) + (desc ? (' ' + desc) : ''));
+        }
+        return out.join(', ');
       }
       function absCSS(text) {
         return String(text).replace(/url\(\s*(?:"([^"]*)"|'([^']*)'|([^)'"\s]*))\s*\)/gi, function (match, a, b, c) {
@@ -633,7 +659,8 @@ extension ClipWebRenderSession {
           return 'url("' + abs(raw) + '")';
         });
       }
-      var urlAttrs = ['src', 'href', 'poster', 'action', 'formaction', 'background', 'xlink:href'];
+      var urlAttrs = ['src', 'href', 'poster', 'action', 'formaction', 'background', 'xlink:href', \#(lazyAttributesJS)];
+      var srcsetAttrs = [\#(srcsetAttributesJS)];
       var nodes = document.querySelectorAll('*');
       for (var i = 0; i < nodes.length; i++) {
         var el = nodes[i];
@@ -642,8 +669,11 @@ extension ClipWebRenderSession {
           var value = el.getAttribute(name);
           if (value) { el.setAttribute(name, abs(value)); }
         }
-        if (el.hasAttribute('srcset')) { el.setAttribute('srcset', absSrcset(el.getAttribute('srcset'))); }
-        if (el.hasAttribute('imagesrcset')) { el.setAttribute('imagesrcset', absSrcset(el.getAttribute('imagesrcset'))); }
+        for (var s = 0; s < srcsetAttrs.length; s++) {
+          var srcsetName = srcsetAttrs[s];
+          var srcsetValue = el.getAttribute(srcsetName);
+          if (srcsetValue) { el.setAttribute(srcsetName, absSrcset(srcsetValue)); }
+        }
         var style = el.getAttribute('style');
         if (style && style.indexOf('url(') >= 0) { el.setAttribute('style', absCSS(style)); }
       }

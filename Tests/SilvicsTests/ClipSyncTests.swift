@@ -953,12 +953,13 @@ final class ClipSyncTests: XCTestCase {
 
         XCTAssertEqual(report.conflicts.count, 1, "要明确提示冲突：\(report.conflicts)")
         XCTAssertTrue(report.conflicts[0].contains("原页快照"))
+        XCTAssertFalse(report.pushed, "冲突阻断推送：\(report.summary)")
         XCTAssertEqual(
             try ClipSnapshotStore.load(noteID: clip.id, vaultURL: b.sync.vaultURL), snapshotV2,
             "不能覆盖本机未同步的快照"
         )
         XCTAssertFalse(conflictFiles(b.sync, matching: "snapshot-\(clip.id)").isEmpty, "本机版本要留档")
-        XCTAssertEqual(try remoteFile(remote, path), snapshotV2, "本机改过的版本推上去，内容不丢")
+        XCTAssertFalse(try remoteTree(remote).contains(path), "冲突未解决时不能把本机版本推上去覆盖远端删除")
     }
 
     /// 两边都改同一条快照：保留本机，远端那份写进 `.conflicts/` 并报冲突。
@@ -983,6 +984,7 @@ final class ClipSyncTests: XCTestCase {
 
         XCTAssertEqual(report.conflicts.count, 1, "两边都改要报冲突：\(report.conflicts)")
         XCTAssertTrue(report.conflicts[0].contains("原页快照"))
+        XCTAssertFalse(report.pushed, "冲突阻断推送：\(report.summary)")
         XCTAssertEqual(
             try ClipSnapshotStore.load(noteID: clip.id, vaultURL: b.sync.vaultURL), snapshotV3,
             "保留本机改过的快照，不覆盖"
@@ -992,6 +994,6 @@ final class ClipSyncTests: XCTestCase {
         XCTAssertEqual(remoteArchives.count, 1, "远端那份要留档")
         XCTAssertEqual(remoteArchives.first?.text, snapshotV2, "留档的是远端的正文")
         XCTAssertEqual(remoteArchives.first?.name.hasPrefix("snapshot-\(clip.id)."), true)
-        XCTAssertEqual(try remoteFile(remote, path), snapshotV3, "本机版本随合并推送上去")
+        XCTAssertEqual(try remoteFile(remote, path), snapshotV2, "冲突未解决时远端保持原版本")
     }
 }

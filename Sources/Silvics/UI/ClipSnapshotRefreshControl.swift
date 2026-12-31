@@ -1,6 +1,7 @@
 import SwiftUI
 
-/// 剪藏「补抓原版」的入口：按钮加一行状态。
+/// 剪藏「补抓原版」的入口：按钮加一行状态。同一个动作也会把正文里仍是远程地址的图片
+/// 存到本地（正文文字、批注与阅读状态不动）。
 ///
 /// 两处资料页共用：精修稿右栏的「资料」页签（`RefinedClipMaterialsPage`，`refined: true`）与
 /// 旧窗口的右栏（`ContextPanelView`，`refined: false`），只换字阶与颜色。
@@ -48,7 +49,7 @@ struct ClipSnapshotRefreshControl: View {
                     .font(bodyFont)
                     .foregroundStyle(actionInk)
                     .disabled(state.isRunning)
-                    .help("重新渲染网页，只更新原版快照；正文、标题、摘要与阅读状态都不动。")
+                    .help(ClipOriginalCopy.refreshHelp)
                     .accessibilityLabel("补抓原版")
                     .accessibilityIdentifier("clip-snapshot-refresh")
                     if state.isRunning {

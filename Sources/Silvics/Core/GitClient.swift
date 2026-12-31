@@ -274,6 +274,18 @@ struct GitClient {
         return shown.data
     }
 
+    /// 按 raw blob id 读任意历史对象（原始字节）。关闭剪藏同步期间记下的 base blob 恢复时用。
+    func blobData(sha: String) throws -> Data {
+        let shown = runCheckedData(["cat-file", "blob", sha])
+        guard shown.status == 0 else {
+            throw Failure.failed(
+                command: "cat-file blob \(sha)",
+                output: String(decoding: shown.data, as: UTF8.self)
+            )
+        }
+        return shown.data
+    }
+
     /// 只改索引里的一个条目（`update-index --add --cacheinfo`），不碰工作区文件。
     /// 关闭快照同步时用远端那一份占住合并树，本机工作区里的快照原样不动。
     func updateIndex(mode: String, sha: String, path: String) throws {

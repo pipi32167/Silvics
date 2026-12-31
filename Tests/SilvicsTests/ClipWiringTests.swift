@@ -744,6 +744,32 @@ final class ClipWiringTests: XCTestCase {
     private func initGitVault() throws {
         let v = GitClient(workDir: vault.url, authorName: "测试", authorEmail: "t@example.com")
         try v.run(["init", "-q"])
+        // vault 根目录的 .gitignore（与 `VaultFormat.gitignore` 一致）：.base/ 等本地留档不进仓。
+        try Data(VaultFormat.gitignore.utf8).write(
+            to: vault.url.appendingPathComponent(".gitignore"), options: .atomic
+        )
+    }
+
+    /// 按 `VaultSync` 的格式写一份待处理笔记冲突，返回与它匹配的 `VaultConflict`。
+    /// 「采用结果」现在要先确认待处理冲突，夹具必须先把它布置成真的。
+    private func writePendingNoteConflict(noteID: String, ours: String, theirs: String) throws -> VaultConflict {
+        let local = try XCTUnwrap(try repo.vaultNotes().first { $0.id == noteID })
+        var remote = local
+        remote.body = theirs
+        let pending: [String: [String: String]] = [
+            "note:\(noteID)": [
+                "local": Data(VaultFormat.encode(local).utf8).base64EncodedString(),
+                "remote": Data(VaultFormat.encode(remote).utf8).base64EncodedString()
+            ]
+        ]
+        let data = try JSONSerialization.data(withJSONObject: pending)
+        let url = vault.url.appendingPathComponent(VaultFormat.baseDir, isDirectory: true)
+            .appendingPathComponent(".pending-conflicts.json")
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try data.write(to: url, options: .atomic)
+        return VaultConflict(
+            noteId: noteID, title: local.title, base: "base", ours: ours, theirs: theirs
+        )
     }
 
     /// 解决冲突后本机改了剪藏与原页快照：按两个开关看哪些进提交与暂存区。
@@ -758,6 +784,9 @@ final class ClipWiringTests: XCTestCase {
         try initGitVault()
 
         let note = try repo.create(title: "被冲突的笔记")
+        var ours = try XCTUnwrap(try repo.note(id: note.id))
+        ours.body = "ours"
+        _ = try repo.save(ours)
         let clip = try makeClip()
         try ClipSnapshotStore.save(html: "<html>快照</html>", noteID: clip.id, vaultURL: repo.vaultURL)
         // 先把初态提交干净，后面只看冲突解决这次动作带来的改动。
@@ -770,7 +799,7 @@ final class ClipWiringTests: XCTestCase {
         try ClipSnapshotStore.save(html: "<html>改过的快照</html>", noteID: clip.id, vaultURL: repo.vaultURL)
 
         // 冲突只发生在这篇概念笔记的正文上。
-        let conflict = VaultConflict(noteId: note.id, title: note.title, base: "base", ours: "ours", theirs: "theirs")
+        let conflict = try writePendingNoteConflict(noteID: note.id, ours: "ours", theirs: "theirs")
         app.clearStatus()
         XCTAssertNil(app.applyConflictResolution(conflict, body: "合并后的正文。"))
         return clip.id
@@ -826,6 +855,9 @@ final class ClipWiringTests: XCTestCase {
         ))
         try initGitVault()
         let note = try repo.create(title: "被冲突的笔记")
+        var ours = try XCTUnwrap(try repo.note(id: note.id))
+        ours.body = "ours"
+        _ = try repo.save(ours)
         let clip = try makeClip()
         try ClipSnapshotStore.save(html: "<html>快照</html>", noteID: clip.id, vaultURL: repo.vaultURL)
         let git = GitClient(workDir: vault.url, authorName: "测试", authorEmail: "t@example.com")
@@ -836,7 +868,7 @@ final class ClipWiringTests: XCTestCase {
         let stagedBefore = try git.run(["diff", "--cached", "--name-only"])
         XCTAssertTrue(stagedBefore.contains("original.html"), "先把快照塞进暂存区：\(stagedBefore)")
 
-        let conflict = VaultConflict(noteId: note.id, title: note.title, base: "b", ours: "o", theirs: "t")
+        let conflict = try writePendingNoteConflict(noteID: note.id, ours: "ours", theirs: "theirs")
         app.clearStatus()
         XCTAssertNil(app.applyConflictResolution(conflict, body: "合并后的正文。"))
 

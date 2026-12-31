@@ -247,10 +247,21 @@ final class AppState: ObservableObject {
     @Published var isShowingNewClip: Bool = false
     /// 哪些 provider 已经存了密钥。列表里显示「已配置」用。
     @Published private(set) var providersWithKey: Set<UUID> = []
-    /// 最近一次同步里没能自动合并的正文冲突。
-    @Published private(set) var syncConflicts: [VaultConflict] = []
+    /// 最近一次同步里阻断同步的全部冲突。
+    ///
+    /// 笔记正文冲突能在冲突面板里「采用结果」；模板 / 附件 / 原页快照 / 删除 / 元数据 / 标题
+    /// 没有一键采用的入口，只展示原因与安全指引。唯一真相，`syncConflicts` 从它派生。
+    @Published private(set) var syncBlockers: [SyncBlocker] = []
+    /// 能在冲突面板里点「采用结果」的笔记正文冲突。
+    var syncConflicts: [VaultConflict] { syncBlockers.compactMap(\.conflict) }
+    /// 同步是否因冲突暂停：不推进成功时间、不自动重试，等用户采用结果或手动复核。
+    var isSyncPaused: Bool { !syncBlockers.isEmpty }
+    /// 暂停原因，逐条显示。
+    var syncPauseReasons: [String] { syncBlockers.map(\.reason) }
+    /// 有没有没有「采用结果」按钮的阻断（模板 / 附件 / 原页快照 / 删除 / 元数据 / 标题）。
+    var hasManualOnlyBlockers: Bool { syncBlockers.contains { !$0.isAdoptable } }
     @Published var isShowingConflicts: Bool = false
-    /// 同步状态一行字：已同步 15:02 / 同步失败：…
+    /// 同步状态一行字：已同步 15:02 / 同步已暂停：… / 同步失败：…
     @Published private(set) var syncStatusLine: String = ""
     /// 全部标签与使用次数。
     @Published private(set) var tags: [TagCount] = []
@@ -302,6 +313,9 @@ final class AppState: ObservableObject {
 
     @Published private(set) var syncSettings: SyncSettings = .load()
     @Published private(set) var isSyncing: Bool = false
+    /// 同一 vault 的后台改动（同步、采用冲突后的导出与提交）共用这一条串行队列：
+    /// 立即同步或连续采用时，Git 索引与工作区不会被两个后台块同时改。
+    private let vaultWorkQueue = DispatchQueue(label: "com.silvics.vault-work", qos: .userInitiated)
 
     // MARK: - 访问历史（返回 / 前进）
 
@@ -459,7 +473,12 @@ final class AppState: ObservableObject {
     /// `persistsNavigation` 默认关闭：测试进程的 `UserDefaults.standard` 就是用户的真实偏好，
     /// 一路 `select` 会把「停在哪一页」写进真实 plist。要验落盘与还原的用例自己打开它，
     /// 并把 `NavigationSettings.store` 换成独立 suite。
-    init(repo: GRDBNoteRepository, clipSettings: ClipSettings = ClipSettings(), persistsNavigation: Bool = false) {
+    init(
+        repo: GRDBNoteRepository,
+        clipSettings: ClipSettings = ClipSettings(),
+        persistsNavigation: Bool = false,
+        appearance: AppearanceSettings? = nil
+    ) {
         self.database = repo.db
         self.repo = repo
         self.clipSettings = clipSettings
@@ -467,8 +486,8 @@ final class AppState: ObservableObject {
         self.annotationDrafts = AnnotationDraftStore(
             fileURL: Self.annotationDraftFileURL(for: repo.db.fileURL)
         )
-        self.appearance = AppearanceSettings.load()
-        Tokens.apply(theme: appearance.themeColor)
+        self.appearance = appearance ?? AppearanceSettings.load()
+        Tokens.apply(theme: self.appearance.themeColor)
         self.providerSettings = providerService.settings
         let restoredNavigation = restoreNavigation()
         loadAll(selectFirst: restoredNavigation)
@@ -506,10 +525,12 @@ final class AppState: ObservableObject {
     ///
     /// 演示模式由 `SyncScheduler.shouldRun` 的 `suppressed` 一票否决（issue #70 事故：
     /// 沙箱库挡不住 UserDefaults 里的后台同步开关，演示日记被推进了真实 vault）。
-    private func shouldRunBackgroundSync(
+    /// 有冲突（含没有采用按钮的阻断）就暂停后台自动重试；手动「立即同步」不受它拦。
+    func shouldRunBackgroundSync(
         lastAttempt: Date?,
         enabled: Bool,
-        intervalMinutes: Int
+        intervalMinutes: Int,
+        suppressed: Bool = SyncScheduler.isSuppressed
     ) -> Bool {
         SyncScheduler.shouldRun(
             now: Date(),
@@ -519,8 +540,8 @@ final class AppState: ObservableObject {
             enabled: enabled,
             intervalMinutes: intervalMinutes,
             isSyncing: isSyncing,
-            hasConflicts: !syncConflicts.isEmpty,
-            suppressed: SyncScheduler.isSuppressed
+            hasConflicts: !syncBlockers.isEmpty,
+            suppressed: suppressed
         )
     }
 
@@ -552,8 +573,9 @@ final class AppState: ObservableObject {
     }
 
     /// 失焦后再同步一次的节流：距上次至少 5 分钟，避免每次切窗口都拉一遍。
+    /// 有冲突（含没有采用按钮的阻断）时不跑，等用户手动复核。
     func syncOnResignActiveIfDue() {
-        guard syncSettings.isReadyToSync, !isSyncing, syncConflicts.isEmpty else { return }
+        guard syncSettings.isReadyToSync, !isSyncing, syncBlockers.isEmpty else { return }
         guard shouldRunBackgroundSync(
             lastAttempt: lastSyncAttempt,
             enabled: true,
@@ -568,14 +590,19 @@ final class AppState: ObservableObject {
         syncStartedAt = Date()
     }
 
-    private func recordSyncOutcome(failure: String?) {
+    private func recordSyncOutcome(failure: String?, pausedReasons: [String] = [], evaluated: Bool = true) {
         lastSyncAttempt = Date()
         let formatter = DateFormatter()
         formatter.dateFormat = "HH:mm"
         if let failure {
             consecutiveSyncFailures += 1
             syncStatusLine = "同步失败：" + failure
-        } else {
+        } else if !pausedReasons.isEmpty {
+            // 有冲突不是成功：不推进「上次同步」，不进失败退避，只报暂停与原因。
+            consecutiveSyncFailures = 0
+            let more = pausedReasons.count > 1 ? "（共 \(pausedReasons.count) 处）" : ""
+            syncStatusLine = "同步已暂停：" + pausedReasons[0] + more
+        } else if evaluated {
             consecutiveSyncFailures = 0
             syncStatusLine = "已同步 " + formatter.string(from: Date())
         }
@@ -2410,7 +2437,12 @@ extension AppState {
     #if DEBUG
     /// 仅 DEBUG：取证用，直接塞一组冲突。
     func debugSetConflicts(_ conflicts: [VaultConflict]) {
-        syncConflicts = conflicts
+        syncBlockers = conflicts.map {
+            SyncBlocker(
+                key: "note:\($0.noteId)", kind: .note,
+                reason: "《\($0.title)》正文两边都改了，未合并，已留档", conflict: $0
+            )
+        }
     }
 
     /// 仅 DEBUG：单测注入同步设置。`saveSyncSettings` 会写 `UserDefaults.standard`（真实偏好），
@@ -2452,39 +2484,116 @@ extension AppState {
         return await ConflictResolver.resolve(conflict, provider: effective.config, key: effective.key)
     }
 
-    /// 采用合并结果：写回笔记、重算索引、导出到 vault。
+    /// 没有「采用结果」按钮的阻断给的安全指引。这类冲突不交给模型，也不自动覆盖任何一边。
+    ///
+    /// 口径要准：同步层只认「两边内容一致」或显式的确认动作，普通本地改写不算解决；
+    /// 也不承诺每种情形都有远端留档（例如远端已删除时可能只有本机那份被归档）。
+    static let syncManualGuidance = "这些冲突没有「采用结果」入口，也不会交给模型或自动覆盖任何一边。"
+        + "要继续同步：先自己备份本机这一份，再把本机内容改成与远端那一份一致"
+        + "（远端版本见 .conflicts/ 留档或 git 远端，远端删除不一定有档案）。"
+        + "同步只认「两边内容一致」或显式确认，普通改写不算解决。"
+
+    /// 采用合并结果：写回笔记、确认待处理冲突状态、重算索引、导出到 vault。
+    ///
+    /// 写库前先把所有「会丢字 / 会过期」的情形拦住，一样都不动：
+    /// - 正在同步；
+    /// - 编辑器 500 ms 防抖里的草稿、剪藏编辑会话的草稿、剪藏在途 / 待重试的保存；
+    /// - 旧面板：面板拿着的「本机版本」不是当前正文（`conflict.ours`），或待处理冲突已换版。
+    /// 写库后立即确认待处理冲突；确认失败就回滚并读回核对，回滚没成功不声称已保留。
     func applyConflictResolution(_ conflict: VaultConflict, body: String) -> String? {
-        guard var note = try? repo.note(id: conflict.noteId) else { return "笔记不存在" }
+        guard !isSyncing else { return "正在同步，等这次同步结束再采用结果。" }
+        guard (try? repo.note(id: conflict.noteId)) != nil else { return "笔记不存在" }
+        // `bodyDidChange` 后 500 ms 内 `current.body` 已改、库里还没落：这时重载会冲掉刚敲的字。
+        if current?.id == conflict.noteId, current?.body != lastSavedBody {
+            return "这篇笔记有还没保存的修改，等保存完成后再采用结果。"
+        }
+        // 剪藏编辑会话的草稿不落库；在途 / 失败待重试的保存回来会写库，都会盖掉采用结果。
+        if clipEditingNoteID == conflict.noteId {
+            return "这篇剪藏正在编辑正文，先结束编辑再采用结果。"
+        }
+        if clipBodySaves[conflict.noteId] != nil {
+            return "这篇剪藏还有没保存完的正文，等保存完成后再采用结果。"
+        }
+        // 别的笔记的防抖草稿先落库，后面的 `loadAll` / `reloadCurrent` 才不丢字。
+        guard flushPendingSave() else {
+            return "当前笔记有还没保存的修改，保存失败，暂不能采用结果。"
+        }
+        guard let original = try? repo.note(id: conflict.noteId) else { return "笔记不存在" }
+        guard original.body == conflict.ours else {
+            return "这篇笔记的正文在冲突后已经改过，这份冲突面板已过期。请重新同步后按最新冲突再采用。"
+        }
+        let settings = syncSettings
+        let sync = VaultSync(repo: repo, settings: settings)
+        // 写库前先核对待处理版本：过期面板 / 远端又改过在这里就拦住，正文一个字节不动。
+        var canAdopt = false
+        do {
+            canAdopt = try sync.validateConflictResolution(conflict, currentBody: conflict.ours)
+        } catch {
+            canAdopt = false
+        }
+        guard canAdopt else {
+            return "冲突状态已经变化，这份冲突已过期：请重新同步后再处理。正文没有改动。"
+        }
+        var note = original
         note.body = body
         do {
             _ = try repo.save(note)
-            syncConflicts.removeAll { $0.noteId == conflict.noteId }
-            let settings = syncSettings
-            if settings.isConfigured || !settings.vaultPath.isEmpty {
-                let sync = VaultSync(repo: repo, settings: settings)
-                // 排除口径只在 `VaultSync.gitExcludes(for:)` / `gitUnstagePaths(for:)` 写一份：
-                // 「同步剪藏」「同步原页快照」两个开关都要生效，不能在这里自己拼。
-                let excludes = VaultSync.gitExcludes(for: settings)
-                let unstage = VaultSync.gitUnstagePaths(for: settings)
-                DispatchQueue.global(qos: .utility).async {
-                    try? sync.exportAll()
-                    let git = sync.git
-                    // 暂存区里可能残留旧版本或手工 `git add` 留下的文件，先撤下来（与同步同一条路径）。
-                    if !unstage.isEmpty { git.unstage(unstage) }
-                    if git.isRepository(), git.hasLocalChanges(excluding: excludes) {
-                        try? git.stageAll(excluding: excludes)
-                        if git.stagedChangesExist() {
-                            try? git.commit("resolve: \(conflict.title)")
-                        }
-                    }
-                }
-            }
-            loadAll()
-            reloadCurrent()
-            return nil
         } catch {
             return error.localizedDescription
         }
+        var acknowledged = false
+        do {
+            acknowledged = try sync.acknowledgeConflictResolution(conflict, resolvedBody: body)
+        } catch {
+            acknowledged = false
+        }
+        guard acknowledged else {
+            // 确认没成功：回滚、读回核对；冲突列表和 git 都不动。
+            let savedBack = (try? repo.save(original))?.body == original.body
+            let readBack = ((try? repo.note(id: conflict.noteId))?.body == original.body)
+            loadAll()
+            reloadCurrent()
+            if savedBack && readBack {
+                return "冲突状态已经变化，确认失败：正文已回滚，保留采用前的内容。请重新同步后再处理。"
+            }
+            return "冲突状态已经变化，确认失败，而且回滚正文没有成功：正文现在可能是采用结果。请重新同步后核对这篇笔记。"
+        }
+        syncBlockers.removeAll { $0.key == "note:\(conflict.noteId)" }
+        if settings.isConfigured || !settings.vaultPath.isEmpty {
+            // 排除口径只在 `VaultSync.gitExcludes(for:)` / `gitUnstagePaths(for:)` 写一份：
+            // 「同步剪藏」「同步原页快照」两个开关都要生效，不能在这里自己拼。
+            let excludes = VaultSync.gitExcludes(for: settings)
+            let unstage = VaultSync.gitUnstagePaths(for: settings)
+            vaultWorkQueue.async { [weak self] in
+                do {
+                    _ = try sync.exportAll()
+                } catch {
+                    let reason = error.localizedDescription
+                    DispatchQueue.main.async {
+                        self?.notify("导出失败：\(reason)。合并结果已写在本机，没有提交到 git。", level: .error)
+                    }
+                    return
+                }
+                let git = sync.git
+                // 暂存区里可能残留旧版本或手工 `git add` 留下的文件，先撤下来（与同步同一条路径）。
+                if !unstage.isEmpty { git.unstage(unstage) }
+                guard git.isRepository(), git.hasLocalChanges(excluding: excludes) else { return }
+                do {
+                    try git.stageAll(excluding: excludes)
+                    if git.stagedChangesExist() {
+                        try git.commit("resolve: \(conflict.title)")
+                    }
+                } catch {
+                    let reason = error.localizedDescription
+                    DispatchQueue.main.async {
+                        self?.notify("提交冲突解决结果失败：\(reason)。稍后同步会再试。", level: .error)
+                    }
+                }
+            }
+        }
+        loadAll()
+        reloadCurrent()
+        return nil
     }
 
     func saveSyncSettings(_ settings: SyncSettings) {
@@ -2506,17 +2615,28 @@ extension AppState {
     /// 后台跑一次 vault 操作，回到主线程刷新界面。
     ///
     /// 不同步放在主线程：git 一次拉推可能几百毫秒，卡住界面比慢一点更糟。
+    ///
+    /// 状态口径：
+    /// - 当前笔记还有没落盘的修改就中止（`flushPendingSave` 失败，导出 / 提交会是旧正文）；
+    /// - 真的跑了 `sync()` 才更新冲突列表；抛错且这次没算出新阻断时保留已知冲突，不误清；
+    /// - 有冲突就是「暂停」：不推进 `lastSyncedAt`、不写「已同步」、不触发后台重试；
+    /// - 校验 / 导出 / 导入不碰冲突列表，也不推进成功时间，免得把暂停状态误清。
     func performSyncWork(
         _ work: @escaping (VaultSync) throws -> [String],
         done: @escaping ([String]) -> Void
     ) {
         guard !isSyncing else { return }
+        guard flushPendingSave() else {
+            syncStatusLine = "同步失败：当前笔记有还没保存的修改"
+            notify("有还没保存的修改，暂不同步。", level: .error)
+            done(["错误：当前笔记有还没保存的修改，暂不同步。"])
+            return
+        }
         isSyncing = true
-        flushPendingSave()
         let settings = syncSettings
         let repo = self.repo
 
-        DispatchQueue.global(qos: .userInitiated).async {
+        vaultWorkQueue.async {
             let sync = VaultSync(repo: repo, settings: settings)
             var lines: [String] = []
             var failure: String?
@@ -2525,24 +2645,41 @@ extension AppState {
             } catch let err {
                 failure = err.localizedDescription
             }
-            let conflicts = sync.lastConflicts
+            let evaluated = sync.lastSyncReport != nil
+            let blockers = sync.lastBlockers
 
             DispatchQueue.main.async {
                 var settings = settings
-                if failure == nil {
+                let paused = failure == nil && evaluated && !blockers.isEmpty
+                if let failure {
+                    settings.lastMessage = "失败：\(failure)"
+                } else if paused {
+                    settings.lastMessage = "已暂停：\(blockers.count) 处冲突待处理"
+                } else if evaluated {
                     settings.lastSyncedAt = Int64(Date().timeIntervalSince1970 * 1000)
                     settings.lastMessage = lines.first ?? ""
-                } else {
-                    settings.lastMessage = "失败：\(failure ?? "")"
                 }
                 self.syncSettings = settings
-                settings.save()
+                self.persistSyncSettings(settings)
                 self.isSyncing = false
-                if failure == nil { self.syncConflicts = conflicts }
-                self.recordSyncOutcome(failure: failure)
+                // 抛错且这次没算出任何阻断：保留已知冲突，不能当成「已清空」。
+                if evaluated, failure == nil || !blockers.isEmpty { self.syncBlockers = blockers }
+                self.recordSyncOutcome(
+                    failure: failure,
+                    pausedReasons: paused ? blockers.map(\.reason) : [],
+                    evaluated: evaluated
+                )
                 self.loadAll()
                 done(failure.map { ["错误：" + $0] } ?? lines)
             }
         }
+    }
+
+    /// 同步设置写到 UserDefaults。测试进程不写：`UserDefaults.standard` 是用户的真实偏好。
+    private func persistSyncSettings(_ settings: SyncSettings) {
+        #if DEBUG
+        if TestEnvironment.isRunningTests() { return }
+        #endif
+        settings.save()
     }
 }

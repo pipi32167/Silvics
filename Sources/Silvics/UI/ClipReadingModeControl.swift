@@ -191,9 +191,10 @@ enum ClipMarkdownHintGeometry {
         let contentInset: CGFloat
         if viewport > 1 {
             let cap = appearance.columnCap
+            let plan = EditorStylePlan.plan(for: body)
             let tableWidth: CGFloat = appearance.lineWidthEnabled
                 ? EditorColumnLayout.wideTableWidth(
-                    blocks: EditorStylePlan.plan(for: body).tables,
+                    blocks: plan.tables,
                     text: body,
                     cap: cap,
                     availableWidth: EditorColumnLayout.normalTextWidth(
@@ -201,7 +202,8 @@ enum ClipMarkdownHintGeometry {
                         cap: cap,
                         limitsLineWidth: true
                     ),
-                    wrapEnabled: wrapEnabled
+                    wrapEnabled: wrapEnabled,
+                    escapeMarkers: plan.spans.escapeMarkers
                 )
                 : 0
             contentInset = EditorColumnLayout.geometry(
@@ -464,7 +466,7 @@ struct ClipOriginalPane: View {
     /// 没有快照时的原因：有网址但还没抓 → 说清楚点「先补抓原版」；无网址 / PDF → 原文就抓不了。
     private var missingReason: String {
         if let reason = ClipSnapshotTarget.unavailableReason(for: note) { return reason }
-        return "这篇剪藏还没存下原版快照。点「先补抓原版」抓一次；正文不受影响。"
+        return ClipOriginalCopy.missingReason
     }
 
     private var canFetch: Bool { ClipSnapshotTarget.url(for: note) != nil }
@@ -548,7 +550,7 @@ struct ClipOriginalPane: View {
                     .buttonStyle(.borderedProminent)
                     .tint(Color(nsColor: palette.accent))
                     .disabled(refresh.isRunning)
-                    .help("重新渲染网页，只更新原版快照；正文、标题、摘要与阅读状态都不动。")
+                    .help(ClipOriginalCopy.refreshHelp)
                     .accessibilityIdentifier(ClipOriginalCopy.fetchID)
                     if refresh.isRunning { ProgressView().controlSize(.small) }
                 }
@@ -583,6 +585,8 @@ enum ClipOriginalCopy {
     static let fetchTitle = "先补抓原版"
     static let switchReaderTitle = "切到阅读版"
     static let reassures = "正文没有丢：阅读版里是已经裁好的正文，Markdown 档是源文。"
+    static let refreshHelp = "重新渲染网页并更新原版快照；同时把正文里仍是远程地址的图片存到本地。正文文字、标题、摘要、批注与阅读状态都不动。"
+    static let missingReason = "这篇剪藏还没存下原版快照。点「先补抓原版」抓一次；正文文字不受影响。"
 
     static let loadingID = "clip-original-loading"
     static let cardID = "clip-original-unavailable"
