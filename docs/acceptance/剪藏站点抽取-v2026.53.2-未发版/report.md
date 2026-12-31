@@ -4,19 +4,19 @@
 
 | 项 | 值 |
 | --- | --- |
-| commit | 4ac21e1（评审 P2 修复；前一轮 e07cbbb）；截图与早先测试采集于 2d675c4，后续合入 cabcdda 与两轮修复未重跑 UI 取证（同一 NewClipSheet 预览与文案；后续改动只涉及剪贴板隔离/测试自动保存接线、微信样本容器与站点抽取判定） |
-| 验收时间 | 2026-12-31 14:35 CST（报告校正 15:2x；评审返工 e07cbbb 记录 16:5x；本轮 P2 修复 4ac21e1 记录 17:4x CST；三轮均未重跑 UI 取证） |
+| commit | e226cb5（最终验收 HEAD；代码 4ac21e1，前轮 e07cbbb）；全量测试在 e226cb5 源码上跑，其后只提交本报告文档并 ff-only 合入本地 main（未 push、未发版）；截图与早先测试采集于 2d675c4，后续合入 cabcdda 与两轮修复未重跑 UI 取证（同一 NewClipSheet 预览与文案；后续改动只涉及剪贴板隔离/测试自动保存接线、微信样本容器与站点抽取判定） |
+| 验收时间 | 2026-12-31 14:35 CST（报告校正 15:2x；评审返工 e07cbbb 记录 16:5x；本轮 P2 修复 4ac21e1 记录 17:4x CST；最终验收与合入前全量 17:36–17:47 CST，最终记录 17:50 CST；三轮均未重跑 UI 取证） |
 | 环境 | macOS 27 / Xcode 27.2 / 默认主题（苔绿浅色）/ 窗口 900x600 与 1280x800 @2x |
 | 数据 | DEBUG 固定样本（NewClipSheet SILVICS_CLIP_STATE）与隔离无登录态的实际 X 样例；旧版与新版分别在各自独立的 /private/tmp 沙箱（SILVICS_DB、SILVICS_VAULT、SILVICS_NO_SYNC=1、WKWebsiteDataStore.nonPersistent）运行，不共享会话、不写真实库、vault、UserDefaults；副本 bundle id com.silvics.app.run123base / run123new |
 | 缓存版本 | 不适用（macOS 原生应用） |
 | 验收人 | agent |
 | 目标版本 | 2026.53.2（未发版；主线年周编号规则，当前 tag v2026.53.1 同周 minor+1） |
-| 测试版本 | 合并前全量 2301 条全绿：2d675c4（$RUN/full-tests-final.xcresult）；合并 cabcdda 后局部 234 条全绿：a61a22b（merge115-tests-final.xcresult，13 个受主线影响的剪藏交叉测试类）；评审返工 e07cbbb：聚焦 56 条全绿（green-f1f5-focused.xcresult），同一批 13 类 246 条全绿（green-f1f5-clips.xcresult），新用例在旧 e793227 源码上红测 14 个方法 / 25 条断言失败（red-f1f5-final.xcresult，failedTests=14）；本轮 P2 修复 4ac21e1：聚焦 65 条全绿（green-p2b.xcresult：ClipSiteExtractionTests 29 + ClipSiteCaptureTests 35 + Issue115ReaderTests 1），9 条新用例里的 7 个方法在 6611a8d 源码上红（red-p2b.xcresult，failedTests=7 / 11 条断言失败）；两轮后均未重跑全量；本轮另跑四类 109 条（ClipSiteExtractionTests + ClipSiteCaptureTests + Issue115ReaderTests + Issue115ClipImageTests）：green-p2-wide2.xcresult 109 passed / 0 failed 全绿；同命令首次 green-p2-wide.xcresult 为 108 过 1 败 —— Issue115ReaderTests/testPastedPlainTextKeepsNewlinesAndReopens 等 6 s 自动保存超时，单跑即过（zz-paste-single2.log，4.5 s），是这条用例的偶发超时，与本轮改动无调用关系 |
-| 本轮说明 | 只修只读复查的 P2：登录墙/错误页登录证据范围（P2-2/P2-3）、目标 ID 边界（P2-4）与报告口径（P2-1），不涉及界面改动、不改版本号、不合并/推送/发版/回复 issue；未访问真实站点。发版前仍待：真实公开 X /i/article/<id> 与真实公众号页面各采样一次、合并到 main 后重跑全量测试 |
+| 测试版本 | 合并前全量 2301 条全绿：2d675c4（$RUN/full-tests-final.xcresult）；合并 cabcdda 后局部 234 条全绿：a61a22b（merge115-tests-final.xcresult，13 个受主线影响的剪藏交叉测试类）；评审返工 e07cbbb：聚焦 56 条全绿（green-f1f5-focused.xcresult），同一批 13 类 246 条全绿（green-f1f5-clips.xcresult），新用例在旧 e793227 源码上红测 14 个方法 / 25 条断言失败（red-f1f5-final.xcresult，failedTests=14）；本轮 P2 修复 4ac21e1：聚焦 65 条全绿（green-p2b.xcresult：ClipSiteExtractionTests 29 + ClipSiteCaptureTests 35 + Issue115ReaderTests 1），9 条新用例里的 7 个方法在 6611a8d 源码上红（red-p2b.xcresult，failedTests=7 / 11 条断言失败）；两轮后均未重跑全量；本轮另跑四类 109 条（ClipSiteExtractionTests + ClipSiteCaptureTests + Issue115ReaderTests + Issue115ClipImageTests）：green-p2-wide2.xcresult 109 passed / 0 failed 全绿；同命令首次 green-p2-wide.xcresult 为 108 过 1 败 —— Issue115ReaderTests/testPastedPlainTextKeepsNewlinesAndReopens 等 6 s 自动保存超时，单跑即过（zz-paste-single2.log，4.5 s），是这条用例的偶发超时，与本轮改动无调用关系；最终合入前全量（e226cb5，代码 4ac21e1，pi_ios_xcodebuild macOS Debug）：Executed 2398 tests, with 0 failures (0 unexpected) in 658.854 (659.495) seconds，退出码 0，2398 passed / 0 failed / 0 skipped（17:36–17:47 CST；xcresult $RUN/full-tests-e226cb5.xcresult，摘要 $RUN/logs/full-tests-e226cb5-summary.json；已归档保留在 /Volumes/WD_BLACK_2T/tmp/reports/Silvics-issue-123-integration/evidence/）；测试后 ~/.local/bin/xctest-cache-clean.sh -y --kill-orphans 退出 0 |
+| 本轮说明 | 最终验收与本地合入：在 e226cb5（代码 4ac21e1）上按内置盘路径与显式构建变量跑一次全量宿主测试，2398 条全绿；之后只提交本报告文档并在本地 main ff-only 合入（不 push、不发版、不打 tag、不写 GitHub issue、不改版本号、未重拍 UI 截图）。目标版本 2026.53.2 仍未发布。发版前仍待：真实公开 X /i/article/<id> 与真实公众号页面各采样一次。 |
 
 ## 结论
 
-通过 7 项，不通过 0 项，待确认 0 项，未覆盖 11 项。
+通过 7 项，不通过 0 项，待确认 0 项，未覆盖 10 项。
 
 ## 覆盖用例
 
@@ -51,9 +51,8 @@
 | 原页快照查看与补抓原版面板、已有快照剪藏界面 | issue #123 未改快照保存/查看逻辑；本次由全量测试（ClipSnapshotCaptureTests / ClipSnapshotHTMLTests / ClipSnapshotStoreTests / ClipWiringTests）与实际样例中「原版快照有 1 个资源没拿到」提示验证抓取快照路径，不单独截查看面板 |
 | 微信公众号 / 知乎的真实网络页面 | 遵守不碰真实账号与登录墙、并按网络限流只对 X 样例实测一次：微信与知乎仅用固定样本与本机回环 WKWebView 模拟页验证，未访问真实站点；clip 站点两类用例本轮 P2 后共 64 条（ClipSiteExtractionTests 29 + ClipSiteCaptureTests 35，全部是固定样本或本机回环页面） |
 | 深色与其它主题、真实模型调用 | 只验默认主题（苔绿浅色）；未配置模型，截图显示「未配置模型，正文先保存」，不触发任何真实模型请求 |
-| 合并 cabcdda 与两轮评审返工后的全量测试 | 全量 2301 条全绿记录对应合并前的 2d675c4（/private/tmp/silvics-run.Nkjj6ER1/full-tests-final.xcresult，2301 passed / 0 failed / 0 skipped）；合入 cabcdda 并解决 NewClipSheet 冲突后，按主审要求只重跑受主线影响的剪藏交叉路径 13 个测试类共 234 条（a61a22b，merge115-tests-final.xcresult，234 passed / 0 failed / 0 skipped），合并后未重跑全量；本轮 P2 修复（4ac21e1）后只重跑聚焦 65 条（green-p2b.xcresult，0 failures），仍未重跑全量基线 |
 | 07 窄窗图缺「900x600 最小主窗 + 检查剪藏面板同框」证据 | `artifacts/07-窄窗900x600长文展开.png` 左半是 900x600 空主窗、右半是单独面板（620 宽）；在不动 UI/不伪装的前提下，本次没有补到主窗与面板同框的真实截图。该图只能证明独立面板在 18 段展开时底栏留在面板内；最小主窗与面板同框下底栏不被挤出仍记为受限/未覆盖。面板自身 620 宽在 900x600 窗口下的滚动与底栏布局由 `ClipSheetState`/`ClipSitePreviewTests` 与本图部分支持，不当作同框证据 |
-| 评审返工与本轮 P2 修复后的 UI 截图重采 | 截图证据采集于 2d675c4；e07cbbb 只改站点抽取判定、剪贴板隔离与测试，本轮 4ac21e1 只改站点证据范围与测试，均不改 NewClipSheet 文案与视觉，但两轮都没有重拍 UI 截图。现有 01–08 图只证明 2d675c4 的界面状态，不宣称覆盖返工后的界面重采；返工影响由聚焦测试覆盖（e07cbbb 56 条、本轮 65 条，见元信息） |
+| 评审返工与本轮 P2 修复后的 UI 截图重采 | 截图证据采集于 2d675c4；e07cbbb 只改站点抽取判定、剪贴板隔离与测试，本轮 4ac21e1 只改站点证据范围与测试，均不改 NewClipSheet 文案与视觉，但两轮都没有重拍 UI 截图。现有 01–08 图只证明 2d675c4 的界面状态，不宣称覆盖返工后的界面重采；返工影响由聚焦测试覆盖（e07cbbb 56 条、本轮 65 条，见元信息）；最终全量 2398 条测试（e226cb5）不含 UI 截图重采 |
 | X 长文登录墙与微信公众号异常页的真实页面样本（P2-2 / P2-3） | 本轮未访问真实站点。P2-2 把 X 登录/拦截证据限定在正文区域（去掉 nav/header/footer 与 navigation/banner/contentinfo 外壳，HTMLTree 解析已丢弃脚本）、P2-3 把微信错误壳词表改到解析树里壳自身的可见文字，两者都只按固定样本与本机回环 WKWebView 页面验证（red-p2b.xcresult / green-p2b.xcresult）。真实公开 X `/i/article/<id>` 页面（无登录）与真实公众号长文/验证页各采样一次仍待发版前完成；在此之前不宣称真实页面已覆盖，也不排除 X 的非语义侧栏登录文案仍需继续收紧 |
 | X 长文无任何文章 ID 证据时的回落行为（P2-5，保留的设计选择） | P2-5 本轮特意保留：页面里没有任何目标文章 ID 证据时，`extractXArticle` 仍按 longform 优先 / 最长容器回落选，若页面只有一条长回复，它仍可能被当作 X 长文保存。`ClipSiteExtractor` 类注释「找不到就抛出错误，绝不拿同页其它内容替代」在无任何 ID 证据时并不严格成立；现有 F1 用例只锁带 other 证据的分支，未加测试锁这条回落，作为已知风险记录，未在轮内另加功能或改动判定口径 |
 
@@ -67,6 +66,7 @@ cd $RUN/src && xcodebuild -project Silvics.xcodeproj -scheme Silvics -configurat
 评审返工（e07cbbb，源码同步到 $RUN/src，串行复用同一 DerivedData / SourcePackages）：先以 e793227 旧源码 + 新用例跑红（-only-testing:SilvicsTests/ClipSiteExtractionTests -only-testing:SilvicsTests/ClipSiteCaptureTests -only-testing:SilvicsTests/Issue115ReaderTests/testNewClipSheetSkipsSystemPasteboardInTestsAndCapture）→ Executed 56 tests, with 25 failures (1 unexpected)，即 14 个测试方法失败 / 25 条断言失败（$RUN/red-f1f5-final.xcresult，failedTests=14；$RUN/logs/red-f1f5-final.log）；恢复 e07cbbb 源码后同命令绿灯 56/0（$RUN/green-f1f5-focused.xcresult），再跑 13 个剪藏交叉测试类 Executed 246 tests, with 0 failures（$RUN/green-f1f5-clips.xcresult）；日志见 $RUN/logs/green-f1f5-focused.log、green-f1f5-clips.log；测试后 xctest-cache-clean.sh -y --kill-orphans 退出 0（$RUN/logs/xctest-cache-clean-f1f5.log）
 本轮 P2 红测（6611a8d 旧源码 + 新用例）：cd $RUN/src && xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug -destination 'platform=macOS' -derivedDataPath $RUN/build/DerivedData -clonedSourcePackagesDirPath $RUN/build/SourcePackages SYMROOT=$RUN/build/Build/Products OBJROOT=$RUN/build/Build/Intermediates.noindex BUILD_DIR=$RUN/build/Build/Products DSTROOT=$RUN/build/dst SHARED_PRECOMPS_DIR=$RUN/build/Build/Intermediates.noindex/PrecompiledHeaders CODE_SIGNING_ALLOWED=NO -only-testing:SilvicsTests/ClipSiteExtractionTests -only-testing:SilvicsTests/ClipSiteCaptureTests -only-testing:SilvicsTests/Issue115ReaderTests/testNewClipSheetSkipsSystemPasteboardInTestsAndCapture test  # Executed 65 tests, with 11 failures (2 unexpected)；结果包 $RUN/red-p2b.xcresult、日志 $RUN/logs/red-p2b.log
 本轮 P2 修后绿灯（4ac21e1）：同命令 → Executed 65 tests, with 0 failures；结果包 $RUN/green-p2b.xcresult、日志 $RUN/logs/green-p2b.log；测试后 ~/.local/bin/xctest-cache-clean.sh -y --kill-orphans 退出 0（$RUN/logs/xctest-cache-clean-p2.log）
+最终合入前全量（e226cb5，代码 4ac21e1，pi_ios_xcodebuild macOS Debug）：cd $RUN/src && xcodebuild -project Silvics.xcodeproj -scheme Silvics -configuration Debug -destination 'platform=macOS,arch=arm64' -derivedDataPath $RUN/build/DerivedData -clonedSourcePackagesDirPath $RUN/build/SourcePackages SYMROOT=$RUN/build/Build/Products OBJROOT=$RUN/build/Build/Intermediates.noindex BUILD_DIR=$RUN/build/Build/Products DSTROOT=$RUN/build/dst SHARED_PRECOMPS_DIR=$RUN/build/Build/Intermediates.noindex/PrecompiledHeaders CODE_SIGNING_ALLOWED=NO -resultBundlePath $RUN/full-tests-e226cb5.xcresult test  # Executed 2398 tests, with 0 failures (0 unexpected) in 658.854 (659.495) seconds；退出码 0；摘要 $RUN/logs/full-tests-e226cb5-summary.json（passedTests=2398 / failedTests=0 / skippedTests=0）与结果包已归档 /Volumes/WD_BLACK_2T/tmp/reports/Silvics-issue-123-integration/evidence/；测试后 ~/.local/bin/xctest-cache-clean.sh -y --kill-orphans 退出 0（$RUN/logs/xctest-cache-clean-full-e226cb5.log）；RUN 已清理，归档目录为准
 ```
 
 ## 证据图
