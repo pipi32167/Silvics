@@ -5,6 +5,8 @@ import UniformTypeIdentifiers
 /// 新建剪藏。三态：输入 → 抓取/抽取/整理 → 预览。
 ///
 /// URL、粘贴正文、文件三个入口。整理失败不阻塞保存：正文先落库，标「待整理」。
+/// 预览带正文与质量提示：正常正文默认折叠，疑似截断与仅摘要展开、明确提示且不自动整理；
+/// 网址失败可重试或显式「改用粘贴补充」保留原网址，手动粘贴不关联网址。
 struct NewClipSheet: View {
     @EnvironmentObject private var app: AppState
     @Environment(\.dismiss) private var dismiss
@@ -19,10 +21,8 @@ struct NewClipSheet: View {
 
     @FocusState private var focusedField: Field?
     @State private var phase: Phase = .input
-    @State private var urlText: String = ""
-    @State private var isPasteMode = false
-    @State private var pastedBody: String = ""
-    @State private var pastedTitle: String = ""
+    @State private var input = ClipSheetInputState()
+    @State private var bodyPreview = ClipBodyPreviewState()
     @State private var pickedFile: URL?
     @State private var draft: ClipDraft?
     @State private var warnings: [String] = []
@@ -36,7 +36,7 @@ struct NewClipSheet: View {
     /// 扫描件、加密件改成粘贴后显示的提示。
     @State private var fallbackNote: String?
     /// 正在抓取的那一次。取消或重开时作废：旧结果回来发现不是自己就不写界面。
-    @State private var ingestToken: Int = 0
+    @State private var ingestGate = ClipIngestGate()
     /// 正在往上拖东西。
     @State private var isDropTargeted = false
 
@@ -78,13 +78,13 @@ struct NewClipSheet: View {
         .interactiveDismissDisabled(phase == .preview)
         .onDisappear {
             // 面板关了：在跑的那一次结果不再写界面。
-            ingestToken &+= 1
+            ingestGate.cancel()
         }
         .onExitCommand {
             if phase == .preview {
                 if !isSaving { returnToInput() }
             } else {
-                dismiss()
+                cancelAndClose()
             }
         }
         .onAppear {
@@ -92,8 +92,8 @@ struct NewClipSheet: View {
             applyDebugStateIfRequested()
             #endif
             if let text = NSPasteboard.general.string(forType: .string),
-               ClipURL.normalized(text) != nil, urlText.isEmpty {
-                urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+               ClipURL.normalized(text) != nil, input.urlText.isEmpty {
+                input.urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
             }
         }
     }
@@ -126,14 +126,14 @@ struct NewClipSheet: View {
         if let path = env["SILVICS_CLIP_FILE"], !path.isEmpty {
             let url = URL(fileURLWithPath: path)
             pickedFile = url
-            isPasteMode = false
+            input.selectPasteMode(false)
             Task { await ingestFile() }
             return
         }
         // `SILVICS_CLIP_URL=<地址>`：走真实抓取，用来验证「网址直连 PDF」。
         if let raw = env["SILVICS_CLIP_URL"], !raw.isEmpty {
-            urlText = raw
-            isPasteMode = false
+            input.urlText = raw
+            input.selectPasteMode(false)
             Task { await ingestURL() }
             return
         }
@@ -141,16 +141,23 @@ struct NewClipSheet: View {
         // 配 `SILVICS_CLIP_AUTOSAVE=1` 时再走一遍真实的 `ingestPaste` → `save`，
         // 截图里看到的就是真实保存的结果，不是伪造的界面状态。
         if let raw = env["SILVICS_CLIP_PASTE"], !raw.isEmpty {
-            isPasteMode = true
-            pastedBody = pasteSource(raw)
+            input.selectPasteMode(true)
+            input.pastedBody = pasteSource(raw)
             if env["SILVICS_CLIP_AUTOSAVE"] == "1" {
                 Task {
                     await ingestPaste()
-                    await save(useAI: false)
+                    await save(keepPreviewMetadata: false)
                 }
             }
             return
         }
+        // issue #123 的取证场景（只走真实状态与 `presentPreview` / 输入状态）：
+        // - `preview`：正常正文，预览默认折叠。
+        // - `preview-verified-short`：已验证短帖，不弹警告。
+        // - `preview-truncated`：疑似截断，展开预览、跳过自动整理。
+        // - `preview-summary-only`：只有网页摘要，展开预览、跳过自动整理。
+        // - `error`：网址访问失败，保留网址并显示重试 / 改用粘贴补充。
+        // - `paste-supplement`：显式粘贴补充，保留原网址的提示可见。
         if let mode = env["SILVICS_CLIP_STATE"] {
             switch mode {
             case "preview":
@@ -165,9 +172,49 @@ struct NewClipSheet: View {
                 )
                 value.summary = "工具的手感直接决定写作频率。启动慢、光标跳、预览延迟都会让人少写一段；输入即渲染、没有保存按钮的工具更让人愿意随手记。这不是审美问题，是摩擦成本问题。"
                 value.tags = ["学习方法", "笔记方法"]
-                presentPreview(value)
+                presentPreview(value, quality: .normal)
+            case "preview-verified-short":
+                let value = ClipDraft(
+                    url: "https://example.com/posts/short",
+                    title: "短帖示例：一次说清",
+                    sourceTitle: "短帖示例：一次说清",
+                    site: "示例站点",
+                    author: "示例作者",
+                    body: "短帖正文也能保存，不会因为字数少就弹出截断或登录墙警告。"
+                )
+                presentPreview(value, quality: .verifiedShort)
+            case "preview-truncated":
+                let body = (1...18)
+                    .map { "第\($0)段：固定示例正文，用来检查疑似截断时的展开预览与提示。" }
+                    .joined(separator: "\n\n")
+                let value = ClipDraft(
+                    url: "https://example.com/posts/long",
+                    title: "疑似截断的长帖示例",
+                    sourceTitle: "疑似截断的长帖示例",
+                    site: "示例站点",
+                    author: "示例作者",
+                    body: body
+                )
+                presentPreview(value, quality: .suspectedTruncation)
+            case "preview-summary-only":
+                let value = ClipDraft(
+                    url: "https://example.com/posts/summary",
+                    title: "只有摘要的示例",
+                    sourceTitle: "只有摘要的示例",
+                    site: "示例站点",
+                    author: "示例作者",
+                    body: "这是网页摘要里的固定示例文字，只说明主题，并不是文章正文。"
+                )
+                presentPreview(value, quality: .summaryOnly)
             case "error":
+                input.urlText = "https://example.com/posts/example"
                 errorText = ClipFetchError.http(403).errorDescription
+            case "paste-supplement":
+                input.urlText = "https://example.com/posts/example"
+                _ = input.beginPasteSupplement()
+                input.pastedTitle = "补充正文示例"
+                input.pastedBody = "粘贴补充的固定示例正文。\n\n第二段用于检查保留原网址的提示。"
+                errorText = nil
             case "pdf-scanned":
                 errorText = ClipPDFImport.PDFError.scanned(0).errorDescription
             case "pdf-encrypted":
@@ -189,45 +236,76 @@ struct NewClipSheet: View {
 
     private var inputForm: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.lg) {
-            Picker("导入方式", selection: Binding(get: { isPasteMode }, set: selectPasteMode)) {
+            Picker("导入方式", selection: Binding(get: { input.isPasteMode }, set: selectPasteMode)) {
                 Text("网址").tag(false)
                 Text("粘贴正文").tag(true)
             }
             .pickerStyle(.segmented)
             .labelsHidden()
 
-            if isPasteMode {
+            if input.isPasteMode {
+                if let pinned = input.supplementURL {
+                    VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                        FormFeedback(
+                            text: "正在补充这个网址的正文：\(pinned)。保存时仍会记在这个网址下。",
+                            kind: .information
+                        )
+                        .accessibilityIdentifier("clip-supplement-url-note")
+                        Button("改为手动粘贴（不关联网址）") {
+                            input.detachSupplementURL()
+                        }
+                        .controlSize(.small)
+                        .help("只保留已经粘贴的正文和标题，保存时不再关联上面的网址。")
+                        .accessibilityIdentifier("clip-detach-supplement-url")
+                    }
+                }
                 FormField("标题（可选）") {
-                    TextField("标题（可选）", text: $pastedTitle, prompt: Text("留空时从正文拟定"))
+                    TextField("标题（可选）", text: $input.pastedTitle, prompt: Text("留空时从正文拟定"))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("标题（可选）")
                         .font(FormTypography.field)
                         .focused($focusedField, equals: .pastedTitle)
-                        .task { await focusMountedField(.pastedTitle) }
+                        .task {
+                            await focusMountedField(input.isSupplementing ? .pastedBody : .pastedTitle)
+                        }
                 }
                 FormField("正文") {
-                    contentEditor("正文", text: $pastedBody, field: .pastedBody, height: 170)
+                    contentEditor("正文", text: $input.pastedBody, field: .pastedBody, height: 170)
                     if let fallbackNote { FormFeedback(text: fallbackNote) }
                     if let errorText { FormFeedback(text: errorText, kind: .warning) }
                 }
             } else {
                 FormField("网页地址") {
-                    TextField("网页地址", text: $urlText, prompt: Text("https://…"))
+                    TextField("网页地址", text: $input.urlText, prompt: Text("https://…"))
                         .textFieldStyle(.roundedBorder)
                         .accessibilityLabel("网页地址")
                         .font(FormTypography.field)
                         .focused($focusedField, equals: .address)
                         .task { await focusMountedField(.address) }
                         .onSubmit { startImport() }
-                        .onChange(of: urlText) { _, _ in
+                        .onChange(of: input.urlText) { _, _ in
                             errorText = nil
                             duplicateHint = nil
                         }
                     if let errorText {
-                        FormFeedback(text: errorText, kind: .warning)
+                        VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                            FormFeedback(text: errorText, kind: .warning)
+                                .accessibilityIdentifier("clip-url-error")
+                            if ClipURL.normalized(input.urlText) != nil {
+                                HStack(spacing: Tokens.Space.sm) {
+                                    Button("重试") { startImport() }
+                                        .disabled(!canIngest)
+                                        .accessibilityIdentifier("clip-url-retry")
+                                    Button("改用粘贴补充") { usePasteSupplement() }
+                                        .help("保留这个网址，把网页正文手动粘贴进来；保存时仍记在原网址下。")
+                                        .accessibilityIdentifier("clip-url-use-paste-supplement")
+                                }
+                                .controlSize(.small)
+                            }
+                        }
                     } else if let duplicateHint {
                         FormFeedback(text: duplicateHint)
-                    } else if !urlText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, !canIngest {
+                    } else if !input.trimmedURL.isEmpty, !canIngest {
                         FormFeedback(text: "输入有效的网页地址，例如 https://example.com。", kind: .warning)
                     }
                 }
@@ -235,7 +313,7 @@ struct NewClipSheet: View {
                 HStack(spacing: Tokens.Space.md) {
                     Button("从剪贴板读取") {
                         if let text = NSPasteboard.general.string(forType: .string) {
-                            urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            input.urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         }
                     }
                     Button("选择文件…") { pickFile() }
@@ -268,12 +346,28 @@ struct NewClipSheet: View {
     private var previewForm: some View {
         VStack(alignment: .leading, spacing: Tokens.Space.lg) {
             if let draft {
-                let source = [optional(draft.site), optional(draft.author), "\(draft.body.count) 字"]
+                let source = [optional(draft.site), optional(draft.author)]
                     .compactMap { $0 }.joined(separator: " · ")
-                Text(source)
-                    .font(PanelFont.meta())
-                    .foregroundStyle(Tokens.ink2)
-                    .fixedSize(horizontal: false, vertical: true)
+                if !source.isEmpty {
+                    Text(source)
+                        .font(PanelFont.meta())
+                        .foregroundStyle(Tokens.ink2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                if let notice = ClipPreviewRules.qualityNotice(bodyPreview.quality, body: draft.body) {
+                    VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                        FormFeedback(text: notice, kind: .warning)
+                            .accessibilityIdentifier("clip-quality-notice")
+                        if ClipURL.normalized(draft.url) != nil {
+                            Button("改用粘贴补充（保留原网址）") {
+                                switchToPasteSupplement(from: draft)
+                            }
+                            .controlSize(.small)
+                            .help("回到粘贴框补充正文，保存时仍使用这个网址。")
+                            .accessibilityIdentifier("clip-quality-paste-supplement")
+                        }
+                    }
+                }
             }
 
             FormField("标题") {
@@ -296,6 +390,10 @@ struct NewClipSheet: View {
                         FormFeedback(text: warning)
                     }
                 }
+            }
+
+            if let draft {
+                bodyPreviewField(draft)
             }
 
             FormField("摘要") {
@@ -339,6 +437,51 @@ struct NewClipSheet: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    /// 正文预览：正常与已验证短帖默认折叠；疑似截断与仅摘要默认展开。
+    /// 外层内容区自己滚，底栏固定；预览最多排 20,000 字，长文不会把面板撑坏。
+    private func bodyPreviewField(_ draft: ClipDraft) -> some View {
+        let stats = ClipPreviewRules.stats(draft.body)
+        let expanded = bodyPreview.isExpanded
+        let text = ClipPreviewRules.previewText(draft.body, isExpanded: expanded)
+        let lineLimit: Int? = expanded ? nil : ClipPreviewRules.collapsedLineLimit
+        return FormField("正文预览") {
+            VStack(alignment: .leading, spacing: Tokens.Space.sm) {
+                HStack(alignment: .firstTextBaseline, spacing: Tokens.Space.sm) {
+                    Text(stats.label)
+                        .font(PanelFont.meta())
+                        .foregroundStyle(Tokens.ink2)
+                        .accessibilityIdentifier("clip-body-stats")
+                    Spacer(minLength: 0)
+                    Button(expanded ? "收起正文" : "展开正文") {
+                        bodyPreview.toggle()
+                    }
+                    .buttonStyle(.borderless)
+                    .font(FormTypography.detail)
+                    .foregroundStyle(Tokens.accent)
+                    .accessibilityLabel(expanded ? "收起正文预览" : "展开正文预览")
+                    .accessibilityIdentifier("clip-body-toggle")
+                }
+                Text(text)
+                    .font(PanelFont.text())
+                    .foregroundStyle(Tokens.ink)
+                    .textSelection(.enabled)
+                    .lineLimit(lineLimit)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(Tokens.Space.md)
+                    .background(Tokens.rail, in: RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous))
+                    .overlay(
+                        RoundedRectangle(cornerRadius: Tokens.Radius.row, style: .continuous)
+                            .strokeBorder(Tokens.hair, lineWidth: 1)
+                    )
+                    .accessibilityIdentifier("clip-body-preview")
+                if ClipPreviewRules.isPreviewClipped(draft.body, isExpanded: expanded) {
+                    FormNote(ClipPreviewRules.clippingNote)
+                        .accessibilityIdentifier("clip-body-clipping-note")
+                }
+            }
+        }
+    }
+
     private func contentEditor(_ label: String, text: Binding<String>, field: Field, height: CGFloat) -> some View {
         let isFocused = focusedField == field
         return TextEditor(text: text)
@@ -355,25 +498,36 @@ struct NewClipSheet: View {
         SheetActions {
             switch phase {
             case .input:
-                Button("取消") { dismiss() }
+                Button("取消") { cancelAndClose() }
                     .keyboardShortcut(.cancelAction)
-                Button(isPasteMode ? "整理正文" : "抓取并整理") { startImport() }
-                    .keyboardShortcut(.defaultAction)
-                    .formPrimaryAction()
-                    .disabled(!canIngest)
+                Button(input.isPasteMode ? (input.isSupplementing ? "补充并整理" : "整理正文") : "抓取并整理") {
+                    startImport()
+                }
+                .keyboardShortcut(.defaultAction)
+                .formPrimaryAction()
+                .disabled(!canIngest)
             case .working:
-                Button("取消") { dismiss() }
+                Button("取消") { cancelAndClose() }
                     .keyboardShortcut(.cancelAction)
             case .preview:
                 if isSaving { ProgressView("正在保存…").controlSize(.small) }
                 Button("返回") { returnToInput() }
                     .disabled(isSaving)
-                Button("仅保存正文") { Task { await save(useAI: false) } }
-                    .disabled(!hasPreviewTitle || isSaving)
-                Button("保存") { Task { await save(useAI: true) } }
-                    .keyboardShortcut(.defaultAction)
-                    .formPrimaryAction()
-                    .disabled(!hasPreviewTitle || isSaving)
+                if ClipPreviewRules.allowsAutoOrganize(bodyPreview.quality) {
+                    Button("仅保存正文") { Task { await save(keepPreviewMetadata: false) } }
+                        .disabled(!hasPreviewTitle || isSaving)
+                    Button("保存") { Task { await save(keepPreviewMetadata: true) } }
+                        .keyboardShortcut(.defaultAction)
+                        .formPrimaryAction()
+                        .disabled(!hasPreviewTitle || isSaving)
+                } else {
+                    // 截断与仅摘要已经跳过自动整理：不给「保存」暗示整理完成，
+                    // 保存时保留用户在预览里手动填写的摘要与标签。
+                    Button("保存当前内容") { Task { await save(keepPreviewMetadata: true) } }
+                        .keyboardShortcut(.defaultAction)
+                        .formPrimaryAction()
+                        .disabled(!hasPreviewTitle || isSaving)
+                }
             }
         }
     }
@@ -382,12 +536,7 @@ struct NewClipSheet: View {
         !previewTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var canIngest: Bool {
-        if isPasteMode {
-            return !pastedBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        }
-        return ClipURL.normalized(urlText) != nil
-    }
+    private var canIngest: Bool { input.canIngest }
 
     private func focusMountedField(_ field: Field) async {
         await Task.yield()
@@ -395,8 +544,26 @@ struct NewClipSheet: View {
         focusedField = field
     }
 
-    private func selectPasteMode(_ isPasteMode: Bool) {
-        self.isPasteMode = isPasteMode
+    private func selectPasteMode(_ paste: Bool) {
+        input.selectPasteMode(paste)
+        errorText = nil
+        fallbackNote = nil
+    }
+
+    /// 网址失败后明确切到粘贴补充：保留原网址与已填内容。
+    private func usePasteSupplement() {
+        guard input.beginPasteSupplement() else { return }
+        errorText = nil
+        fallbackNote = nil
+    }
+
+    /// 预览里发现截断或仅摘要时，也可补正文并保留原网址。
+    private func switchToPasteSupplement(from draft: ClipDraft) {
+        let pinned = ClipURL.normalized(input.urlText) != nil ? input.trimmedURL : draft.url
+        guard ClipURL.normalized(pinned) != nil else { return }
+        returnToInput()
+        input.urlText = pinned
+        guard input.beginPasteSupplement() else { return }
         errorText = nil
         fallbackNote = nil
     }
@@ -404,22 +571,29 @@ struct NewClipSheet: View {
     private func startImport() {
         guard phase == .input, canIngest else { return }
         Task {
-            if isPasteMode { await ingestPaste() } else { await ingestURL() }
+            if input.isPasteMode { await ingestPaste() } else { await ingestURL() }
         }
+    }
+
+    /// 取消关闭前先作废在跑的那一次，避免旧结果赶在视图消失前写回界面。
+    private func cancelAndClose() {
+        ingestGate.cancel()
+        dismiss()
     }
 
     /// 回输入态：作废在跑的那一次（返回、Esc 都会走到）。
     private func returnToInput() {
         errorText = nil
-        ingestToken &+= 1
+        ingestGate.cancel()
         phase = .input
     }
 
     // MARK: - 流程
 
     private func ingestURL() async {
-        let raw = urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        let raw = input.trimmedURL
         guard phase == .input, ClipURL.normalized(raw) != nil else { return }
+        let token = ingestGate.begin()
         duplicateHint = nil
         if let existing = app.existingClip(forURL: raw) {
             duplicateHint = "这个地址已经剪藏过：《\(existing.title)》"
@@ -431,10 +605,7 @@ struct NewClipSheet: View {
         let settings = app.clipSettings
         let render = app.clipWebRender
         let fetch = app.clipStaticFetch
-        ingestToken &+= 1
-        let token = ingestToken
         do {
-            phase = .working("正在抓取网页…")
             let outcome = try await ClipPageFetch.load(
                 raw: raw,
                 settings: settings,
@@ -442,21 +613,23 @@ struct NewClipSheet: View {
                 fetch: fetch
             )
             // 面板已经取消、重开或又开始了新的一次：旧结果不许覆盖新状态。
-            guard token == ingestToken, phase != .input else { return }
+            guard ingestGate.isCurrent(token), phase != .input else { return }
             var value = outcome.ingest.draft
+            let quality = outcome.ingest.quality
             warnings += outcome.ingest.warnings
             warnings += outcome.warnings
             // 原页快照随草稿交给保存链路（听 `saveSnapshots`）。PDF 与粘贴没有快照。
             value.snapshotHTML = outcome.snapshotHTML
             phase = .working("正在抽取正文…")
-            if let warning = ClipIngest.shortBodyWarning(value.body) {
+            if ClipPreviewRules.showsShortBodyWarning(quality),
+               let warning = ClipIngest.shortBodyWarning(value.body) {
                 warnings.append(warning)
             }
-            value = await polish(value, settings: settings)
-            guard token == ingestToken, phase != .input else { return }
-            presentPreview(value)
+            value = await polish(value, settings: settings, quality: quality)
+            guard ingestGate.isCurrent(token), phase != .input else { return }
+            presentPreview(value, quality: quality)
         } catch {
-            guard token == ingestToken, phase != .input else { return }
+            guard ingestGate.isCurrent(token) else { return }
             handleImportFailure(
                 error,
                 fallbackTitle: ClipIngest.pdfFileName(for: URL(string: raw) ?? URL(fileURLWithPath: "."))
@@ -466,10 +639,14 @@ struct NewClipSheet: View {
 
     private func ingestPaste() async {
         guard phase == .input, canIngest else { return }
+        let body = input.pastedBody
+        let title = input.pastedTitle
+        let pastedURL = input.pastedDraftURL
         errorText = nil
         warnings = []
+        let token = ingestGate.begin()
         do {
-            var value = try ClipIngest.draft(fromText: pastedBody, title: pastedTitle)
+            var value = try ClipIngest.draft(fromText: body, title: title, url: pastedURL)
             // 粘贴正文没有网页原版：不带快照，也不伪造一份。
             value.snapshotHTML = nil
             if let existing = app.existingClip(forBody: value.body) {
@@ -477,23 +654,26 @@ struct NewClipSheet: View {
             }
             phase = .working("正在整理…")
             value = await polish(value, settings: app.clipSettings)
+            guard ingestGate.isCurrent(token), phase != .input else { return }
             presentPreview(value)
         } catch {
+            guard ingestGate.isCurrent(token) else { return }
             errorText = error.localizedDescription
             phase = .input
         }
     }
 
     private func ingestFile() async {
-        guard phase == .input, let pickedFile else { return }
+        guard phase == .input, let file = pickedFile else { return }
+        errorText = nil
+        fallbackNote = nil
+        warnings = []
+        let token = ingestGate.begin()
         do {
-            errorText = nil
-            fallbackNote = nil
-            warnings = []
-            phase = .working(pickedFile.pathExtension.lowercased() == "pdf"
+            phase = .working(file.pathExtension.lowercased() == "pdf"
                 ? "正在抽取 PDF 文字…"
                 : "正在整理…")
-            let outcome = try ClipIngest.outcome(fromFile: pickedFile)
+            let outcome = try ClipIngest.outcome(fromFile: file)
             var value = outcome.draft
             // 导入的文件没有网页原版（HTML 文件也没有）：不带快照。
             value.snapshotHTML = nil
@@ -502,11 +682,13 @@ struct NewClipSheet: View {
                 warnings.append("内容与已剪藏的《\(existing.title)》相同，仍然可以再存一份。")
             }
             value = await polish(value, settings: app.clipSettings)
+            guard ingestGate.isCurrent(token), phase != .input else { return }
             presentPreview(value)
         } catch {
+            guard ingestGate.isCurrent(token) else { return }
             handleImportFailure(
                 error,
-                fallbackTitle: pickedFile.deletingPathExtension().lastPathComponent
+                fallbackTitle: file.deletingPathExtension().lastPathComponent
             )
         }
     }
@@ -518,9 +700,9 @@ struct NewClipSheet: View {
         guard let pdfError = error as? ClipPDFImport.PDFError else { return }
         switch pdfError {
         case .scanned, .encrypted:
-            isPasteMode = true
-            if pastedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                pastedTitle = fallbackTitle
+            input.selectPasteMode(true)
+            if input.pastedTitle.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                input.pastedTitle = fallbackTitle
             }
             fallbackNote = "已切到粘贴框。把 PDF 里的正文粘进来，后面的整理和保存不变。"
         case .unreadable, .tooLarge, .tooLargeDownload, .empty:
@@ -529,12 +711,19 @@ struct NewClipSheet: View {
     }
 
     /// 调模型并落到最终草稿。模型不可用或失败时保留正文，标待整理。
-    private func polish(_ draft: ClipDraft, settings: ClipSettings) async -> ClipDraft {
+    /// 疑似截断与仅摘要不自动调用模型，只走无建议的收尾。
+    private func polish(
+        _ draft: ClipDraft,
+        settings: ClipSettings,
+        quality: ClipContentQuality = .normal
+    ) async -> ClipDraft {
         var value = draft
         var suggestion: ClipSuggestion?
         var aiWarnings: [String] = []
+        let canAutoOrganize = ClipPreviewRules.allowsAutoOrganize(quality)
+        let provider: (config: ProviderConfig, key: String)? = canAutoOrganize ? app.clipProvider() : nil
 
-        if settings.autoSummarize, let provider = app.clipProvider() {
+        if canAutoOrganize, settings.autoSummarize, let provider {
             phase = .working("正在整理标题、摘要与标签…")
             let request = ClipAIRequest(
                 sourceTitle: draft.sourceTitle,
@@ -551,7 +740,7 @@ struct NewClipSheet: View {
             case .failure(let error):
                 aiWarnings.append("整理失败：\(error.message)。正文仍可保存。")
             }
-        } else if settings.autoSummarize {
+        } else if canAutoOrganize, settings.autoSummarize {
             aiWarnings.append("未配置模型，正文先保存，摘要可稍后补。")
         }
 
@@ -560,7 +749,7 @@ struct NewClipSheet: View {
             suggestion: suggestion,
             settings: settings,
             existingTags: app.clipTagCandidates(),
-            providerAvailable: app.clipProvider() != nil,
+            providerAvailable: provider != nil,
             isTaken: { app.clipTitleTaken($0) }
         )
         value = finalized.draft
@@ -568,23 +757,25 @@ struct NewClipSheet: View {
         return value
     }
 
-    private func presentPreview(_ draft: ClipDraft) {
+    private func presentPreview(_ draft: ClipDraft, quality: ClipContentQuality = .normal) {
         self.draft = draft
         previewTitle = draft.title
         previewSummary = draft.summary
         previewTags = draft.tags
+        bodyPreview = ClipBodyPreviewState(quality: quality)
         phase = .preview
     }
     /// 保存。`saveClip` 会先把正文里的远程图片落到本地 vault，所以是异步的。
-    private func save(useAI: Bool) async {
+    /// `keepPreviewMetadata` 为 false 是「仅保存正文」：清空摘要、标签并标待整理。
+    private func save(keepPreviewMetadata: Bool) async {
         guard phase == .preview, !isSaving, hasPreviewTitle, var draft else { return }
         isSaving = true
         errorText = nil
         defer { isSaving = false }
         draft.title = previewTitle.trimmingCharacters(in: .whitespacesAndNewlines)
-        draft.summary = useAI ? previewSummary : ""
-        draft.tags = useAI ? previewTags : []
-        if !useAI { draft.aiState = .pending }
+        draft.summary = keepPreviewMetadata ? previewSummary : ""
+        draft.tags = keepPreviewMetadata ? previewTags : []
+        if !keepPreviewMetadata { draft.aiState = .pending }
         do {
             _ = try await app.saveClip(draft)
             dismiss()
@@ -619,7 +810,7 @@ struct NewClipSheet: View {
         panel.canChooseDirectories = false
         guard panel.runModal() == .OK, let url = panel.url else { return }
         pickedFile = url
-        isPasteMode = false
+        input.selectPasteMode(false)
         Task { await ingestFile() }
     }
 
@@ -636,7 +827,7 @@ struct NewClipSheet: View {
                     Task { @MainActor in
                         guard phase == .input else { return }
                         pickedFile = url
-                        isPasteMode = false
+                        input.selectPasteMode(false)
                         await ingestFile()
                     }
                 }
@@ -647,8 +838,8 @@ struct NewClipSheet: View {
                     guard let url else { return }
                     Task { @MainActor in
                         guard phase == .input else { return }
-                        urlText = url.absoluteString
-                        isPasteMode = false
+                        input.urlText = url.absoluteString
+                        input.selectPasteMode(false)
                         await ingestURL()
                     }
                 }
@@ -660,12 +851,12 @@ struct NewClipSheet: View {
                     Task { @MainActor in
                         guard phase == .input else { return }
                         if ClipURL.normalized(text) != nil {
-                            urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
-                            isPasteMode = false
+                            input.urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
+                            input.selectPasteMode(false)
                             await ingestURL()
                         } else {
-                            pastedBody = text
-                            isPasteMode = true
+                            input.pastedBody = text
+                            input.selectPasteMode(true)
                         }
                     }
                 }
