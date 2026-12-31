@@ -7689,7 +7689,11 @@ enum DebugCapture {
                     for snapshot in snapshots {
                         guard let image = await webSnapshotImage(of: snapshot),
                               let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
-                        let rect = snapshot.convert(snapshot.bounds, to: view)
+                        var rect = snapshot.convert(snapshot.bounds, to: view)
+                        // SwiftUI 宿主视图多为 flipped：NSView 坐标从顶往下，CGContext 从底往上。
+                        if view.isFlipped {
+                            rect.origin.y = bounds.height - rect.origin.y - rect.height
+                        }
                         ctx.draw(cg, in: CGRect(
                             x: rect.minX * scaleX, y: rect.minY * scaleY,
                             width: rect.width * scaleX, height: rect.height * scaleY
