@@ -441,4 +441,136 @@ final class Issue115ConflictResolutionTests: XCTestCase {
         XCTAssertTrue(resolved.conflicts.isEmpty, resolved.conflicts.joined(separator: " / "))
         XCTAssertTrue(resolved.pushed, resolved.summary)
     }
+
+    // MARK: - 未落盘草稿 / 同步中：不能覆盖
+
+    func testApplyConflictResolutionRejectsWhileSyncingAndWithUnsavedDraft() async throws {
+        let remote = try makeBareRepo()
+        let (_, b, noteID, conflict, app) = try makeConflict(remote: remote)
+        let merged = "a\nA 改 + B 改\nc\n"
+
+        // 同步进行中：拒绝，不动正文。
+        app.syncNow()
+        XCTAssertTrue(app.isSyncing, "同步已经开始")
+        let busyError = app.applyConflictResolution(conflict, body: merged)
+        XCTAssertNotNil(busyError, "正在同步时不能采用结果")
+        XCTAssertEqual(try b.repo.note(id: noteID)?.body, "a\nB 改\nc\n", "同步中拒绝时正文不动")
+        await waitUntil("同步结束") { !app.isSyncing && app.isSyncPaused }
+        XCTAssertEqual(app.syncConflicts.count, 1)
+
+        // 编辑器敲了字、500 ms 防抖还没到：草稿只在内存里，采用结果要拒绝且不冲掉草稿。
+        app.select(noteID)
+        XCTAssertEqual(app.current?.id, noteID)
+        let draft = "a\nB 刚敲的草稿\nc\n"
+        app.bodyDidChange(draft)
+        XCTAssertEqual(app.current?.body, draft)
+        XCTAssertNotEqual(app.lastSavedBody, draft, "防抖未到，库里还是旧正文")
+        let headBefore = try git(at: b.vault, ["rev-parse", "HEAD"])
+        let draftError = app.applyConflictResolution(conflict, body: merged)
+        XCTAssertNotNil(draftError, "还有没落盘的草稿时不能采用结果")
+        XCTAssertEqual(app.current?.body, draft, "草稿不能被冲掉")
+        XCTAssertEqual(try b.repo.note(id: noteID)?.body, "a\nB 改\nc\n", "库里正文未被覆盖")
+        XCTAssertEqual(app.syncConflicts.count, 1, "被拒绝不能误清冲突")
+        XCTAssertEqual(try git(at: b.vault, ["rev-parse", "HEAD"]), headBefore, "被拒绝不能产生提交")
+
+        // 草稿落库后，这份旧面板的 ours 已经过期：仍拒绝，草稿保留；重新同步拿最新冲突才可采纳。
+        XCTAssertTrue(app.flushPendingSave())
+        let staleError = app.applyConflictResolution(conflict, body: merged)
+        XCTAssertNotNil(staleError, "旧面板不能覆盖已落库的草稿")
+        XCTAssertEqual(try b.repo.note(id: noteID)?.body, draft)
+        XCTAssertEqual(app.syncConflicts.count, 1)
+
+        let report = try b.sync.sync()
+        XCTAssertEqual(report.conflicts.count, 1, "普通编辑后继续阻断")
+        let latest = try XCTUnwrap(b.sync.lastConflicts.first)
+        app.debugSetConflicts([latest])
+        let mergedDraft = "a\nA 改 + B 刚敲的草稿\nc\n"
+        XCTAssertNil(app.applyConflictResolution(latest, body: mergedDraft), "按最新冲突才能采用")
+        XCTAssertEqual(app.current?.body, mergedDraft, "采用后当前笔记换成合并结果")
+        XCTAssertTrue(app.syncConflicts.isEmpty)
+        await waitUntil("后台提交完成") {
+            ((try? self.git(at: b.vault, ["log", "-1", "--oneline"])) ?? "").contains("resolve:")
+        }
+    }
+
+    // MARK: - 同步抛错时保留已知冲突
+
+    func testFailedSyncDoesNotClearKnownConflicts() async throws {
+        let remote = try makeBareRepo()
+        let a = try makeDevice("fail-a", remote: remote)
+        let b = try makeDevice("fail-b", remote: remote)
+        let note = try a.repo.create(title: "失败不清冲突")
+        try editBody(a, id: note.id, body: "a\nb\nc\n")
+        _ = try a.sync.sync()
+        _ = try b.sync.sync()
+        try editBody(a, id: note.id, body: "a\nA 改\nc\n")
+        _ = try a.sync.sync()
+        try editBody(b, id: note.id, body: "a\nB 改\nc\n")
+
+        let app = AppState(repo: b.repo, appearance: AppearanceSettings())
+        app.debugSetSyncSettings(b.settings)
+        app.syncNow()
+        await waitUntil("同步因冲突暂停") { !app.isSyncing && app.isSyncPaused }
+        let known = app.syncBlockers
+        XCTAssertEqual(known.count, 1, "\(known)")
+        XCTAssertEqual(app.syncSettings.lastSyncedAt, 0)
+
+        // 远端地址换成一个不存在的位置：fetch 抛错，这次算不出任何新阻断。
+        var broken = b.settings
+        broken.remoteURL = root.appendingPathComponent("missing-remote.git").path
+        app.debugSetSyncSettings(broken)
+        app.syncNow()
+        await waitUntil("失败结束") { !app.isSyncing && app.syncStatusLine.hasPrefix("同步失败") }
+        XCTAssertEqual(app.syncBlockers, known, "同步抛错且没算出新阻断时不能清掉已知冲突")
+        XCTAssertFalse(app.syncConflicts.isEmpty, "冲突仍在面板里")
+        XCTAssertEqual(app.syncSettings.lastSyncedAt, 0, "失败也不推进成功时间")
+        XCTAssertTrue(app.isSyncPaused)
+    }
+
+    // MARK: - 后台导出 / 提交：失败不提交，且与同步串行
+
+    func testApplyConflictResolutionExportFailureSkipsCommitAndReports() async throws {
+        let remote = try makeBareRepo("remote-export-fail")
+        let (_, b, noteID, conflict, app) = try makeConflict(remote: remote)
+        // 导出会在 vault 根下建 `ai/` 目录：先用同名文件占位，让 exportAll 抛错。
+        let aiDir = b.vault.appendingPathComponent(VaultFormat.aiDir)
+        if FileManager.default.fileExists(atPath: aiDir.path) {
+            try FileManager.default.removeItem(at: aiDir)
+        }
+        try Data("占位".utf8).write(to: aiDir, options: .atomic)
+        let headBefore = try git(at: b.vault, ["rev-parse", "HEAD"])
+
+        let merged = "a\nA 改 + B 改\nc\n"
+        XCTAssertNil(app.applyConflictResolution(conflict, body: merged), "确认本身成功，失败在导出")
+        await waitUntil("导出失败提示") { app.statusMessage?.contains("导出失败") == true }
+        XCTAssertEqual(try git(at: b.vault, ["rev-parse", "HEAD"]), headBefore, "导出失败不能提交")
+        let log = try git(at: b.vault, ["log", "-1", "--oneline"])
+        XCTAssertFalse(log.contains("resolve:"), "导出失败不能产生解决提交：\(log)")
+        XCTAssertEqual(try b.repo.note(id: noteID)?.body, merged, "合并结果留在本机")
+        XCTAssertTrue(app.syncConflicts.isEmpty, "确认已生效，不回到暂停")
+    }
+
+    func testAdoptThenImmediateSyncIsSerializedAndPushes() async throws {
+        let remote = try makeBareRepo("remote-serial")
+        let (_, b, noteID, conflict, app) = try makeConflict(remote: remote)
+        let merged = "a\nA 改 + B 改\nc\n"
+
+        // 采用结果后不等后台提交，立刻手动同步：两处 vault 操作必须串行。
+        XCTAssertNil(app.applyConflictResolution(conflict, body: merged))
+        app.syncNow()
+        await waitUntil("手动同步结束") { !app.isSyncing && !app.isSyncPaused }
+        let log = try git(at: b.vault, ["log", "--oneline", "-3"])
+        XCTAssertTrue(log.contains("resolve:"), "解决提交要在：\(log)")
+        XCTAssertEqual(
+            try git(at: b.vault, ["status", "--porcelain"]).trimmingCharacters(in: .whitespacesAndNewlines),
+            "", "工作区要干净"
+        )
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: b.vault.appendingPathComponent(".git/index.lock").path),
+            "不能留下 index.lock"
+        )
+        XCTAssertEqual(try remoteBody(remote, noteID: noteID), merged, "合并结果要推到远端")
+        XCTAssertTrue(app.syncBlockers.isEmpty)
+        XCTAssertGreaterThan(app.syncSettings.lastSyncedAt, 0)
+    }
 }

@@ -870,11 +870,12 @@ final class VaultSync {
 
     // MARK: - 明确的冲突解决确认（供 AppState 在“采用结果”后接线）
 
-    /// 记录一次显式的笔记冲突解决。必须在写入合并结果后调用。
-    /// 只接受与当前待处理冲突的本地/远端版本一致的 `VaultConflict`，并绑定刚保存的 `resolvedBody`。
-    @discardableResult
-    func acknowledgeConflictResolution(_ conflict: VaultConflict, resolvedBody: String) throws -> Bool {
-        var pending = try loadPendingConflicts()
+    /// 只核对不写盘：这份冲突仍是待处理冲突里的那一份（本机 / 远端版本都对得上），
+    /// 且当前本机笔记正文正好是 `currentBody`。
+    ///
+    /// `applyConflictResolution` 写库前先问它：过期面板 / 远端又改过在这里就拦住，不动正文。
+    func validateConflictResolution(_ conflict: VaultConflict, currentBody: String) throws -> Bool {
+        let pending = try loadPendingConflicts()
         let key = "note:\(conflict.noteId)"
         guard let entry = pending[key] else { return false }
         guard let localNote = entry.local.flatMap({ String(data: $0, encoding: .utf8) })
@@ -891,7 +892,21 @@ final class VaultSync {
         }
         guard remoteBody == conflict.theirs else { return false }
         guard let current = try vaultNotesForResolution().first(where: { $0.id == conflict.noteId }),
-              current.body == resolvedBody else { return false }
+              current.body == currentBody else { return false }
+        return true
+    }
+
+    /// 记录一次显式的笔记冲突解决。必须在写入合并结果后调用。
+    /// 只接受与当前待处理冲突的本地/远端版本一致的 `VaultConflict`，并绑定刚保存的 `resolvedBody`。
+    @discardableResult
+    func acknowledgeConflictResolution(_ conflict: VaultConflict, resolvedBody: String) throws -> Bool {
+        guard try validateConflictResolution(conflict, currentBody: resolvedBody) else { return false }
+        var pending = try loadPendingConflicts()
+        let key = "note:\(conflict.noteId)"
+        guard let entry = pending[key],
+              let current = try vaultNotesForResolution().first(where: { $0.id == conflict.noteId }) else {
+            return false
+        }
         pending[key] = SyncPendingConflict(
             local: entry.local, remote: entry.remote,
             resolvedLocal: Data(VaultFormat.encode(current).utf8), resolvedDeleted: false
