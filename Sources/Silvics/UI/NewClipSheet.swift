@@ -37,6 +37,11 @@ struct NewClipSheet: View {
     @State private var fallbackNote: String?
     /// 正在抓取的那一次。取消或重开时作废：旧结果回来发现不是自己就不写界面。
     @State private var ingestGate = ClipIngestGate()
+    /// 在跑的那一次抓取/抽取的 Task 句柄：取消、关闭或重开时真正取消请求，不只作废结果。
+    /// 保存任务不登记在这里：保存成功后 `dismiss()` 触发 `onDisappear`，登记会被误取消。
+    @State private var ingestTasks = ClipIngestTaskRunner()
+    /// 面板已关闭：拖放回调晚到时不许可再开始抓取。
+    @State private var isClosed = false
     /// 正在往上拖东西。
     @State private var isDropTargeted = false
 
@@ -77,8 +82,11 @@ struct NewClipSheet: View {
         }
         .interactiveDismissDisabled(phase == .preview)
         .onDisappear {
-            // 面板关了：在跑的那一次结果不再写界面。
+            // 面板关了：作废并真正取消在跑的那一次，旧请求不再抓取或写回界面。
+            // 保存任务不经过 `ingestTasks`，这里不会把保存误取消。
+            isClosed = true
             ingestGate.cancel()
+            ingestTasks.cancel()
         }
         .onExitCommand {
             if phase == .preview {
@@ -88,6 +96,7 @@ struct NewClipSheet: View {
             }
         }
         .onAppear {
+            isClosed = false
             #if DEBUG
             applyDebugStateIfRequested()
             #endif
@@ -127,14 +136,14 @@ struct NewClipSheet: View {
             let url = URL(fileURLWithPath: path)
             pickedFile = url
             input.selectPasteMode(false)
-            Task { await ingestFile() }
+            launchIngest { await ingestFile() }
             return
         }
         // `SILVICS_CLIP_URL=<地址>`：走真实抓取，用来验证「网址直连 PDF」。
         if let raw = env["SILVICS_CLIP_URL"], !raw.isEmpty {
             input.urlText = raw
             input.selectPasteMode(false)
-            Task { await ingestURL() }
+            launchIngest { await ingestURL() }
             return
         }
         // `SILVICS_CLIP_PASTE=<文件路径或纯文本>`：填进「粘贴正文」，用来截长正文与图片落盘。
@@ -208,7 +217,11 @@ struct NewClipSheet: View {
                 presentPreview(value, quality: .summaryOnly)
             case "error":
                 input.urlText = "https://example.com/posts/example"
-                errorText = ClipFetchError.http(403).errorDescription
+                // `onChange(of: input.urlText)` 会把 `errorText` 清掉：等这一轮状态落定后再摆错误提示，
+                // 截图里才是真实失败态的「保留原网址 + 错误 + 重试 / 改用粘贴补充」。
+                Task { @MainActor in
+                    errorText = ClipFetchError.http(403).errorDescription
+                }
             case "paste-supplement":
                 input.urlText = "https://example.com/posts/example"
                 _ = input.beginPasteSupplement()
@@ -569,22 +582,32 @@ struct NewClipSheet: View {
     }
 
     private func startImport() {
-        guard phase == .input, canIngest else { return }
-        Task {
+        guard phase == .input, canIngest, !isClosed else { return }
+        launchIngest {
             if input.isPasteMode { await ingestPaste() } else { await ingestURL() }
         }
     }
 
-    /// 取消关闭前先作废在跑的那一次，避免旧结果赶在视图消失前写回界面。
+    /// 启动一次抓取/抽取并登记 Task 句柄：取消、关闭或重开时真的停止请求。
+    /// 上一次还在跑就先取消（新一次会自己 `ingestGate.begin()`）。
+    private func launchIngest(_ operation: @escaping @MainActor () async -> Void) {
+        guard !isClosed else { return }
+        ingestTasks.launch(operation)
+    }
+
+    /// 取消关闭前先作废并取消在跑的那一次，避免旧请求继续抓取或赶在视图消失前写回界面。
     private func cancelAndClose() {
+        isClosed = true
         ingestGate.cancel()
+        ingestTasks.cancel()
         dismiss()
     }
 
-    /// 回输入态：作废在跑的那一次（返回、Esc 都会走到）。
+    /// 回输入态：作废并取消在跑的那一次（返回、Esc 都会走到）。
     private func returnToInput() {
         errorText = nil
         ingestGate.cancel()
+        ingestTasks.cancel()
         phase = .input
     }
 
@@ -592,7 +615,7 @@ struct NewClipSheet: View {
 
     private func ingestURL() async {
         let raw = input.trimmedURL
-        guard phase == .input, ClipURL.normalized(raw) != nil else { return }
+        guard phase == .input, !isClosed, ClipURL.normalized(raw) != nil else { return }
         let token = ingestGate.begin()
         duplicateHint = nil
         if let existing = app.existingClip(forURL: raw) {
@@ -625,7 +648,7 @@ struct NewClipSheet: View {
                let warning = ClipIngest.shortBodyWarning(value.body) {
                 warnings.append(warning)
             }
-            value = await polish(value, settings: settings, quality: quality)
+            value = await polish(value, settings: settings, quality: quality, token: token)
             guard ingestGate.isCurrent(token), phase != .input else { return }
             presentPreview(value, quality: quality)
         } catch {
@@ -638,7 +661,7 @@ struct NewClipSheet: View {
     }
 
     private func ingestPaste() async {
-        guard phase == .input, canIngest else { return }
+        guard phase == .input, !isClosed, canIngest else { return }
         let body = input.pastedBody
         let title = input.pastedTitle
         let pastedURL = input.pastedDraftURL
@@ -653,7 +676,7 @@ struct NewClipSheet: View {
                 warnings.append("内容与已剪藏的《\(existing.title)》相同，仍然可以再存一份。")
             }
             phase = .working("正在整理…")
-            value = await polish(value, settings: app.clipSettings)
+            value = await polish(value, settings: app.clipSettings, token: token)
             guard ingestGate.isCurrent(token), phase != .input else { return }
             presentPreview(value)
         } catch {
@@ -664,7 +687,7 @@ struct NewClipSheet: View {
     }
 
     private func ingestFile() async {
-        guard phase == .input, let file = pickedFile else { return }
+        guard phase == .input, !isClosed, let file = pickedFile else { return }
         errorText = nil
         fallbackNote = nil
         warnings = []
@@ -681,7 +704,7 @@ struct NewClipSheet: View {
             if let existing = app.existingClip(forBody: value.body) {
                 warnings.append("内容与已剪藏的《\(existing.title)》相同，仍然可以再存一份。")
             }
-            value = await polish(value, settings: app.clipSettings)
+            value = await polish(value, settings: app.clipSettings, token: token)
             guard ingestGate.isCurrent(token), phase != .input else { return }
             presentPreview(value)
         } catch {
@@ -712,18 +735,24 @@ struct NewClipSheet: View {
 
     /// 调模型并落到最终草稿。模型不可用或失败时保留正文，标待整理。
     /// 疑似截断与仅摘要不自动调用模型，只走无建议的收尾。
+    /// 取消关闭、返回或重开之后（`Task.isCancelled` 或代次已作废）不再写提示、不再收尾。
     private func polish(
         _ draft: ClipDraft,
         settings: ClipSettings,
-        quality: ClipContentQuality = .normal
+        quality: ClipContentQuality = .normal,
+        token: Int? = nil
     ) async -> ClipDraft {
         var value = draft
         var suggestion: ClipSuggestion?
         var aiWarnings: [String] = []
         let canAutoOrganize = ClipPreviewRules.allowsAutoOrganize(quality)
         let provider: (config: ProviderConfig, key: String)? = canAutoOrganize ? app.clipProvider() : nil
+        let isStale: () -> Bool = {
+            Task.isCancelled || (token.map { !ingestGate.isCurrent($0) } ?? false)
+        }
 
         if canAutoOrganize, settings.autoSummarize, let provider {
+            guard !isStale() else { return draft }
             phase = .working("正在整理标题、摘要与标签…")
             let request = ClipAIRequest(
                 sourceTitle: draft.sourceTitle,
@@ -734,15 +763,19 @@ struct NewClipSheet: View {
                 tagCount: settings.targetTagCount,
                 titleStrategy: settings.titleStrategy
             )
-            switch await ClipAIService.run(config: provider.config, key: provider.key, request: request) {
-            case .success(let result):
-                suggestion = result
+            let result = await ClipAIService.run(config: provider.config, key: provider.key, request: request)
+            // 面板已取消、返回或又开始了新的一次：旧请求不写 warning、不进收尾。
+            guard !isStale() else { return draft }
+            switch result {
+            case .success(let picked):
+                suggestion = picked
             case .failure(let error):
                 aiWarnings.append("整理失败：\(error.message)。正文仍可保存。")
             }
         } else if canAutoOrganize, settings.autoSummarize {
             aiWarnings.append("未配置模型，正文先保存，摘要可稍后补。")
         }
+        guard !isStale() else { return draft }
 
         let finalized = ClipAIService.finalize(
             draft: value,
@@ -767,6 +800,8 @@ struct NewClipSheet: View {
     }
     /// 保存。`saveClip` 会先把正文里的远程图片落到本地 vault，所以是异步的。
     /// `keepPreviewMetadata` 为 false 是「仅保存正文」：清空摘要、标签并标待整理。
+    /// 保存任务故意不登记进 `ingestTasks`：保存成功会 `dismiss()` → `onDisappear`，
+    /// 登记进去就会被取消。
     private func save(keepPreviewMetadata: Bool) async {
         guard phase == .preview, !isSaving, hasPreviewTitle, var draft else { return }
         isSaving = true
@@ -811,7 +846,7 @@ struct NewClipSheet: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         pickedFile = url
         input.selectPasteMode(false)
-        Task { await ingestFile() }
+        launchIngest { await ingestFile() }
     }
 
     /// 拖进来：文件走文件流程，网址走网址流程，长文本直接进粘贴框。
@@ -825,10 +860,10 @@ struct NewClipSheet: View {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url, !url.hasDirectoryPath else { return }
                     Task { @MainActor in
-                        guard phase == .input else { return }
+                        guard phase == .input, !isClosed else { return }
                         pickedFile = url
                         input.selectPasteMode(false)
-                        await ingestFile()
+                        launchIngest { await ingestFile() }
                     }
                 }
                 return true
@@ -837,10 +872,10 @@ struct NewClipSheet: View {
                 _ = provider.loadObject(ofClass: URL.self) { url, _ in
                     guard let url else { return }
                     Task { @MainActor in
-                        guard phase == .input else { return }
+                        guard phase == .input, !isClosed else { return }
                         input.urlText = url.absoluteString
                         input.selectPasteMode(false)
-                        await ingestURL()
+                        launchIngest { await ingestURL() }
                     }
                 }
                 return true
@@ -849,11 +884,11 @@ struct NewClipSheet: View {
                 _ = provider.loadObject(ofClass: NSString.self) { value, _ in
                     guard let text = value as? String else { return }
                     Task { @MainActor in
-                        guard phase == .input else { return }
+                        guard phase == .input, !isClosed else { return }
                         if ClipURL.normalized(text) != nil {
                             input.urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
                             input.selectPasteMode(false)
-                            await ingestURL()
+                            launchIngest { await ingestURL() }
                         } else {
                             input.pastedBody = text
                             input.selectPasteMode(true)

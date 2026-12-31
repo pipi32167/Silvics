@@ -70,6 +70,34 @@ struct ClipIngestGate: Equatable {
     }
 }
 
+/// 在跑的抓取/抽取任务句柄。
+///
+/// 为什么不是只靠 `ClipIngestGate`：作废代次只让旧结果写不回界面，请求本身还在跑；
+/// 取消关闭、返回输入态或开始新一次时必须真的 `cancel()` 在跑的 Task，
+/// 让 `ClipPageFetch` / `ClipWebCapture` 停下加载、不再探测静态页。
+/// 保存任务**不**登记在这里：面板保存成功后 `dismiss()` 会触发 `onDisappear`，
+/// 登记进去就会被连带取消。
+final class ClipIngestTaskRunner {
+    private var task: Task<Void, Never>?
+
+    /// 启动一次抓取/抽取并留下句柄；上一次还在跑就先取消它。
+    @discardableResult
+    func launch(_ operation: @escaping @MainActor () async -> Void) -> Task<Void, Never> {
+        task?.cancel()
+        let started = Task { @MainActor in
+            await operation()
+        }
+        task = started
+        return started
+    }
+
+    /// 取消在跑的那一次（取消关闭、返回输入态、面板消失）。
+    func cancel() {
+        task?.cancel()
+        task = nil
+    }
+}
+
 /// 正文预览的展开状态。初始化时按质量定默认：正常与短帖折叠，异常展开。
 struct ClipBodyPreviewState: Equatable {
     var quality: ClipContentQuality
