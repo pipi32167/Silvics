@@ -332,6 +332,209 @@ final class Issue115ReaderTests: XCTestCase {
         XCTAssertEqual(text, escapeBody)
     }
 
+    /// 相邻两段都含转义：光标从第一段移到第二段时，第一段的 `\` 要藏回去、第二段的要露出来。
+    func testCaretBetweenAdjacentEscapeParagraphsSwapsVisibleBackslashes() throws {
+        let body = """
+        \\[1\\] 第一条脚注
+        \\[2\\] 第二条脚注
+        普通段落
+        """
+        let clip = try makeClip(body: body)
+        let hosted = try hostClipReader(note: clip, mode: .reader, editing: true)
+        let textView = hosted.textView
+        hosted.window.makeFirstResponder(textView)
+        let ns = textView.string as NSString
+        XCTAssertEqual(textView.string, body, "正文一字不改")
+
+        let first = ns.range(of: "\\[1\\]").location
+        let second = ns.range(of: "\\[2\\]").location
+        XCTAssertNotEqual(first, NSNotFound)
+        XCTAssertNotEqual(second, NSNotFound)
+
+        textView.setSelectedRange(NSRange(location: first + 1, length: 0))
+        pump(0.2)
+        XCTAssertTrue(isVisible(textView, at: first), "光标在第一段：第一段的反斜杠要露出来")
+        XCTAssertTrue(isVisible(textView, at: first + 3))
+        XCTAssertTrue(isZeroWidthHidden(textView, at: second), "光标不在第二段：第二段的反斜杠要藏起来")
+        XCTAssertTrue(isZeroWidthHidden(textView, at: second + 3))
+
+        // 两段都含转义：进 / 出布尔值不变，但落脚的那一组标记换了，必须重排。
+        textView.setSelectedRange(NSRange(location: second + 1, length: 0))
+        pump(0.2)
+        XCTAssertTrue(isVisible(textView, at: second), "光标移到第二段：第二段的反斜杠要露出来")
+        XCTAssertTrue(isVisible(textView, at: second + 3))
+        XCTAssertTrue(isZeroWidthHidden(textView, at: first), "光标离开第一段：第一段的反斜杠要重新藏起来")
+        XCTAssertTrue(isZeroWidthHidden(textView, at: first + 3))
+        XCTAssertEqual(textView.string, body, "移动光标不改正文")
+    }
+
+    /// 自绘换行表按显示字符绘制与量宽，并保留 UTF-16 源映射。
+    func testWrappedTableHidesEscapesAndKeepsSourceMapping() throws {
+        let body = """
+        | 编号 | 说明 |
+        | --- | --- |
+        | \\[1\\] | 正文 |
+        | 甲 | \\*重点\\* |
+        """
+        let clip = try makeClip(body: body)
+        let hosted = try hostClipReader(note: clip, mode: .reader)
+        let textView = hosted.textView
+        XCTAssertEqual(textView.string, body, "正文一字不改")
+
+        let entry = try XCTUnwrap(textView.wrappedTables.first, "渲染态应有一张自绘换行表")
+        let table = entry.table
+        XCTAssertEqual(table.rows.count, 3, "表头 + 两行数据")
+        let cell = try XCTUnwrap(table.rows[1].cells.first)
+        XCTAssertEqual(cell.text, "[1]", "自绘表格按显示字符画：隐藏转义反斜杠")
+        let line = try XCTUnwrap(cell.lines.first)
+        XCTAssertEqual(line.range, NSRange(location: 0, length: 3), "视觉行区间落在显示文本上")
+        XCTAssertEqual(
+            line.sourceRange, NSRange(location: cell.sourceStart, length: 5),
+            "sourceRange 仍指向含转义反斜杠的 UTF-16 源码区间"
+        )
+        XCTAssertEqual(
+            (body as NSString).substring(with: line.sourceRange), "\\[1\\]",
+            "sourceRange 在源码里切出来是原文"
+        )
+        let displayWidth = ("[1]" as NSString).size(withAttributes: [.font: table.font]).width
+        let rawWidth = ("\\[1\\]" as NSString).size(withAttributes: [.font: table.font]).width
+        XCTAssertEqual(line.width, displayWidth, accuracy: 0.05, "量宽按显示字符计算")
+        XCTAssertLessThan(line.width + 1, rawWidth, "不能按含反斜杠的源码宽度量")
+
+        // 插入点按源码偏移取 x：隐藏的反斜杠不占宽，与其后可见字符同一个落点。
+        let start = cell.sourceStart
+        let caretHiddenPrefix = try XCTUnwrap(table.caretRect(for: start))
+        let caretOpenBracket = try XCTUnwrap(table.caretRect(for: start + 1))
+        let caretOne = try XCTUnwrap(table.caretRect(for: start + 2))
+        let caretHiddenClose = try XCTUnwrap(table.caretRect(for: start + 3))
+        let caretCloseBracket = try XCTUnwrap(table.caretRect(for: start + 4))
+        let caretEnd = try XCTUnwrap(table.caretRect(for: start + 5))
+        XCTAssertEqual(caretHiddenPrefix.minX, caretOpenBracket.minX, accuracy: 0.05, "开头隐藏的 `\\` 不占宽")
+        XCTAssertEqual(caretHiddenClose.minX, caretCloseBracket.minX, accuracy: 0.05, "`\\]` 的反斜杠不占宽")
+        let openWidth = ("[" as NSString).size(withAttributes: [.font: table.font]).width
+        let closeWidth = ("]" as NSString).size(withAttributes: [.font: table.font]).width
+        XCTAssertEqual(caretOne.minX - caretOpenBracket.minX, openWidth, accuracy: 0.05)
+        XCTAssertEqual(caretEnd.minX - caretCloseBracket.minX, closeWidth, accuracy: 0.05)
+
+        // 点选命中按显示位置回落成源码偏移（字中心落在该字符左右边界之一，且不会落到隐藏的反斜杠上）。
+        let openCenter = CGPoint(x: caretOpenBracket.minX + openWidth / 2, y: caretOpenBracket.midY)
+        let openHit = try XCTUnwrap(table.characterIndex(at: openCenter))
+        XCTAssertTrue([start + 1, start + 2].contains(openHit), "点 `[` 中心命中 `[` 的边界：\(openHit)")
+        let oneWidth = caretHiddenClose.minX - caretOne.minX
+        let oneCenter = CGPoint(x: caretOne.minX + oneWidth / 2, y: caretOne.midY)
+        let oneHit = try XCTUnwrap(table.characterIndex(at: oneCenter))
+        XCTAssertTrue([start + 2, start + 4].contains(oneHit), "点 `1` 中心命中 `1` 的边界：\(oneHit)")
+        let closeCenter = CGPoint(x: caretCloseBracket.minX + closeWidth / 2, y: caretCloseBracket.midY)
+        let closeHit = try XCTUnwrap(table.characterIndex(at: closeCenter))
+        XCTAssertTrue([start + 4, start + 5].contains(closeHit), "点 `]` 中心命中 `]` 的边界：\(closeHit)")
+        XCTAssertNotEqual(openHit, start + 3, "点选不落到隐藏的反斜杠偏移")
+        XCTAssertNotEqual(oneHit, start + 3, "点选不落到隐藏的反斜杠偏移")
+        XCTAssertNotEqual(closeHit, start + 3, "点选不落到隐藏的反斜杠偏移")
+
+        // 选区矩形按显示字符量宽：跨隐藏反斜杠仍与显示串等宽。
+        let selection = table.selectionRects(for: NSRange(location: start + 1, length: 4))
+        XCTAssertEqual(selection.count, 1)
+        XCTAssertEqual(selection[0].width, displayWidth, accuracy: 0.05, "选中 `[1]` 按显示宽度")
+        XCTAssertEqual(selection[0].minX, table.columns[0].x + TableWrap.cellPaddingX, accuracy: 0.05)
+    }
+
+    /// 表格里的行内代码与链接定界符不算转义；源文档照常显示转义。
+    func testWrappedTableKeepsCodeAndLinkBackslashesAndSourceMode() throws {
+        let body = """
+        | 种类 | 内容 |
+        | --- | --- |
+        | 代码 | `\\[代码\\]` |
+        | 链接 | [文档](https://example.com/a\\)b) |
+        | 转义 | \\[1\\] |
+        """
+        let clip = try makeClip(body: body)
+        let hosted = try hostClipReader(note: clip, mode: .reader)
+        let entry = try XCTUnwrap(hosted.textView.wrappedTables.first)
+        let rows = entry.table.rows
+        XCTAssertEqual(rows.count, 4)
+        XCTAssertEqual(rows[1].cells[1].text, "`\\[代码\\]`", "行内代码里的反斜杠是内容，不隐藏")
+        XCTAssertEqual(
+            rows[2].cells[1].text, "[文档](https://example.com/a\\)b)",
+            "链接定界符里的反斜杠不按转义隐藏"
+        )
+        XCTAssertEqual(rows[3].cells[1].text, "[1]", "普通转义在渲染态隐藏反斜杠")
+
+        // Markdown 档（源码）：反斜杠原样可见，不进自绘表。
+        let sourceHosted = try hostClipReader(note: clip, mode: .markdown)
+        XCTAssertEqual(sourceHosted.textView.string, body, "源码档正文一字不改")
+        XCTAssertTrue(sourceHosted.textView.wrappedTables.isEmpty, "源码档走旧渲染，不自绘换行表")
+        let escaped = (body as NSString).range(of: "\\[1\\]").location
+        XCTAssertTrue(isVisible(sourceHosted.textView, at: escaped), "源码档露出反斜杠")
+        XCTAssertTrue(isVisible(sourceHosted.textView, at: escaped + 3))
+    }
+
+    /// 旧 kern 渲染（`tableWrapEnabled = false`）也按显示字符量宽：隐藏转义的列不能被挤偏。
+    func testLegacyKernTableAlignsWithHiddenEscapes() throws {
+        let body = """
+        前言
+
+        | 编号 | 内容 |
+        | --- | --- |
+        | \\[1\\] | 甲 |
+        | 甲 | 乙 |
+        """
+        let (textView, window, coordinator) = makeTableEditor(body, wrap: false, caret: 0)
+        defer { window.orderOut(nil) }
+        XCTAssertTrue(textView.wrappedTables.isEmpty, "旧渲染不该走自绘换行表")
+        let block = try XCTUnwrap(TableLayout.blocks(in: body).first)
+        layoutEverything(textView)
+        assertPipesAligned(block, in: textView, message: "渲染态")
+
+        let escapeOffset = (body as NSString).range(of: "\\[1\\]").location
+        XCTAssertTrue(isZeroWidthHidden(textView, at: escapeOffset), "旧渲染也隐藏转义反斜杠")
+
+        // 源码模式：露出反斜杠，不误伤（源码态沿用旧渲染的源码排布）。
+        textView.showsSource = true
+        coordinator.restyle(force: true)
+        layoutEverything(textView)
+        XCTAssertEqual(textView.string, body, "源码模式正文一字不改")
+        XCTAssertTrue(isVisible(textView, at: escapeOffset), "源码模式露出反斜杠")
+        XCTAssertTrue(isVisible(textView, at: escapeOffset + 3))
+        XCTAssertTrue(isVisible(textView, at: escapeOffset + 1), "被转义的方括号也可见")
+    }
+
+    /// 自绘表里的转义：隐藏反斜杠后，插入点与选区仍按源码 UTF-16 偏移工作。
+    func testWrappedTableEscapeMappingAcrossWrappedLines() throws {
+        // 一列窄表格：单元格足够长，隐藏转义后折成两行。
+        let body = """
+        | 列 | 内容 |
+        | --- | --- |
+        | 长 | \\[1\\] \\[2\\] \\[3\\] \\[4\\] \\[5\\] \\[6\\] \\[7\\] \\[8\\] |
+        """
+        let clip = try makeClip(body: body)
+        let hosted = try hostClipReader(note: clip, mode: .reader, width: 420, height: 480)
+        let entry = try XCTUnwrap(hosted.textView.wrappedTables.first)
+        let cell = try XCTUnwrap(entry.table.rows[1].cells[1])
+        XCTAssertEqual(cell.text, "[1] [2] [3] [4] [5] [6] [7] [8]", "显示文本去掉隐藏反斜杠")
+        // 每一行的源码区间首尾相接，覆盖整格源码；显示行 = 该行源码去掉隐藏反斜杠。
+        XCTAssertEqual(cell.lines.first?.sourceRange.location, cell.sourceStart)
+        let last = try XCTUnwrap(cell.lines.last)
+        let sourceEnd = last.sourceRange.location + last.sourceRange.length
+        XCTAssertEqual(sourceEnd - cell.sourceStart, cell.text.utf16.count + 16, "源码长度 = 显示长度 + 16 个隐藏反斜杠")
+        for (previous, next) in zip(cell.lines, cell.lines.dropFirst()) {
+            XCTAssertEqual(previous.sourceRange.location + previous.sourceRange.length, next.sourceRange.location)
+        }
+        for line in cell.lines {
+            let source = (body as NSString).substring(with: line.sourceRange)
+            let display = (cell.text as NSString).substring(with: line.range)
+            XCTAssertEqual(
+                source.replacingOccurrences(of: "\\", with: ""), display,
+                "显示行 = 源码行去掉隐藏反斜杠"
+            )
+        }
+        // 任一源码偏移都能取到插入点；字符命中落在该格的源码区间内。
+        for offset in cell.sourceStart...sourceEnd {
+            let caret = try XCTUnwrap(entry.table.caretRect(for: offset), "偏移 \(offset) 缺插入点")
+            let hit = try XCTUnwrap(entry.table.characterIndex(at: CGPoint(x: caret.minX + 0.2, y: caret.midY)))
+            XCTAssertTrue(hit >= cell.sourceStart && hit <= sourceEnd)
+        }
+    }
+
     // MARK: - 只读翻页：Space / Shift+Space
 
     /// 阅读版只读：Space 下翻 85% 视口，不是整页；到顶部 / 底部停住。
@@ -647,14 +850,16 @@ final class Issue115ReaderTests: XCTestCase {
         XCTAssertEqual(text, note.body, "旧文件正文一张字都不改")
     }
 
-    /// 真实粘贴链路：在新建剪藏「粘贴正文」的 TextEditor 里放进多行纯文本 → \(ingestPaste) → 保存 →
-    /// 从 vault 重新打开，换行与空行都保留（不是只测 `ClipIngest` 纯函数）。
+    /// 真实粘贴链路：在新建剪藏「粘贴正文」的 TextEditor 里走 AppKit 原生粘贴（私有剪贴板 + `readSelection(from:type:)`）
+    /// 放进多行纯文本 → `ingestPaste` → 保存 → 从 vault 重建库并用新 `AppState` 重开，换行与空行都保留。
     func testPastedPlainTextKeepsNewlinesAndReopens() async throws {
         let original = ProcessInfo.processInfo.environment["SILVICS_CLIP_PASTE"]
         setenv("SILVICS_CLIP_PASTE", "占位", 1)
         NewClipSheet.debugAutosaveAfterPaste = false
+        let pasteboard = NSPasteboard.withUniqueName()
         defer {
             NewClipSheet.debugAutosaveAfterPaste = false
+            pasteboard.releaseGlobally()
             if let original { setenv("SILVICS_CLIP_PASTE", original, 1) } else { unsetenv("SILVICS_CLIP_PASTE") }
         }
 
@@ -676,14 +881,22 @@ final class Issue115ReaderTests: XCTestCase {
         let body = "第一行\r\n第二行\n\n第三段：保留空行\n第四行"
         let expected = "第一行\n第二行\n\n第三段：保留空行\n第四行"
         let textView = try XCTUnwrap(findPlainTextView(in: hosting), "粘贴正文输入框应已出现")
+        XCTAssertFalse(textView.isFieldEditor, "定位到的是正文输入框，不是字段编辑器")
+        XCTAssertFalse(textView is EditorTextView, "正文输入框是纯文本 TextEditor")
         window.makeFirstResponder(textView)
-        NewClipSheet.debugAutosaveAfterPaste = true
         textView.setSelectedRange(NSRange(location: 0, length: (textView.string as NSString).length))
-        textView.insertText(body, replacementRange: NSRange(location: NSNotFound, length: 0))
-        // 真实输入栈在替换文本后会发 didChangeText；从 NSTextView 直接调用时要补这一步，
-        // 让 SwiftUI TextEditor 的绑定与 `onChange(of: pastedBody)` 收到新正文。
-        textView.didChangeText()
-        XCTAssertEqual(textView.string, body, "输入框收到多行纯文本")
+        pasteboard.clearContents()
+        XCTAssertTrue(pasteboard.setString(body, forType: .string), "私有剪贴板写入纯文本")
+        NewClipSheet.debugAutosaveAfterPaste = true
+        XCTAssertTrue(
+            textView.readSelection(from: pasteboard, type: .string),
+            "AppKit 原生粘贴通道接受纯文本"
+        )
+        let pasted = textView.string
+        XCTAssertEqual(
+            pasted.replacingOccurrences(of: "\r\n", with: "\n"), expected,
+            "正文输入框收到粘贴的多行纯文本（空行保留）：\(pasted.debugDescription)"
+        )
 
         let deadline = Date().addingTimeInterval(6)
         var saved: Note?
@@ -708,15 +921,114 @@ final class Issue115ReaderTests: XCTestCase {
         let raw = try String(contentsOf: file, encoding: .utf8)
         let decoded = try VaultFormat.decode(raw)
         XCTAssertEqual(decoded.body, expected, "vault 写读后换行保留")
+
+        // 以 vault 重建库：新建空库，从 vault 文件重新导入（不是拿上面手头的对象）。
         let reopenedDB = try AppDatabase.makeInMemory()
         let reopenedRepo = vault.repo(reopenedDB)
-        _ = try reopenedRepo.importVaultNotes([decoded])
+        XCTAssertNotNil(
+            try reopenedRepo.repairFromVaultIfNeeded(),
+            "空库启动应从 vault 文件重建"
+        )
         let reopened = try XCTUnwrap(try reopenedRepo.clip(id: note.id))
-        XCTAssertEqual(reopened.body, expected)
+        XCTAssertEqual(reopened.body, expected, "重建库后正文保留")
 
         let reopenedApp = AppState(repo: reopenedRepo, appearance: AppearanceSettings())
         let hosted = try hostClipReader(note: reopened, mode: .reader, state: reopenedApp)
-        XCTAssertEqual(hosted.textView.string, expected, "重开后阅读视图里换行与空行仍在")
+        XCTAssertEqual(hosted.textView.string, expected, "新建 AppState 重开后阅读视图里换行与空行仍在")
+    }
+
+    // MARK: - 表格编辑器辅助
+
+    /// 真 TextKit 2 编辑器（不影响普通笔记 / 日记默认路径，只给旧 kern 路径断言用）。
+    private func makeTableEditor(
+        _ text: String,
+        width: CGFloat = 760,
+        height: CGFloat = 600,
+        wrap: Bool = true,
+        caret: Int = 0
+    ) -> (textView: EditorTextView, window: NSWindow, coordinator: NoteEditorView.Coordinator) {
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: width, height: height),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        windows.append(window)
+        let scrollView = NSScrollView(frame: NSRect(x: 0, y: 0, width: width, height: height))
+        scrollView.hasVerticalScroller = true
+        scrollView.hasHorizontalScroller = false
+
+        let textView = EditorTextView(usingTextLayoutManager: true)
+        textView.isRichText = true
+        textView.isEditable = true
+        textView.isSelectable = true
+        textView.allowsUndo = false
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.frame = NSRect(x: 0, y: 0, width: width, height: height)
+        textView.textContainer?.lineFragmentPadding = 5
+        textView.baseTextInset = NSSize(width: 28, height: 24)
+        textView.textContainerInset = textView.baseTextInset
+        textView.managesColumnWidth = true
+        textView.limitsLineWidth = true
+
+        let parent = NoteEditorView(
+            initialText: text,
+            text: text,
+            resolvedKeys: [],
+            mentions: [],
+            appearance: Theme.appearance,
+            editable: true,
+            rendersWikiLinks: true,
+            onChange: { _ in },
+            completionProvider: { _, _ in [] },
+            onRequestNewNote: nil,
+            onOpenLink: { _ in },
+            compact: false
+        )
+        let coordinator = parent.makeCoordinator()
+
+        scrollView.documentView = textView
+        window.contentView = scrollView
+        textView.string = text
+        window.layoutIfNeeded()
+        textView.updateColumnLayout()
+
+        coordinator.wire(textView: textView)
+        coordinator.attach(textView: textView, scrollView: scrollView)
+        textView.tableWrapEnabled = wrap
+        let length = (text as NSString).length
+        textView.setSelectedRange(NSRange(location: min(max(0, caret), length), length: 0))
+        coordinator.restyle(force: true)
+        textView.updateColumnLayout()
+        textView.layoutSubtreeIfNeeded()
+        return (textView, window, coordinator)
+    }
+
+    private func layoutEverything(_ textView: EditorTextView) {
+        textView.layoutSubtreeIfNeeded()
+        if let manager = textView.textLayoutManager {
+            manager.ensureLayout(for: manager.documentRange)
+        }
+        textView.layoutSubtreeIfNeeded()
+    }
+
+    private func assertPipesAligned(_ block: TableBlock, in textView: EditorTextView, message: String) {
+        for column in 1...max(block.columnCount, 1) {
+            let xs = block.rows.compactMap { row -> CGFloat? in
+                guard column < row.pipes.count else { return nil }
+                return textView.xPosition(ofCharacterAt: row.pipes[column].location)
+            }
+            guard let lo = xs.min(), let hi = xs.max() else { continue }
+            XCTAssertLessThanOrEqual(
+                hi - lo, 1.0,
+                "\(message)：第 \(column + 1) 个 pipe 要对齐（x∈[\(lo), \(hi)]）"
+            )
+        }
     }
 
     /// 找 TextEditor 里的正文 NSTextView（排除窗口的字段编辑器与剪藏只读编辑器）。

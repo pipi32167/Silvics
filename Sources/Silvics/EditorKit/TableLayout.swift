@@ -331,15 +331,17 @@ enum TableLayout {
     static func naturalWidth(
         _ block: TableBlock,
         in text: String,
-        font: NSFont = Theme.tableFont
+        font: NSFont = Theme.tableFont,
+        escapeMarkers: [NSRange] = []
     ) -> CGFloat {
         let ns = text as NSString
+        let hidden: Set<Int> = escapeMarkers.isEmpty ? [] : Set(escapeMarkers.map(\.location))
         let rows = block.rows.map { row in
             row.cells.map { cell -> String in
                 // 正文与块不同源（调用方传错字串）时宁可当空格，也不要越界崩。
                 guard cell.location >= 0, cell.length >= 0,
                       cell.location + cell.length <= ns.length else { return "" }
-                return ns.substring(with: cell)
+                return strippingHiddenEscapes(ns, in: cell, hidden: hidden)
             }
         }
         let unit = unitWidth(font: font)
@@ -349,19 +351,24 @@ enum TableLayout {
     }
 
     /// 正文里最宽的一张表要占多宽。没有表格返回 0（调用方据此保持原列宽）。
-    static func widestTableWidth(in text: String, font: NSFont = Theme.tableFont) -> CGFloat {
-        widestTableWidth(blocks(in: text), in: text, font: font)
+    static func widestTableWidth(
+        in text: String,
+        font: NSFont = Theme.tableFont,
+        escapeMarkers: [NSRange] = []
+    ) -> CGFloat {
+        widestTableWidth(blocks(in: text), in: text, font: font, escapeMarkers: escapeMarkers)
     }
 
     /// 已经识别过块时用这一条：`EditorStylePlan` 的缓存里就有块，别为量宽度再扫一遍全篇。
     static func widestTableWidth(
         _ blocks: [TableBlock],
         in text: String,
-        font: NSFont = Theme.tableFont
+        font: NSFont = Theme.tableFont,
+        escapeMarkers: [NSRange] = []
     ) -> CGFloat {
         var widest: CGFloat = 0
         for block in blocks {
-            widest = max(widest, naturalWidth(block, in: text, font: font))
+            widest = max(widest, naturalWidth(block, in: text, font: font, escapeMarkers: escapeMarkers))
         }
         return widest
     }
@@ -406,23 +413,53 @@ enum TableLayout {
 
     // MARK: - 渲染属性
 
+    /// 单元格区间 → 显示文本：渲染态隐藏的反斜杠转义不计入宽度。
+    private static func strippingHiddenEscapes(
+        _ ns: NSString,
+        in range: NSRange,
+        hidden: Set<Int>
+    ) -> String {
+        guard range.location >= 0, range.length >= 0,
+              range.location + range.length <= ns.length else { return "" }
+        guard !hidden.isEmpty, range.length > 0 else { return ns.substring(with: range) }
+        var hasHidden = false
+        for index in range.location..<(range.location + range.length) where hidden.contains(index) {
+            hasHidden = true
+            break
+        }
+        guard hasHidden else { return ns.substring(with: range) }
+        var units: [UInt16] = []
+        units.reserveCapacity(range.length)
+        for index in range.location..<(range.location + range.length) where !hidden.contains(index) {
+            units.append(ns.character(at: index))
+        }
+        return String(utf16CodeUnits: units, count: units.count)
+    }
+
     /// 表格一块要写的全部属性（按顺序应用，后者覆盖前者）。
     ///
     /// 只写属性，不动字符：所有区间都在原文范围内，长度不变。
     /// - 整行：等宽 13pt、表格段落样式、正文色；表头加粗 + 淡下划线；
     /// - 每格末字符：kern = 目标宽 − 实测宽（光标所在行不加，露源码）；
     /// - pipe：次级色；分隔行整体淡到 40%（光标所在行恢复可读色）。
+    ///
+    /// - Parameter escapeMarkers: 渲染态会被压宽隐藏的反斜杠转义区间；量列宽与实测宽都跳过
+    ///   这些字符（源码模式 `expanded` 与光标行照旧显示源码，不算隐藏）。
     static func attributes(
         for block: TableBlock,
         in text: String,
         caretParagraph: NSRange?,
-        expanded: Bool = false
+        expanded: Bool = false,
+        escapeMarkers: [NSRange] = []
     ) -> [(range: NSRange, attributes: [NSAttributedString.Key: Any])] {
         let ns = text as NSString
         guard !block.rows.isEmpty else { return [] }
         let unit = unitWidth()
+        let hidden: Set<Int> = expanded || escapeMarkers.isEmpty
+            ? []
+            : Set(escapeMarkers.map(\.location))
         let cellsOfRows = block.rows.map { row in
-            row.cells.map { ns.substring(with: $0) }
+            row.cells.map { strippingHiddenEscapes(ns, in: $0, hidden: hidden) }
         }
         let targets = columnTargets(cellsOfRows, unit: unit)
 

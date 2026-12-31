@@ -191,9 +191,10 @@ enum ClipMarkdownHintGeometry {
         let contentInset: CGFloat
         if viewport > 1 {
             let cap = appearance.columnCap
+            let plan = EditorStylePlan.plan(for: body)
             let tableWidth: CGFloat = appearance.lineWidthEnabled
                 ? EditorColumnLayout.wideTableWidth(
-                    blocks: EditorStylePlan.plan(for: body).tables,
+                    blocks: plan.tables,
                     text: body,
                     cap: cap,
                     availableWidth: EditorColumnLayout.normalTextWidth(
@@ -201,7 +202,8 @@ enum ClipMarkdownHintGeometry {
                         cap: cap,
                         limitsLineWidth: true
                     ),
-                    wrapEnabled: wrapEnabled
+                    wrapEnabled: wrapEnabled,
+                    escapeMarkers: plan.spans.escapeMarkers
                 )
                 : 0
             contentInset = EditorColumnLayout.geometry(

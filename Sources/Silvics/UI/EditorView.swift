@@ -1587,12 +1587,14 @@ final class EditorTextView: NSTextView {
     private func wideTableWidth(cap: CGFloat, available: CGFloat) -> CGFloat {
         guard managesColumnWidth, limitsLineWidth else { return 0 }
         let text = textStorage?.string ?? string
+        let plan = EditorStylePlan.plan(for: text, maxHeadingLevel: maxHeadingLevel)
         return EditorColumnLayout.wideTableWidth(
-            blocks: EditorStylePlan.plan(for: text, maxHeadingLevel: maxHeadingLevel).tables,
+            blocks: plan.tables,
             text: text,
             cap: cap,
             availableWidth: available,
-            wrapEnabled: tableWrapEnabled
+            wrapEnabled: tableWrapEnabled,
+            escapeMarkers: showsSource ? [] : plan.spans.escapeMarkers
         )
     }
 
@@ -4220,8 +4222,11 @@ struct NoteEditorView: NSViewRepresentable {
         private var lastHeadingMarkers: [NSRange] = []
         /// 上一次算出来的反斜杠转义区间（issue #115）。
         private var lastEscapeMarkers: [NSRange] = []
-        /// 上一次光标所在的段落里有没有反斜杠转义（决定要不要整篇重排露 / 藏）。
-        private var lastCaretEscapeParagraph = false
+        /// 上一次落进光标段落的那一组反斜杠转义标记（决定要不要整篇重排露 / 藏）。
+        ///
+        /// 记区间而不是布尔：从含转义的段落 A 直接移到同样含转义的相邻段落 B 时，
+        /// 「有没有转义」两边都是 true，布尔值不变会漏掉重排，A 的反斜杠就露着、B 的还藏着。
+        private var lastCaretEscapeMarkers: [NSRange] = []
         /// 上一次的分桶依据，避免同段落内的每次光标移动都重设属性。
         private var lastCaretParagraph: NSRange?
         /// 行内标记按「光标是否落在这一处」切，同一段内挪光标也要重刷，所以要记选区。
@@ -5463,7 +5468,8 @@ struct NoteEditorView: NSViewRepresentable {
                         block: block,
                         in: text,
                         availableWidth: textView.currentLineWidth,
-                        font: Theme.tableFont
+                        font: Theme.tableFont,
+                        escapeMarkers: expanded ? [] : spans.escapeMarkers
                     ))
                 }
                 : []
@@ -5485,7 +5491,8 @@ struct NoteEditorView: NSViewRepresentable {
                 // 自绘换行表的块在这里不写：它要等所有字体 / 颜色都写完之后整块折殁。
                 applyTables(
                     tableBlocks, in: text, skip: wrappedTables.map(\.range),
-                    caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                    caretParagraph: caretParagraph, expanded: expanded,
+                    escapeMarkers: spans.escapeMarkers, storage: storage
                 )
                 applyInline(spans, storage, fullRange)
                 applyBlocks(
@@ -5543,7 +5550,7 @@ struct NoteEditorView: NSViewRepresentable {
             lastHeadingMarkers = spans.headingMarkers
             lastEscapeMarkers = spans.escapeMarkers
             lastCaretParagraph = caretParagraph
-            lastCaretEscapeParagraph = caretEscapeState(caretParagraph, markers: spans.escapeMarkers)
+            lastCaretEscapeMarkers = caretEscapeMarkers(caretParagraph, markers: spans.escapeMarkers)
             lastCaretKey = caret.map { "\($0.location)-\($0.length)" } ?? "none"
             lastCollapsedCaretRange = collapsedCaretRange(for: caretParagraph)
             // 块底色由视图自绘，区间变了要重画。
@@ -5681,10 +5688,11 @@ struct NoteEditorView: NSViewRepresentable {
             }
         }
 
-        /// 光标段落里有没有反斜杠转义；进出这种段落要整篇重排（把 `\` 露出来 / 再藏回去）。
-        private func caretEscapeState(_ caretParagraph: NSRange?, markers: [NSRange]) -> Bool {
-            guard let caretParagraph else { return false }
-            return markers.contains { overlaps($0, caretParagraph) }
+        /// 光标段落里相交的那一组反斜杠转义标记；进出这种段落或换到另一段要整篇重排
+        /// （把 `\` 露出来 / 再藏回去）。
+        private func caretEscapeMarkers(_ caretParagraph: NSRange?, markers: [NSRange]) -> [NSRange] {
+            guard let caretParagraph else { return [] }
+            return markers.filter { overlaps($0, caretParagraph) }
         }
 
         /// 标记露出来时该用的字体：所属那一段里第一个**非标记**字符的字体。
@@ -5855,8 +5863,9 @@ struct NoteEditorView: NSViewRepresentable {
                 return
             }
 
-            // 光标进出含反斜杠转义的段落：露出 / 藏回 `\` 要整篇重排（issue #115）。
-            if caretEscapeState(caretParagraph, markers: lastEscapeMarkers) != lastCaretEscapeParagraph {
+            // 光标落进的反斜杠转义组变了（进出这种段落，或在两段都含转义的相邻段落间移动）：
+            // 露出 / 藏回 `\` 要整篇重排（issue #115）。
+            if caretEscapeMarkers(caretParagraph, markers: lastEscapeMarkers) != lastCaretEscapeMarkers {
                 restyle(force: true)
                 return
             }
@@ -5896,7 +5905,8 @@ struct NoteEditorView: NSViewRepresentable {
             )
             applyTables(
                 lastTableBlocks, in: storage.string, skip: lastWrappedTableRanges,
-                caretParagraph: caretParagraph, expanded: expanded, storage: storage
+                caretParagraph: caretParagraph, expanded: expanded,
+                escapeMarkers: lastEscapeMarkers, storage: storage
             )
             storage.endEditing()
             lastCaretParagraph = caretParagraph
@@ -6037,6 +6047,7 @@ struct NoteEditorView: NSViewRepresentable {
             skip: [NSRange],
             caretParagraph: NSRange?,
             expanded: Bool,
+            escapeMarkers: [NSRange],
             storage: NSTextStorage
         ) {
             guard !blocks.isEmpty else { return }
@@ -6045,7 +6056,8 @@ struct NoteEditorView: NSViewRepresentable {
                 // 也不给表格段落样式 —— 旧渲染的列宽对齐对它没有意义。
                 guard !skip.contains(block.range) else { continue }
                 for item in TableLayout.attributes(
-                    for: block, in: text, caretParagraph: caretParagraph, expanded: expanded
+                    for: block, in: text, caretParagraph: caretParagraph, expanded: expanded,
+                    escapeMarkers: escapeMarkers
                 ) {
                     guard let r = clamp(item.range, storage.length) else { continue }
                     storage.addAttributes(item.attributes, range: r)

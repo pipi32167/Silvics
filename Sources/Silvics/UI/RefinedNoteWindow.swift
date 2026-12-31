@@ -1596,9 +1596,10 @@ private struct RefinedModuleColumn: View {
         let appearance = app.appearance
         let cap = appearance.columnCap
         // 宽表撑开：只有列宽上限生效时才算（与编辑器一致）；正文同一份 `EditorStylePlan` 缓存。
+        let plan = EditorStylePlan.plan(for: note.body)
         let tableWidth: CGFloat = appearance.lineWidthEnabled
             ? EditorColumnLayout.wideTableWidth(
-                blocks: EditorStylePlan.plan(for: note.body).tables,
+                blocks: plan.tables,
                 text: note.body,
                 cap: cap,
                 availableWidth: EditorColumnLayout.normalTextWidth(
@@ -1606,7 +1607,8 @@ private struct RefinedModuleColumn: View {
                     cap: cap,
                     limitsLineWidth: true
                 ),
-                wrapEnabled: EditorTextView.defaultTableWrapEnabled
+                wrapEnabled: EditorTextView.defaultTableWrapEnabled,
+                escapeMarkers: plan.spans.escapeMarkers
             )
             : 0
         return EditorColumnLayout.geometry(
