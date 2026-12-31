@@ -1302,11 +1302,6 @@ private enum HTMLMarkdown {
         "hr", "dl", "dt", "dd", "center", "details", "summary", "body", "html", "#root",
     ]
 
-    private static let lazyImageAttributes = [
-        "data-src", "data-original", "data-lazy-src", "data-actualsrc",
-        "data-original-src", "data-url", "data-echo", "data-lazy", "data-src-large",
-    ]
-
     static func render(_ root: HTMLTree.Node, baseURL: URL?) -> String {
         renderBlocks(root, baseURL: baseURL).joined(separator: "\n\n")
     }
@@ -1780,47 +1775,29 @@ private enum HTMLMarkdown {
 
     private static func imageCandidates(_ node: HTMLTree.Node) -> [String] {
         var candidates: [String] = []
-        for key in lazyImageAttributes {
+        for key in ClipImageSource.lazyAttributes {
             if let value = attr(node, key), !value.isEmpty { candidates.append(value) }
         }
-        for key in ["srcset", "data-srcset"] {
-            if let raw = attr(node, key), let best = bestSrcset(raw) { candidates.append(best) }
+        for key in ClipImageSource.srcsetAttributes {
+            if let raw = attr(node, key) {
+                candidates.append(contentsOf: ClipImageSource.srcsetURLs(raw))
+            }
         }
         if let src = attr(node, "src"), !src.isEmpty { candidates.append(src) }
         if let parent = node.parent, parent.name == "picture" {
             for child in parent.children where child.name == "source" {
-                for key in ["srcset", "data-srcset"] {
-                    if let raw = attr(child, key), let best = bestSrcset(raw) { candidates.append(best) }
+                for key in ClipImageSource.lazyAttributes {
+                    if let value = attr(child, key), !value.isEmpty { candidates.append(value) }
                 }
+                for key in ClipImageSource.srcsetAttributes {
+                    if let raw = attr(child, key) {
+                        candidates.append(contentsOf: ClipImageSource.srcsetURLs(raw))
+                    }
+                }
+                if let src = attr(child, "src"), !src.isEmpty { candidates.append(src) }
             }
         }
         return candidates
-    }
-
-    private static func bestSrcset(_ raw: String) -> String? {
-        let parts = raw.split(separator: ",")
-        var bestURL: String?
-        var bestWeight = -Double.infinity
-        for part in parts {
-            let pieces = part.trimmingCharacters(in: .whitespacesAndNewlines)
-                .split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" })
-            guard let first = pieces.first, !first.isEmpty else { continue }
-            let url = String(first)
-            var weight = 0.0
-            if pieces.count > 1 {
-                let descriptor = String(pieces[1]).lowercased()
-                if descriptor.hasSuffix("w"), let value = Double(descriptor.dropLast()) {
-                    weight = value
-                } else if descriptor.hasSuffix("x"), let value = Double(descriptor.dropLast()) {
-                    weight = value * 1000
-                }
-            }
-            if bestURL == nil || weight > bestWeight {
-                bestURL = url
-                bestWeight = weight
-            }
-        }
-        return bestURL
     }
 
     // MARK: 属性

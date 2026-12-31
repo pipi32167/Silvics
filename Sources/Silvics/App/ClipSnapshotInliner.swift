@@ -159,8 +159,13 @@ enum ClipSnapshotInliner {
         // MARK: 地址
 
         /// 相对地址按 base 补全。只认 http(s)；`data:` / 锚点 / 其他协议返回 nil（不下载）。
+        ///
+        /// `outerHTML` 会把查询串里的 `&` 序列化成 `&amp;`，先解回实体再解析，
+        /// 否则下载到的是带 `amp;` 字样的错误参数。
         func absolute(_ raw: String?, base: URL?) -> URL? {
             guard var text = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !text.isEmpty else { return nil }
+            text = ClipExtractor.decodeEntities(text)
+                .trimmingCharacters(in: .whitespacesAndNewlines)
             if text.hasPrefix("<") && text.hasSuffix(">") {
                 text = String(text.dropFirst().dropLast())
             }
@@ -284,24 +289,28 @@ enum ClipSnapshotInliner {
             return downloadImages ? .image : nil
         }
 
-        /// 标签里选一个图片地址：有 srcset 时取最后一个候选（通常最大），否则用 src。
+        /// 标签里选一个图片地址。
+        ///
+        /// 先看懒加载属性（微信 `data-src` 是真实地址，`src` 只是 1×1 透明 SVG 占位），
+        /// 再看 `srcset` 各候选（占位 `data:` 候选会被 `absolute` 跳过），最后才退回 `src`。
         func imageSource(in tag: ClipSnapshotHTML.Tag) -> (url: URL, fromSrcset: Bool)? {
-            if let srcset = tag.value(of: "srcset") ?? tag.value(of: "imagesrcset"), let picked = pickSrcset(srcset) {
-                return (picked, true)
+            for name in ClipImageSource.lazyAttributes {
+                if let url = absolute(tag.value(of: name), base: baseURL) {
+                    return (url, false)
+                }
+            }
+            for name in ClipImageSource.srcsetAttributes {
+                guard let raw = tag.value(of: name) else { continue }
+                for candidate in ClipImageSource.srcsetURLs(raw) {
+                    if let url = absolute(candidate, base: baseURL) {
+                        return (url, true)
+                    }
+                }
             }
             if let src = tag.value(of: "src"), let url = absolute(src, base: baseURL) {
                 return (url, false)
             }
             return nil
-        }
-
-        func pickSrcset(_ raw: String) -> URL? {
-            let parts = raw.split(separator: ",")
-                .map { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
-                .filter { !$0.isEmpty }
-            guard let last = parts.last else { return nil }
-            let first = last.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" }).first.map(String.init) ?? last
-            return absolute(first, base: baseURL)
         }
 
         // MARK: 主流程
@@ -418,6 +427,8 @@ enum ClipSnapshotInliner {
                     if let uri = dataURI(url) {
                         ClipSnapshotHTML.setAttribute(&attributes, name: "src", value: uri)
                         clipRemoveSrcset(&attributes)
+                        clipRemoveLazySources(&attributes)
+                        clipRemovePlaceholderClasses(&attributes)
                         inlinedCount += 1
                         changed = true
                     } else if fromSrcset {
@@ -425,6 +436,8 @@ enum ClipSnapshotInliner {
                     }
                 case .source(let url, let fromSrcset)?:
                     if let uri = dataURI(url) {
+                        clipRemoveSrcset(&attributes)
+                        clipRemoveLazySources(&attributes)
                         if fromSrcset {
                             ClipSnapshotHTML.setAttribute(&attributes, name: "srcset", value: uri)
                         } else {
@@ -470,6 +483,28 @@ enum ClipSnapshotInliner {
         func clipRemoveSrcset(_ attributes: inout [ClipSnapshotHTML.Attribute]) {
             ClipSnapshotHTML.removeAttribute(&attributes, name: "srcset")
             ClipSnapshotHTML.removeAttribute(&attributes, name: "imagesrcset")
+        }
+
+        /// 去掉懒加载地址属性：真图已经写进 `src` / `srcset`，不再留远程地址或占位属性。
+        func clipRemoveLazySources(_ attributes: inout [ClipSnapshotHTML.Attribute]) {
+            for name in ClipImageSource.lazyAttributes + ClipImageSource.srcsetAttributes {
+                ClipSnapshotHTML.removeAttribute(&attributes, name: name)
+            }
+        }
+
+        /// 去掉占位标记类：离线快照已经内联真图，不能让站点的加载灰底 / 转圈样式继续盖在图上。
+        func clipRemovePlaceholderClasses(_ attributes: inout [ClipSnapshotHTML.Attribute]) {
+            guard let index = attributes.firstIndex(where: { $0.lowercased == "class" }),
+                  let raw = attributes[index].value else { return }
+            let tokens = raw.split(whereSeparator: { $0 == " " || $0 == "\t" || $0 == "\n" || $0 == "\r" })
+                .map(String.init)
+            let kept = tokens.filter { !ClipImageSource.placeholderClasses.contains($0.lowercased()) }
+            guard kept.count != tokens.count else { return }
+            if kept.isEmpty {
+                ClipSnapshotHTML.removeAttribute(&attributes, name: "class")
+            } else {
+                ClipSnapshotHTML.setAttribute(&attributes, name: "class", value: kept.joined(separator: " "))
+            }
         }
 
         // MARK: 样式表
