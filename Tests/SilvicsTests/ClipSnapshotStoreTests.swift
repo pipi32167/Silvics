@@ -72,6 +72,33 @@ final class ClipSnapshotStoreTests: XCTestCase {
             }
     }
 
+    /// vault 里的 `attachments` 若是指向 vault 外的符号链接，快照路径必须被拒（不能借别名越界）。
+    func testSnapshotPathThroughSymlinkOutsideVaultIsRejected() throws {
+        let name = "silvics-snapshot-link-\(UUID().uuidString)"
+        let root = URL(fileURLWithPath: "/private/tmp/\(name)", isDirectory: true)
+        let vaultURL = root.appendingPathComponent("vault", isDirectory: true)
+        let outside = root.appendingPathComponent("outside", isDirectory: true)
+        try FileManager.default.createDirectory(at: vaultURL, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let link = vaultURL.appendingPathComponent("attachments", isDirectory: true)
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: outside)
+
+        let id = "n1798677780934p6mm1z"
+        XCTAssertThrowsError(try ClipSnapshotStore.fileURL(noteID: id, vaultURL: vaultURL)) { error in
+            XCTAssertEqual(error as? ClipSnapshotStore.SnapshotError, .invalidNoteID)
+        }
+        XCTAssertThrowsError(try ClipSnapshotStore.save(html: html, noteID: id, vaultURL: vaultURL)) { error in
+            XCTAssertEqual(error as? ClipSnapshotStore.SnapshotError, .invalidNoteID)
+        }
+        XCTAssertFalse(
+            FileManager.default.fileExists(
+                atPath: outside.appendingPathComponent("\(id)/original.html").path
+            ),
+            "不能写到 vault 外"
+        )
+    }
+
     // MARK: - 存取
 
     func testSaveLoadRoundTrip() throws {
