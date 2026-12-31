@@ -14,6 +14,11 @@ struct ClipWebCaptureResult: Equatable {
     var inlinedResources: Int = 0
     /// 请求了但没拿到的资源地址（降级保留原地址）。
     var missingResources: [String] = []
+    /// 目标站点按网址定位到的目标容器（带 head 元信息）的候选 HTML；
+    /// 整页抽取疑似截断或只有摘要时作为备用候选。通用页面与未定位到目标时为空。
+    var focusedHTML: String? = nil
+    /// 抓取阶段的降级提示（例如展开按钮没点开、正文可能被折叠）。
+    var warnings: [String] = []
 }
 
 enum ClipWebCaptureError: LocalizedError, Equatable {
@@ -24,6 +29,16 @@ enum ClipWebCaptureError: LocalizedError, Equatable {
     case loadFailed(String)
     case empty
     case cancelled
+    /// 页面停在登录墙或需要登录才能看。
+    case loginRequired(String)
+    /// 站点拦截了自动访问（验证码、限流、环境异常等）。
+    case accessBlocked(String)
+    /// 页面明确提示内容不存在、已删除或违规不可查看。
+    case contentUnavailable(String)
+    /// 页面打开了，但没有找到目标帖/回答/文章的正文。
+    case targetUnavailable(String)
+    /// 重定向或页面内跳转走到了别的地址，已经丢失原链接目标。
+    case redirectedAway(String)
 
     var errorDescription: String? {
         switch self {
@@ -34,6 +49,26 @@ enum ClipWebCaptureError: LocalizedError, Equatable {
         case .loadFailed(let reason): return "打不开网页：\(reason)"
         case .empty: return "网页正文是空的"
         case .cancelled: return "已取消"
+        case .loginRequired(let detail):
+            return detail.isEmpty
+                ? "需要登录才能查看这篇内容。请在浏览器登录后再试，或改用粘贴正文。"
+                : "需要登录才能查看这篇内容（\(detail)）。请在浏览器登录后再试，或改用粘贴正文。"
+        case .accessBlocked(let detail):
+            return detail.isEmpty
+                ? "站点限制了自动访问（可能需要验证身份或稍后再试）。请稍后重试，或改用粘贴正文。"
+                : "站点限制了自动访问（\(detail)）。请稍后重试，或改用粘贴正文。"
+        case .contentUnavailable(let detail):
+            return detail.isEmpty
+                ? "这条内容暂时无法查看（可能已删除或受限）。请核对链接，或改用粘贴正文。"
+                : "这条内容暂时无法查看（\(detail)）。请核对链接，或改用粘贴正文。"
+        case .targetUnavailable(let detail):
+            return detail.isEmpty
+                ? "页面里没有找到这条内容的正文。请核对链接，或改用粘贴正文。"
+                : "页面里没有找到这条内容的正文（\(detail)）。请核对链接，或改用粘贴正文。"
+        case .redirectedAway(let detail):
+            return detail.isEmpty
+                ? "页面跳转到了别的地址，已丢失原链接目标，不能当成原文保存。"
+                : "页面跳转到了别的地址（\(detail)），已丢失原链接目标，不能当成原文保存。"
         }
     }
 }
@@ -74,23 +109,27 @@ enum ClipWebCapture {
         )
     }
 
-    /// 可注入资源下载器与上限的入口（测试用）。
+    /// 可注入资源下载器与上限的入口（测试用）。`siteTarget` 显式给出时用于按目标 ID 定位/校验；
+    /// 留空时由原始 URL 自动识别 X、知乎、微信公众号。
     static func capture(
         url: URL,
         timeout: Int,
         downloadImages: Bool,
         preserveFonts: Bool,
         fetcher: any ClipSnapshotResourceFetching,
-        limits: ClipSnapshotLimits
+        limits: ClipSnapshotLimits,
+        siteTarget: ClipSiteTarget? = nil
     ) async throws -> ClipWebCaptureResult {
         try validate(url)
         try Task.checkCancellation()
 
+        let target = siteTarget ?? ClipSiteTarget.parse(url)
         let session = ClipWebRenderSession(
             viewport: viewport,
             dynamicWaitCap: dynamicWaitCap,
             quietPeriod: quietPeriod,
-            pollInterval: pollInterval
+            pollInterval: pollInterval,
+            siteTarget: target
         )
         let rendered: ClipWebRenderSession.Rendered
         do {
@@ -108,6 +147,11 @@ enum ClipWebCapture {
 
         let domHTML = rendered.doctype.isEmpty ? rendered.html : rendered.doctype + "\n" + rendered.html
         let renderedHTML = ClipSnapshotHTML.sanitize(domHTML)
+        let focusedHTML = ClipSiteCapture.focusedDocument(
+            doctype: rendered.doctype,
+            headHTML: rendered.headHTML,
+            targetHTML: rendered.targetHTML
+        )
         let inlined = await ClipSnapshotInliner.inline(
             html: renderedHTML,
             baseURL: rendered.finalURL,
@@ -116,12 +160,15 @@ enum ClipWebCapture {
             fetcher: fetcher,
             limits: limits
         )
+        try Task.checkCancellation()
         return ClipWebCaptureResult(
             renderedHTML: renderedHTML,
             finalURL: rendered.finalURL,
             snapshotHTML: inlined.html,
             inlinedResources: inlined.inlined,
-            missingResources: inlined.missing
+            missingResources: inlined.missing,
+            focusedHTML: focusedHTML,
+            warnings: rendered.warnings
         )
     }
 
@@ -144,12 +191,16 @@ final class ClipWebRenderSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         var html: String
         var doctype: String
         var finalURL: URL
+        var targetHTML: String = ""
+        var headHTML: String = ""
+        var warnings: [String] = []
     }
 
     private let viewport: CGSize
     private let dynamicWaitCap: TimeInterval
     private let quietPeriod: TimeInterval
     private let pollInterval: UInt64
+    private let siteTarget: ClipSiteTarget?
 
     private var webView: WKWebView?
     private var loadContinuation: CheckedContinuation<Void, Error>?
@@ -157,11 +208,18 @@ final class ClipWebRenderSession: NSObject, WKNavigationDelegate, WKUIDelegate {
     private var httpStatus: Int?
     private var didCancel = false
 
-    init(viewport: CGSize, dynamicWaitCap: TimeInterval, quietPeriod: TimeInterval, pollInterval: UInt64) {
+    init(
+        viewport: CGSize,
+        dynamicWaitCap: TimeInterval,
+        quietPeriod: TimeInterval,
+        pollInterval: UInt64,
+        siteTarget: ClipSiteTarget? = nil
+    ) {
         self.viewport = viewport
         self.dynamicWaitCap = dynamicWaitCap
         self.quietPeriod = quietPeriod
         self.pollInterval = pollInterval
+        self.siteTarget = siteTarget
         super.init()
     }
 
@@ -173,7 +231,17 @@ final class ClipWebRenderSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         do {
             try await load(view: view, url: url, timeout: timeout)
             if let status = httpStatus, status >= 400 {
+                if let target = siteTarget {
+                    throw ClipSiteCapture.normalizedRenderError(.http(status), target: target)
+                }
                 throw ClipWebCaptureError.http(status)
+            }
+            try Task.checkCancellation()
+            if didCancel { throw ClipWebCaptureError.cancelled }
+
+            var siteWarnings: [String] = []
+            if let target = siteTarget {
+                siteWarnings = try await waitForSiteTarget(view: view, url: url, target: target, deadline: deadline)
             }
             try Task.checkCancellation()
             if didCancel { throw ClipWebCaptureError.cancelled }
@@ -190,9 +258,16 @@ final class ClipWebRenderSession: NSObject, WKNavigationDelegate, WKUIDelegate {
                 throw ClipWebCaptureError.empty
             }
             let doctype = dict["doctype"] as? String ?? ""
-            let finalURL = view.url ?? url
+            let finalURL = (dict["url"] as? String).flatMap(URL.init(string:)) ?? view.url ?? url
             await tearDown()
-            return Rendered(html: html, doctype: doctype, finalURL: finalURL)
+            return Rendered(
+                html: html,
+                doctype: doctype,
+                finalURL: finalURL,
+                targetHTML: dict["targetHTML"] as? String ?? "",
+                headHTML: dict["headHTML"] as? String ?? "",
+                warnings: siteWarnings
+            )
         } catch {
             await tearDown()
             throw error
@@ -311,6 +386,129 @@ final class ClipWebRenderSession: NSObject, WKNavigationDelegate, WKUIDelegate {
         let fonts = state["fonts"] as? String ?? "loaded"
         let quiet = (state["quiet"] as? NSNumber)?.doubleValue ?? 0
         return ready == "complete" && pendingImages == 0 && fonts == "loaded" && quiet >= quietPeriod * 1000
+    }
+
+    // MARK: 站点目标等待
+
+    private static func boolValue(_ raw: Any?) -> Bool {
+        if let number = raw as? NSNumber { return number.boolValue }
+        if let value = raw as? Bool { return value }
+        return false
+    }
+
+    private static func intValue(_ raw: Any?) -> Int {
+        if let number = raw as? NSNumber { return number.intValue }
+        if let value = raw as? Int { return value }
+        if let value = raw as? Double { return Int(value) }
+        return 0
+    }
+
+    /// 按站点与目标 ID 等待目标容器出现；只在目标容器内展开正文；
+    /// 登录墙、验证页、已删除提示会在等待确认后尽早以本地化错误抛出。
+    /// 全程受 `deadline`（整体抓取超时）约束，取消时下一轮询即退出。
+    private func waitForSiteTarget(
+        view: WKWebView,
+        url: URL,
+        target: ClipSiteTarget,
+        deadline: Date
+    ) async throws -> [String] {
+        let script = ClipSiteCaptureScript.stepScript(for: target)
+        let waitDeadline = min(deadline, Date().addingTimeInterval(ClipSiteCapture.targetWaitCap(for: target.site)))
+        let wallConfirmPeriod: TimeInterval = 0.5
+        let expandSettlePeriod: TimeInterval = 0.6
+
+        var lastLength = -1
+        var stableSince = Date()
+        var notBefore: Date?
+        var wall = ""
+        var wallSeenAt: Date?
+        var warnings: [String] = []
+
+        while true {
+            try Task.checkCancellation()
+            if didCancel { throw ClipWebCaptureError.cancelled }
+            let now = Date()
+
+            // 地址先核对：页面内跳转（pushState）与加载后重定向都可能是登录页或别的帖子。
+            if let current = view.url, let issue = target.urlIssue(for: current) {
+                throw issue
+            }
+
+            let rawState = try? await view.evaluateJavaScript(script)
+            let state = rawState as? [String: Any]
+            if let state = state {
+                let currentString = state["url"] as? String ?? ""
+                let currentURL = URL(string: currentString) ?? view.url ?? url
+                if let issue = target.urlIssue(for: currentURL) {
+                    throw issue
+                }
+            }
+
+            let targetFound = Self.boolValue(state?["targetFound"])
+            let bodyLength = Self.intValue(state?["bodyLength"])
+            let expandable = Self.boolValue(state?["expandable"])
+            let clicked = Self.boolValue(state?["clicked"])
+            let currentWall = (state?["wall"] as? String) ?? ""
+            let ready = targetFound && bodyLength > 0
+
+            if ready {
+                wall = ""
+                wallSeenAt = nil
+                if bodyLength != lastLength || clicked {
+                    lastLength = bodyLength
+                    stableSince = now
+                }
+                if clicked {
+                    notBefore = now.addingTimeInterval(expandSettlePeriod)
+                }
+                let settleReached = siteSettled(now: now, stableSince: stableSince, notBefore: notBefore)
+                if settleReached && (!expandable || clicked) {
+                    return warnings
+                }
+                if now >= waitDeadline {
+                    if expandable {
+                        warnings.append("正文可能还有折叠内容没展开，预览时请核对。")
+                    }
+                    return warnings
+                }
+            } else {
+                if !currentWall.isEmpty {
+                    if wallSeenAt == nil {
+                        wallSeenAt = now
+                        wall = currentWall
+                    }
+                    if now.timeIntervalSince(wallSeenAt ?? now) >= wallConfirmPeriod {
+                        if let error = ClipSiteCapture.error(forWall: currentWall) {
+                            throw error
+                        }
+                    }
+                } else {
+                    wallSeenAt = nil
+                    wall = ""
+                }
+                if now >= waitDeadline {
+                    if let error = ClipSiteCapture.error(forWall: wall) { throw error }
+                    if now >= deadline { throw ClipWebCaptureError.timedOut }
+                    if targetFound && bodyLength == 0 {
+                        throw ClipWebCaptureError.targetUnavailable("目标容器里没有正文")
+                    }
+                    throw ClipWebCaptureError.targetUnavailable("页面里没有找到匹配目标的内容")
+                }
+            }
+
+            if didCancel { throw ClipWebCaptureError.cancelled }
+            do {
+                try await Task.sleep(nanoseconds: pollInterval)
+            } catch {
+                throw CancellationError()
+            }
+        }
+    }
+
+    private func siteSettled(now: Date, stableSince: Date, notBefore: Date?) -> Bool {
+        if now.timeIntervalSince(stableSince) < quietPeriod { return false }
+        if let notBefore = notBefore, now < notBefore { return false }
+        return true
     }
 
     // MARK: WKNavigationDelegate
@@ -458,10 +656,24 @@ extension ClipWebRenderSession {
       try {
         if (document.doctype) { doctype = new XMLSerializer().serializeToString(document.doctype); }
       } catch (e) {}
+      var targetHTML = '';
+      var headHTML = '';
+      try {
+        var site = window.__silvicsSiteCapture;
+        if (site && typeof site.findRoot === 'function') {
+          var target = site.findRoot();
+          if (target && target.outerHTML) { targetHTML = target.outerHTML; }
+        }
+      } catch (e) {}
+      try {
+        if (document.head) { headHTML = document.head.outerHTML || ''; }
+      } catch (e) {}
       return {
         doctype: doctype,
         html: document.documentElement ? document.documentElement.outerHTML : '',
-        url: location.href
+        url: location.href,
+        targetHTML: targetHTML,
+        headHTML: headHTML
       };
     })()
     """#

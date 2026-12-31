@@ -53,6 +53,8 @@ enum ClipPageFetch {
     /// 抓一个网页剪藏。纯读：不写库、不写 vault。
     ///
     /// 只接受 http / https（校验走 `ClipFetchService.request`，与原来的入口同一条口径）。
+    /// X / 知乎 / 微信按网址定位目标正文：渲染与静态回退都核对目标 ID、登录与拦截页，
+    /// 渲染结果疑似截断或仅摘要时先试目标容器候选、再试校验过的静态候选，保留更优结果。
     static func load(
         raw: String,
         settings: ClipSettings,
@@ -75,19 +77,113 @@ enum ClipPageFetch {
             return Outcome(ingest: try ClipIngest.outcome(fromPage: page), snapshotHTML: nil)
         }
 
+        let siteTarget = ClipSiteTarget.parse(url)
         var renderFailure: String?
         do {
             let captured = try await render(url, settings)
             try Task.checkCancellation()
+            if let target = siteTarget,
+               let issue = ClipSiteCapture.inspect(
+                   html: captured.renderedHTML,
+                   url: captured.finalURL,
+                   target: target
+               ) {
+                throw issue
+            }
             let page = ClipPage(url: captured.finalURL, html: captured.renderedHTML)
             do {
-                let ingest = try ClipIngest.outcome(fromPage: page)
-                var warnings: [String] = []
-                if !captured.missingResources.isEmpty {
-                    warnings.append(
-                        "原版快照有 \(captured.missingResources.count) 个资源（图片、样式或字体）没拿到，离线打开时这些地方会留空。"
-                    )
+                // 目标站点优先用捕获下来的目标容器文档抽取，避免整页里别的帖/回答/文章
+                // 被抽取器选中；整页仍作为候选参与比较。通用页面只有整页一个候选。
+                var candidatePages: [(page: ClipPage, isFocused: Bool)] = []
+                if let target = siteTarget, !target.id.isEmpty,
+                   let focused = captured.focusedHTML, !focused.isEmpty {
+                    candidatePages.append((ClipPage(url: captured.finalURL, html: focused), true))
                 }
+                candidatePages.append((page, false))
+
+                var ingest: ClipIngest.Outcome?
+                var bestIsFocused = false
+                var fullExtractionFailed = false
+                var restrictedError: ClipIngest.IngestError?
+                var firstError: Error?
+                for entry in candidatePages {
+                    do {
+                        let value = try ClipIngest.outcome(fromPage: entry.page)
+                        if let current = ingest {
+                            if ClipSiteCapture.isBetter(value, than: current) {
+                                ingest = value
+                                bestIsFocused = entry.isFocused
+                            }
+                        } else {
+                            ingest = value
+                            bestIsFocused = entry.isFocused
+                        }
+                    } catch let error as ClipIngest.IngestError {
+                        if !entry.isFocused { fullExtractionFailed = true }
+                        if firstError == nil { firstError = error }
+                        switch error {
+                        case .loginRequired, .blocked:
+                            if restrictedError == nil { restrictedError = error }
+                        default:
+                            break
+                        }
+                    } catch {
+                        if !entry.isFocused { fullExtractionFailed = true }
+                        if firstError == nil { firstError = error }
+                    }
+                }
+
+                if ingest == nil, let restrictedError = restrictedError {
+                    throw restrictedError
+                }
+                guard let ingest = ingest else {
+                    if let firstError = firstError { throw firstError }
+                    throw ClipIngest.IngestError.emptyBody
+                }
+
+                var warnings = resourceWarnings(captured)
+                warnings.append(contentsOf: captured.warnings)
+                if bestIsFocused && fullExtractionFailed {
+                    warnings.append("整页抽取没有拿到目标正文，已改用目标条目的正文容器抽取。")
+                }
+
+                if let target = siteTarget, ClipSiteCapture.needsBetterCandidate(ingest.quality) {
+                    try Task.checkCancellation()
+                    var betterStatic: ClipIngest.Outcome?
+                    do {
+                        let staticResult = try await validatedStaticPage(
+                            raw: trimmed,
+                            settings: settings,
+                            fetch: fetch,
+                            target: target
+                        )
+                        try Task.checkCancellation()
+                        if !staticResult.isPDF {
+                            betterStatic = try? ClipIngest.outcome(fromPage: staticResult)
+                        }
+                    } catch is CancellationError {
+                        throw CancellationError()
+                    } catch {
+                        betterStatic = nil
+                    }
+                    if let candidate = betterStatic, ClipSiteCapture.isBetter(candidate, than: ingest) {
+                        var fallbackWarnings = [
+                            "渲染结果疑似不完整，正文改用静态页面抽取；原版快照未保存，保存后可在剪藏资料里点「补抓原版」再试。"
+                        ]
+                        if let degraded = ClipSiteCapture.degradedWarning(for: candidate.quality) {
+                            fallbackWarnings.append(degraded)
+                        }
+                        fallbackWarnings.append(contentsOf: captured.warnings)
+                        return Outcome(
+                            ingest: candidate,
+                            snapshotHTML: nil,
+                            warnings: fallbackWarnings,
+                            rendered: false
+                        )
+                    }
+                }
+
+                try Task.checkCancellation()
                 return Outcome(
                     ingest: ingest,
                     snapshotHTML: captured.snapshotHTML,
@@ -98,15 +194,68 @@ enum ClipPageFetch {
                 // 渲染出来了但没有可抽取的正文（最典型的是 WKWebView 把 PDF 当文档打开）：
                 // 交给静态抓取识别，走 PDF 流程或给出原来的提示。
                 renderFailure = "渲染后没有可抽取的正文"
+            } catch let error as ClipIngest.IngestError {
+                switch error {
+                case .loginRequired, .blocked:
+                    // 抽取层已确认是登录墙/拦截页：直接报本地化错误，不再探测静态页。
+                    throw error
+                default:
+                    renderFailure = error.errorDescription ?? error.localizedDescription
+                }
             }
         } catch is CancellationError {
             throw CancellationError()
+        } catch let error as ClipIngest.IngestError {
+            if Task.isCancelled { throw CancellationError() }
+            switch error {
+            case .loginRequired, .blocked:
+                // 抽取层确认是登录墙/拦截页：直接报本地化错误，静态页也不再探测。
+                throw error
+            default:
+                renderFailure = error.errorDescription ?? error.localizedDescription
+            }
+        } catch let error as ClipWebCaptureError {
+            if Task.isCancelled || error == .cancelled {
+                throw CancellationError()
+            }
+            if let target = siteTarget {
+                let normalized = ClipSiteCapture.normalizedRenderError(error, target: target)
+                if ClipSiteCapture.isRestricted(normalized, target: target) {
+                    // 登录墙 / 验证页 / 已删除：不再额外探测静态页面。
+                    throw normalized
+                }
+                renderFailure = normalized.errorDescription ?? normalized.localizedDescription
+            } else {
+                renderFailure = error.errorDescription ?? error.localizedDescription
+            }
         } catch {
+            if Task.isCancelled { throw CancellationError() }
             renderFailure = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
         }
 
-        // 退回静态 HTML 抽取：正文照常预览与保存，原版快照这一篇没有。
+        // 站点目标页的静态回退：必须核对最终地址、目标正文证据与登录/拦截页。
+        if let target = siteTarget {
+            let page = try await validatedStaticPage(raw: trimmed, settings: settings, fetch: fetch, target: target)
+            try Task.checkCancellation()
+            if page.isPDF {
+                return Outcome(ingest: try ClipIngest.outcome(fromPage: page), snapshotHTML: nil)
+            }
+            let ingest = try ClipIngest.outcome(fromPage: page)
+            var warnings: [String] = []
+            let reason = renderFailure ?? "浏览器渲染不可用"
+            warnings.append(
+                "浏览器渲染失败（\(reason)），正文改用静态 HTML 抽取；原版快照未保存，保存后可在剪藏资料里点「补抓原版」再试。"
+            )
+            if let degraded = ClipSiteCapture.degradedWarning(for: ingest.quality) {
+                warnings.append(degraded)
+            }
+            try Task.checkCancellation()
+            return Outcome(ingest: ingest, snapshotHTML: nil, warnings: warnings, rendered: false)
+        }
+
+        // 通用页面沿用原有的静态 HTML 回退：正文照常预览与保存，原版快照这一篇没有。
         let page = try await staticPage(trimmed, settings: settings, fetch: fetch)
+        try Task.checkCancellation()
         let ingest = try ClipIngest.outcome(fromPage: page)
         var warnings: [String] = []
         if !page.isPDF {
@@ -118,12 +267,44 @@ enum ClipPageFetch {
         return Outcome(ingest: ingest, snapshotHTML: nil, warnings: warnings, rendered: false)
     }
 
+    private static func resourceWarnings(_ captured: ClipWebCaptureResult) -> [String] {
+        guard !captured.missingResources.isEmpty else { return [] }
+        return [
+            "原版快照有 \(captured.missingResources.count) 个资源（图片、样式或字体）没拿到，离线打开时这些地方会留空。"
+        ]
+    }
+
+    /// 静态抓取 + 目标页安全校验。校验失败会抛本地化错误，不把登录页/错帖当成功。
+    private static func validatedStaticPage(
+        raw: String,
+        settings: ClipSettings,
+        fetch: StaticFetch,
+        target: ClipSiteTarget
+    ) async throws -> ClipPage {
+        try Task.checkCancellation()
+        let result = await fetch(raw, settings.fetchTimeout)
+        try Task.checkCancellation()
+        switch result {
+        case .failure(let error):
+            throw ClipSiteCapture.localizedStaticError(error, site: target.site)
+        case .success(let page):
+            guard !page.isPDF else { return page }
+            if let issue = ClipSiteCapture.inspect(html: page.html, url: page.url, target: target) {
+                throw issue
+            }
+            return page
+        }
+    }
+
     private static func staticPage(
         _ raw: String,
         settings: ClipSettings,
         fetch: StaticFetch
     ) async throws -> ClipPage {
-        switch await fetch(raw, settings.fetchTimeout) {
+        try Task.checkCancellation()
+        let result = await fetch(raw, settings.fetchTimeout)
+        try Task.checkCancellation()
+        switch result {
         case .success(let page):
             return page
         case .failure(let error):
