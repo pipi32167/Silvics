@@ -41,6 +41,37 @@ final class ClipSnapshotStoreTests: XCTestCase {
         )
     }
 
+    /// 新剪藏的 `original.html` 还不存在时，vault 走 `/private/tmp/...` 别名也要能保存。
+    ///
+    /// `standardizedFileURL` 对已存在的根目录解析 `/private/tmp` → `/tmp`，对尚未存在的目标
+    /// 文件却不解析，原来的前缀校验会把同一条路径判成越界（issue #115 集成取证实测）。
+    func testNewSnapshotUnderPrivateTmpAliasPathIsAccepted() throws {
+        let name = "silvics-snapshot-alias-\(UUID().uuidString)"
+        let aliasVault = URL(fileURLWithPath: "/private/tmp/\(name)/vault", isDirectory: true)
+        let otherVault = URL(fileURLWithPath: "/tmp/\(name)/vault", isDirectory: true)
+        try FileManager.default.createDirectory(at: aliasVault, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: aliasVault.deletingLastPathComponent()) }
+
+        let id = "n1798677780934p6mm1z"
+        _ = try ClipSnapshotStore.fileURL(noteID: id, vaultURL: aliasVault)
+        XCTAssertNoThrow(try ClipSnapshotStore.save(html: html, noteID: id, vaultURL: aliasVault))
+        XCTAssertTrue(ClipSnapshotStore.exists(noteID: id, vaultURL: aliasVault))
+        XCTAssertEqual(try ClipSnapshotStore.load(noteID: id, vaultURL: aliasVault), html)
+        XCTAssertEqual(try ClipSnapshotStore.load(noteID: id, vaultURL: otherVault), html)
+        let aliasURL = try ClipSnapshotStore.fileURL(noteID: id, vaultURL: aliasVault)
+        let otherURL = try ClipSnapshotStore.fileURL(noteID: id, vaultURL: otherVault)
+        XCTAssertEqual(
+            aliasURL.standardizedFileURL, otherURL.standardizedFileURL,
+            "保存后两种写法解析到同一个文件"
+        )
+
+        // 路径保护仍然生效：非法 id 不能借别名绕过。
+        XCTAssertThrowsError(try ClipSnapshotStore.fileURL(noteID: "../\(id)", vaultURL: aliasVault))
+            { error in
+                XCTAssertEqual(error as? ClipSnapshotStore.SnapshotError, .invalidNoteID)
+            }
+    }
+
     // MARK: - 存取
 
     func testSaveLoadRoundTrip() throws {

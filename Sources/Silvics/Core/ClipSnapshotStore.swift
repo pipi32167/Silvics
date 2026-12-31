@@ -75,12 +75,24 @@ enum ClipSnapshotStore {
             .appendingPathComponent(noteID, isDirectory: true)
             .appendingPathComponent(fileName, isDirectory: false)
         // id 已经限定成单层安全字符；再确认一次最终路径确实落在 vault 的 attachments 下。
-        let root = vaultURL.standardizedFileURL.path
-        let target = file.standardizedFileURL.path
+        let root = canonicalPath(vaultURL)
+        let target = canonicalPath(file)
         guard target.hasPrefix(root.hasSuffix("/") ? root : root + "/"),
               target.hasSuffix("/\(ClipAttachments.dirName)/\(noteID)/\(fileName)")
         else { throw SnapshotError.invalidNoteID }
         return file
+    }
+
+    /// 符号链接解到底、`..` 归一化，再去掉开头的 `/private`。
+    ///
+    /// 不能只比 `standardizedFileURL`：它把**已存在**的 `/private/tmp/...` 根目录收成 `/tmp/...`，
+    /// 对**尚未存在**的 `attachments/<id>/original.html` 却不收，于是新剪藏第一次保存快照会被
+    /// 误判成越界（issue #115 取证时在隔离沙箱 `/private/tmp/...` 实测）。
+    private static func canonicalPath(_ url: URL) -> String {
+        let resolved = url.resolvingSymlinksInPath().standardizedFileURL.path
+        guard resolved.hasPrefix("/private/") else { return resolved }
+        let stripped = String(resolved.dropFirst("/private".count))
+        return stripped.isEmpty ? resolved : stripped
     }
 
     /// 这一篇有没有原页快照。`noteID` 不合法时返回 false（当不存在）。
