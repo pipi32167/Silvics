@@ -219,7 +219,7 @@ struct SilvicsApp: App {
                     app.isShowingConflicts = true
                 }
                 .keyboardShortcut("c", modifiers: [.command, .shift])
-                .disabled(app.syncConflicts.isEmpty)
+                .disabled(!app.isSyncPaused)
 
                 Button("撤销上次批量转换") {
                     app.undoLastConversion()

@@ -64,14 +64,34 @@ struct SyncSettingsPane: View {
                     Text(app.syncStatusLine).foregroundStyle(.secondary)
                 }
             }
-            if !app.syncConflicts.isEmpty {
-                Button {
-                    app.isShowingConflicts = true
-                } label: {
-                    Label("\(app.syncConflicts.count) 处冲突待处理", systemImage: "exclamationmark.triangle.fill")
+            if app.isSyncPaused {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("同步已暂停", systemImage: "pause.circle.fill")
                         .foregroundStyle(.orange)
+                    ForEach(Array(app.syncPauseReasons.prefix(3).enumerated()), id: \.offset) { _, reason in
+                        Text(reason)
+                            .font(FormTypography.detail)
+                            .foregroundStyle(.secondary)
+                            .textSelection(.enabled)
+                    }
+                    if app.syncPauseReasons.count > 3 {
+                        Text("另有 \(app.syncPauseReasons.count - 3) 处阻断")
+                            .font(FormTypography.detail)
+                            .foregroundStyle(.secondary)
+                    }
+                    if !app.syncConflicts.isEmpty {
+                        Button("处理 \(app.syncConflicts.count) 处笔记冲突…") {
+                            app.isShowingConflicts = true
+                        }
+                        .controlSize(.small)
+                    }
+                    if app.hasManualOnlyBlockers {
+                        Text(AppState.syncManualGuidance)
+                            .font(FormTypography.detail)
+                            .foregroundStyle(Tokens.ink2)
+                    }
                 }
-                .buttonStyle(.plain)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
         } header: {
             Text("状态")

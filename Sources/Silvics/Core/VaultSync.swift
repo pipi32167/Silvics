@@ -49,6 +49,45 @@ private struct SyncConflictTracker {
     }
 }
 
+/// 一处让同步停下来的冲突。
+///
+/// 只有带 `conflict` 的才能在冲突面板里「采用结果」；模板、附件、原页快照、删除、
+/// 元数据、标题这些没有一键采用的入口，界面只展示 `reason` 与安全指引。
+/// 二进制内容永远不进 `conflict`，不会被交给模型。
+struct SyncBlocker: Equatable, Identifiable {
+    enum Kind: String, Equatable {
+        /// 笔记正文两边都改了，`LineMerge` 合不干净。
+        case note
+        /// 标题 / 标题键归属冲突。
+        case title
+        /// 类型、状态、未知键等元数据两边不同。
+        case metadata
+        /// `templates/*.md`。
+        case template
+        /// 剪藏原页快照。
+        case snapshot
+        /// 附件与其他未识别文件。
+        case attachment
+        /// 一边删除、另一边改过。
+        case deletion
+        /// 重新打开剪藏同步时发现两边都改过。
+        case reenable
+    }
+
+    /// 待处理清单里的键：`note:<id>` / `template:<名字>` / `file:<路径>`。
+    var key: String
+    var kind: Kind
+    /// 给人看的原因（与 `Report.conflicts` 同一句话）。
+    var reason: String
+    /// 只有笔记正文冲突带它，才在冲突面板里有「采用结果」。
+    var conflict: VaultConflict?
+
+    var id: String { key + "|" + reason }
+
+    /// 能否在冲突面板里点「采用结果」。
+    var isAdoptable: Bool { conflict != nil }
+}
+
 /// 一轮远端合并先算出完整计划；只要还有冲突，就一个字节都不写回、不提交、不推送。
 private struct SyncDisabledBaseEntry: Codable, Equatable {
     var path: String
@@ -68,6 +107,7 @@ private struct SyncReenablePlan {
     var conflicts: [String] = []
     var notes: [String] = []
     var lastConflicts: [VaultConflict] = []
+    var blockers: [SyncBlocker] = []
 }
 
 private struct SyncRemotePlan {
@@ -89,6 +129,7 @@ private struct SyncRemotePlan {
     var indexUpdates: [(path: String, mode: String?, sha: String?)] = []
     var conflicts: [String] = []
     var notes: [String] = []
+    var blockers: [SyncBlocker] = []
 }
 
 /// vault 的导出、恢复、校验，以及基于 git 的双向同步。
@@ -101,6 +142,12 @@ final class VaultSync {
     var settings: SyncSettings
     /// 最近一次同步里无法自动合并的正文冲突。由 `sync()` 重置。
     private(set) var lastConflicts: [VaultConflict] = []
+    /// 最近一次同步里**全部**阻断同步的冲突（含模板 / 附件 / 原页快照 / 删除 / 元数据 / 标题）。
+    /// 由 `sync()` 重置；`verify()` / `exportAll()` / `importAll()` 都不碰它。
+    private(set) var lastBlockers: [SyncBlocker] = []
+    /// 最近一次 `sync()` 的报表。校验、导出、导入不写它 —— 界面靠它区分
+    /// 「这次真的跑了同步」与「只做了别的 vault 操作」，免得校验时把冲突状态误清。
+    private(set) var lastSyncReport: Report?
 
     init(repo: NoteRepository, settings: SyncSettings) {
         self.repo = repo
@@ -487,7 +534,10 @@ final class VaultSync {
     /// 双向同步。失败抛错，调用方负责提示。
     func sync() throws -> Report {
         lastConflicts = []
+        lastBlockers = []
         var report = Report()
+        // 抛错也记下这次同步跑过：界面据此更新冲突状态，而不是停在旧的一份。
+        defer { lastSyncReport = report }
 
         // 重新打开「同步剪藏」后，先把关闭期间远端留下的剪藏/附件与本地基线逐项核对：
         // 本地没改才取远端，只有一边改才保留那一边，两边都改则阻断并留档，绝不静默覆盖。
@@ -507,6 +557,7 @@ final class VaultSync {
                             report.conflicts += early.conflicts
                             report.notes += early.notes
                             lastConflicts += early.lastConflicts
+                            lastBlockers += early.blockers
                             return report
                         }
                         report.notes += early.notes
@@ -566,6 +617,7 @@ final class VaultSync {
                 report.snapshotsSynced += resolution.snapshots
                 report.conflicts += resolution.conflicts
                 report.notes += resolution.notes
+                lastBlockers += resolution.blockers
                 if !resolution.conflicts.isEmpty {
                     // 冲突时 resolveRemote 只写了归档与待处理清单；不写回、不提交、不合并、不推送，
                     // 也不调用 writeBaseFiles()，共同基线停在冲突前。
@@ -687,6 +739,7 @@ final class VaultSync {
         var snapshots = 0
         var conflicts: [String] = []
         var notes: [String] = []
+        var blockers: [SyncBlocker] = []
     }
 
     private func resolveRemote(branch: String) throws -> Resolution {
@@ -758,6 +811,7 @@ final class VaultSync {
             try savePendingConflicts(tracker.mergedPending)
             result.conflicts = plan.conflicts
             result.notes = plan.notes
+            result.blockers = plan.blockers
             return result
         }
 
@@ -1008,23 +1062,33 @@ final class VaultSync {
                 continue
             }
             tracker.record(key: key, local: local, remote: remote)
-            plan.conflicts.append("《\(path)》恢复剪藏同步时本地与远端都有改动，已保留本机，远端版本已留档")
+            let reenableReason = "《\(path)》恢复剪藏同步时本地与远端都有改动，已保留本机，远端版本已留档"
+            plan.conflicts.append(reenableReason)
+            var reenableConflict: VaultConflict?
             if isClipNote, (localNote != nil || remoteNote != nil) {
                 archiveConflict(localNote, remote: remoteNote, id: localNote?.id ?? remoteNote?.id ?? path)
                 if let localNote, let remoteNote {
-                    plan.lastConflicts.append(VaultConflict(
+                    let conflict = VaultConflict(
                         noteId: localNote.id, title: localNote.title,
                         base: baseNote?.body ?? "", ours: localNote.body, theirs: remoteNote.body
-                    ))
+                    )
+                    reenableConflict = conflict
+                    plan.lastConflicts.append(conflict)
                 }
             } else {
                 try archiveFileConflict(path: path, local: local, remote: remote)
             }
+            plan.blockers.append(SyncBlocker(
+                key: key, kind: .reenable, reason: reenableReason, conflict: reenableConflict
+            ))
         }
 
         let titleConflicts = try previewImportTitleConflicts(plan.noteImports)
         if !titleConflicts.isEmpty {
             plan.conflicts.append(contentsOf: titleConflicts)
+            plan.blockers += titleConflicts.map {
+                SyncBlocker(key: "title", kind: .title, reason: $0, conflict: nil)
+            }
         }
         if !plan.conflicts.isEmpty {
             try savePendingConflicts(tracker.mergedPending)
@@ -1167,6 +1231,7 @@ final class VaultSync {
     private func recordNoteConflict(
         id: String,
         key: String,
+        kind: SyncBlocker.Kind,
         local: VaultFormat.Note?,
         remote: VaultFormat.Note?,
         remoteBytes: Data?,
@@ -1179,6 +1244,9 @@ final class VaultSync {
         if tracker.resolved(key: key, local: localBytes, remote: remoteBytes) { return false }
         tracker.record(key: key, local: localBytes, remote: remoteBytes)
         plan.conflicts.append(contentsOf: messages)
+        for message in messages {
+            plan.blockers.append(SyncBlocker(key: key, kind: kind, reason: message, conflict: last))
+        }
         if let last { lastConflicts.append(last) }
         if local != nil || remote != nil {
             archiveConflict(local, remote: remote, id: id)
@@ -1286,7 +1354,7 @@ final class VaultSync {
 
             if remoteText != nil, remote == nil {
                 let resolved = recordNoteConflict(
-                    id: id, key: key, local: local, remote: nil, remoteBytes: remoteBytes,
+                    id: id, key: key, kind: .note, local: local, remote: nil, remoteBytes: remoteBytes,
                     messages: ["《\(local?.title ?? id)》远端笔记无法解析，已保留本机并阻断推送"],
                     tracker: &tracker, plan: &plan
                 )
@@ -1310,7 +1378,7 @@ final class VaultSync {
                     plan.removed += 1
                 } else {
                     _ = recordNoteConflict(
-                        id: id, key: key, local: local, remote: nil, remoteBytes: nil,
+                        id: id, key: key, kind: .deletion, local: local, remote: nil, remoteBytes: nil,
                         messages: ["《\(local.title)》远端已删除，本地有改动，已保留"],
                         tracker: &tracker, plan: &plan
                     )
@@ -1333,7 +1401,7 @@ final class VaultSync {
                     let merge = mergeMetadata(base: base, local: local, remote: remote)
                     if !merge.conflicts.isEmpty {
                         let resolved = recordNoteConflict(
-                            id: id, key: key, local: local, remote: remote,
+                            id: id, key: key, kind: .metadata, local: local, remote: remote,
                             remoteBytes: remoteBytes,
                             messages: merge.conflicts, tracker: &tracker, plan: &plan
                         )
@@ -1348,7 +1416,7 @@ final class VaultSync {
                     let merge = mergeMetadata(base: base, local: local, remote: remote)
                     if !merge.conflicts.isEmpty {
                         let resolved = recordNoteConflict(
-                            id: id, key: key, local: local, remote: remote,
+                            id: id, key: key, kind: .metadata, local: local, remote: remote,
                             remoteBytes: remoteBytes,
                             messages: merge.conflicts, tracker: &tracker, plan: &plan
                         )
@@ -1366,7 +1434,7 @@ final class VaultSync {
                     let merge = mergeMetadata(base: base, local: local, remote: remote)
                     if !merge.conflicts.isEmpty {
                         let resolved = recordNoteConflict(
-                            id: id, key: key, local: local, remote: remote,
+                            id: id, key: key, kind: .metadata, local: local, remote: remote,
                             remoteBytes: remoteBytes,
                             messages: merge.conflicts, tracker: &tracker, plan: &plan
                         )
@@ -1388,7 +1456,7 @@ final class VaultSync {
                         ours: local.body, theirs: remote.body
                     )
                     let resolved = recordNoteConflict(
-                        id: id, key: key, local: local, remote: remote, remoteBytes: remoteBytes,
+                        id: id, key: key, kind: .title, local: local, remote: remote, remoteBytes: remoteBytes,
                         messages: ["《\(local.title)》两边都改了标题，未合并"],
                         last: conflict, tracker: &tracker, plan: &plan
                     )
@@ -1403,7 +1471,7 @@ final class VaultSync {
                         ours: local.body, theirs: remote.body
                     )
                     let resolved = recordNoteConflict(
-                        id: id, key: key, local: local, remote: remote, remoteBytes: remoteBytes,
+                        id: id, key: key, kind: .note, local: local, remote: remote, remoteBytes: remoteBytes,
                         messages: ["《\(local.title)》正文两边都改了，未合并，已留档"],
                         last: conflict, tracker: &tracker, plan: &plan
                     )
@@ -1413,7 +1481,7 @@ final class VaultSync {
                 let merge = mergeMetadata(base: base, local: local, remote: remote)
                 if !merge.conflicts.isEmpty {
                     let resolved = recordNoteConflict(
-                        id: id, key: key, local: local, remote: remote, remoteBytes: remoteBytes,
+                        id: id, key: key, kind: .metadata, local: local, remote: remote, remoteBytes: remoteBytes,
                         messages: merge.conflicts, tracker: &tracker, plan: &plan
                     )
                     if !resolved { plan.notes.append("保留已解决冲突《\(local.title)》") }
@@ -1432,6 +1500,9 @@ final class VaultSync {
         let titleConflicts = try previewImportTitleConflicts(plan.imports)
         if !titleConflicts.isEmpty {
             plan.conflicts.append(contentsOf: titleConflicts)
+            plan.blockers += titleConflicts.map {
+                SyncBlocker(key: "title", kind: .title, reason: $0, conflict: nil)
+            }
         }
     }
 
@@ -1514,6 +1585,9 @@ final class VaultSync {
                     if tracker.resolved(key: key, local: localData, remote: nil) { continue }
                     tracker.record(key: key, local: localData, remote: nil)
                     plan.conflicts.append("模板《\(name)》远端已删除，本地有改动，已保留")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .template, reason: "模板《\(name)》远端已删除，本地有改动，已保留", conflict: nil
+                    ))
                     archiveTemplateToTrash(fileName, text: local)
                 }
 
@@ -1539,6 +1613,9 @@ final class VaultSync {
                     if tracker.resolved(key: key, local: localData, remote: remoteData) { continue }
                     tracker.record(key: key, local: localData, remote: remoteData)
                     plan.conflicts.append("模板《\(name)》两边都改了，未合并，已留档")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .template, reason: "模板《\(name)》两边都改了，未合并，已留档", conflict: nil
+                    ))
                     archiveTemplateConflict(fileName, local: local, remote: remote)
                     continue
                 }
@@ -1617,6 +1694,10 @@ final class VaultSync {
                     if tracker.resolved(key: key, local: localData, remote: nil) { continue }
                     tracker.record(key: key, local: localData, remote: nil)
                     plan.conflicts.append("《\(noteID)》原页快照远端已删除、本机有改动，已保留本机")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .snapshot,
+                        reason: "《\(noteID)》原页快照远端已删除、本机有改动，已保留本机", conflict: nil
+                    ))
                     try archiveSnapshotConflict(noteID: noteID, remote: nil, local: local)
                 }
 
@@ -1628,6 +1709,10 @@ final class VaultSync {
                     if tracker.resolved(key: key, local: localData, remote: remoteData) { continue }
                     tracker.record(key: key, local: localData, remote: remoteData)
                     plan.conflicts.append("《\(noteID)》原页快照两边都改了，保留本机，远端版本已留档")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .snapshot,
+                        reason: "《\(noteID)》原页快照两边都改了，保留本机，远端版本已留档", conflict: nil
+                    ))
                     try archiveSnapshotConflict(noteID: noteID, remote: remote, local: local)
                     continue
                 }
@@ -1645,6 +1730,10 @@ final class VaultSync {
                         if tracker.resolved(key: key, local: nil, remote: remoteData) { continue }
                         tracker.record(key: key, local: nil, remote: remoteData)
                         plan.conflicts.append("《\(noteID)》原页快照远端有改动、本机已删除，已保留本机的删除，远端版本已留档")
+                        plan.blockers.append(SyncBlocker(
+                            key: key, kind: .snapshot,
+                            reason: "《\(noteID)》原页快照远端有改动、本机已删除，已保留本机的删除，远端版本已留档", conflict: nil
+                        ))
                         try archiveSnapshotConflict(noteID: noteID, remote: remote, local: nil)
                     }
                     continue
@@ -1688,6 +1777,9 @@ final class VaultSync {
                     if tracker.resolved(key: key, local: localData, remote: nil) { continue }
                     tracker.record(key: key, local: localData, remote: nil)
                     plan.conflicts.append("《\(path)》远端已删除、本机有改动，已保留本机")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .attachment, reason: "《\(path)》远端已删除、本机有改动，已保留本机", conflict: nil
+                    ))
                     try archiveFileConflict(path: path, local: local, remote: nil)
                 }
 
@@ -1702,6 +1794,9 @@ final class VaultSync {
                 if tracker.resolved(key: key, local: localData, remote: remoteData) { continue }
                 tracker.record(key: key, local: localData, remote: remoteData)
                 plan.conflicts.append("《\(path)》两边有不同改动，已保留本机，远端版本已留档")
+                plan.blockers.append(SyncBlocker(
+                    key: key, kind: .attachment, reason: "《\(path)》两边有不同改动，已保留本机，远端版本已留档", conflict: nil
+                ))
                 try archiveFileConflict(path: path, local: local, remote: remote)
 
             case (let remote?, nil):
@@ -1710,6 +1805,9 @@ final class VaultSync {
                     if tracker.resolved(key: key, local: nil, remote: remoteData) { continue }
                     tracker.record(key: key, local: nil, remote: remoteData)
                     plan.conflicts.append("《\(path)》远端有改动、本机已删除，已保留本机的删除")
+                    plan.blockers.append(SyncBlocker(
+                        key: key, kind: .attachment, reason: "《\(path)》远端有改动、本机已删除，已保留本机的删除", conflict: nil
+                    ))
                     try archiveFileConflict(path: path, local: nil, remote: remote)
                     continue
                 }
