@@ -83,7 +83,12 @@ struct RefinedReferencePanel: View {
             if let hint = journalAuxiliaryHint {
                 RefinedPanelHint(text: hint)
             } else {
-                RefinedOutlinePage(source: app.current?.body ?? "", onJump: onJumpHeading)
+                RefinedOutlinePage(
+                    source: app.current?.body ?? "",
+                    maxHeadingLevel: app.current?.type == NoteTypes.clipID
+                        ? MarkdownStyler.clipMaxHeadingLevel : MarkdownStyler.maxHeadingLevel,
+                    onJump: onJumpHeading
+                )
             }
         case .annotations:
             RefinedAnnotationsPage()
@@ -1347,12 +1352,14 @@ private struct AnnotationPanelRow: View {
 /// 解析与编辑区同一份：`EditorStylePlan`（按正文原文缓存），不另写一套标题识别。
 private struct RefinedOutlinePage: View {
     let source: String
+    /// 标题级别上限：剪藏 1–6 级（issue #115），其余类型保持 1–3 级（S03）。
+    var maxHeadingLevel: Int = MarkdownStyler.maxHeadingLevel
     let onJump: (OutlineHeading) -> Void
 
     @State private var hovered: Int?
 
     var body: some View {
-        let headings = EditorStylePlan.plan(for: source).spans.outline
+        let headings = EditorStylePlan.plan(for: source, maxHeadingLevel: maxHeadingLevel).spans.outline
         Group {
             if headings.isEmpty {
                 RefinedPanelHint(text: source.isEmpty

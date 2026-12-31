@@ -459,7 +459,12 @@ final class AppState: ObservableObject {
     /// `persistsNavigation` 默认关闭：测试进程的 `UserDefaults.standard` 就是用户的真实偏好，
     /// 一路 `select` 会把「停在哪一页」写进真实 plist。要验落盘与还原的用例自己打开它，
     /// 并把 `NavigationSettings.store` 换成独立 suite。
-    init(repo: GRDBNoteRepository, clipSettings: ClipSettings = ClipSettings(), persistsNavigation: Bool = false) {
+    init(
+        repo: GRDBNoteRepository,
+        clipSettings: ClipSettings = ClipSettings(),
+        persistsNavigation: Bool = false,
+        appearance: AppearanceSettings? = nil
+    ) {
         self.database = repo.db
         self.repo = repo
         self.clipSettings = clipSettings
@@ -467,8 +472,8 @@ final class AppState: ObservableObject {
         self.annotationDrafts = AnnotationDraftStore(
             fileURL: Self.annotationDraftFileURL(for: repo.db.fileURL)
         )
-        self.appearance = AppearanceSettings.load()
-        Tokens.apply(theme: appearance.themeColor)
+        self.appearance = appearance ?? AppearanceSettings.load()
+        Tokens.apply(theme: self.appearance.themeColor)
         self.providerSettings = providerService.settings
         let restoredNavigation = restoreNavigation()
         loadAll(selectFirst: restoredNavigation)

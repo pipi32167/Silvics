@@ -25,34 +25,43 @@ enum EditorStylePlan {
 
     private final class Box {
         let key: String
+        let maxHeadingLevel: Int
         let plan: Plan
-        init(key: String, plan: Plan) { self.key = key; self.plan = plan }
+        init(key: String, maxHeadingLevel: Int, plan: Plan) {
+            self.key = key
+            self.maxHeadingLevel = maxHeadingLevel
+            self.plan = plan
+        }
     }
 
     private static var entries: [Box] = []
 
-    /// 取（或算）一篇正文的样式计划。命中缓存的判据是**整篇原文相等**，不做哈希，避免碰撞。
-    static func plan(for text: String) -> Plan {
-        if let hit = entries.first(where: { $0.key == text }) {
+    /// 取（或算）一篇正文的样式计划。命中缓存的判据是**整篇原文 + 标题级别上限**相等。
+    ///
+    /// `maxHeadingLevel`：概念笔记与日记用默认 3（S03）；剪藏阅读版与大纲传 6（issue #115）。
+    /// 必须进缓存键：同一份正文在两处的标题解析不同（`####` 一边是标题、一边是段落）。
+    static func plan(for text: String, maxHeadingLevel: Int = MarkdownStyler.maxHeadingLevel) -> Plan {
+        let limit = MarkdownStyler.clampedHeadingLevel(maxHeadingLevel)
+        if let hit = entries.first(where: { $0.key == text && $0.maxHeadingLevel == limit }) {
             var plan = hit.plan
             plan.fromCache = true
             return plan
         }
-        var plan = build(text)
+        var plan = build(text, maxHeadingLevel: limit)
         plan.fromCache = false
-        entries.insert(Box(key: text, plan: plan), at: 0)
-        if entries.count > limit { entries.removeLast(entries.count - limit) }
+        entries.insert(Box(key: text, maxHeadingLevel: limit, plan: plan), at: 0)
+        if entries.count > Self.limit { entries.removeLast(entries.count - Self.limit) }
         return plan
     }
 
     /// 清空缓存。外观变了要重算属性，但宽高、区间与外观无关，这里只在测试里用。
     static func reset() { entries.removeAll() }
 
-    private static func build(_ text: String) -> Plan {
-        let scan = MarkdownStyler.scan(text)
+    private static func build(_ text: String, maxHeadingLevel: Int) -> Plan {
+        let scan = MarkdownStyler.scan(text, maxLevel: maxHeadingLevel)
         // 逐行扫描结果一起传进去：`analyze` 判「列表行下面的短划线是空列表项」（issue #71）
         // 要用同一份列表行，不重扫。
-        let spans = MarkdownStyler.analyze(text, lineScan: scan)
+        let spans = MarkdownStyler.analyze(text, lineScan: scan, maxHeadingLevel: maxHeadingLevel)
         return Plan(
             spans: spans,
             scan: scan,

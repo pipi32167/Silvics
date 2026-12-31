@@ -8,10 +8,10 @@ import AppKit
 /// 这里只回答「几级」与「源码模式下长什么样」。
 enum HeadingLayout {
 
-    /// 前缀里有几个 `#`。夹在 1–3，与 `MarkdownStyler` 的标题级别一致。
+    /// 前缀里有几个 `#`。夹在 1–6：概念笔记只认 1–3 级（S03），剪藏源码态可到 6 级（issue #115）。
     static func level(ofMarker marker: String) -> Int {
         let hashes = marker.prefix(while: { $0 == "#" }).count
-        return max(1, min(3, hashes))
+        return max(1, min(MarkdownStyler.clipMaxHeadingLevel, hashes))
     }
 
     /// 前缀是否落在光标段落里。只回答几何重叠：当前渲染**不再**据此露源码

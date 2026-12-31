@@ -243,6 +243,25 @@ final class ClipSnapshotWebView: WKWebView, WKNavigationDelegate, WKUIDelegate {
         loadHTMLString(html, baseURL: nil)
     }
 
+    /// 只读翻页（issue #115）：按可见高度的 85% 上下滚，边界由浏览器自己夹住。
+    ///
+    /// 快照禁用页面脚本（`allowsContentJavaScript = false`），但宿主发的 `evaluateJavaScript`
+    /// 仍可执行（隔离规则不拦宿主，CSP `default-src 'none'` 也不拦）：只调 `window.scrollBy`，
+    /// 不改 DOM、不发请求。隔离五条（禁脚本 / 禁外网 / 禁弹窗 / 禁导航 / 不授文件权限）不变。
+    @discardableResult
+    func pageScroll(_ direction: ClipPageScroll.Direction) -> Bool {
+        guard acceptsSnapshots else { return false }
+        let fraction = Double(ClipPageScroll.fraction)
+        let delta = direction == .down ? fraction : -fraction
+        evaluateJavaScript("window.scrollBy(0, window.innerHeight * \(delta))", completionHandler: nil)
+        return true
+    }
+
+    override func keyDown(with event: NSEvent) {
+        if let direction = ClipPageKeyEvent.direction(for: event), pageScroll(direction) { return }
+        super.keyDown(with: event)
+    }
+
     /// 拆掉代理与加载，供视图移除时调用。
     func tearDown() {
         acceptsSnapshots = false

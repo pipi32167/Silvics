@@ -37,6 +37,12 @@ struct EditorSpans {
     var images: [NSRange] = []
     /// 标题行首的 `#` 前缀，单独淡化。
     var headingMarkers: [NSRange] = []
+    /// Markdown 反斜杠转义的 `\` 区间（issue #115）。
+    ///
+    /// 只收「反斜杠 + 可转义 ASCII 标点」里的那个反斜杠，且跳过代码块 / 行内代码 /
+    /// 链接与图片的定界符（`](url)`）：那几处的反斜杠是内容或已由定界符压宽。
+    /// 渲染态把它压到 ≈ 0 宽（字符还在，偏移不变），源码态原样显示。
+    var escapeMarkers: [NSRange] = []
 }
 
 /// 一段引用：每行前缀 `> `（压宽用）+ 整块区间（画竖线用）+ 嵌套层级。
@@ -135,9 +141,14 @@ enum MarkdownStyler {
 
     /// - Parameter lineScan: 已经算好的逐行扫描结果。传了就复用，不传就自己扫。
     ///   `EditorStylePlan` 已经扫过一遍，传进来可以省掉一次全篇逐行匹配。
-    static func analyze(_ text: String, lineScan: LineScan? = nil) -> EditorSpans {
+    static func analyze(
+        _ text: String,
+        lineScan: LineScan? = nil,
+        maxHeadingLevel: Int = maxHeadingLevel
+    ) -> EditorSpans {
         guard !text.isEmpty else { return EditorSpans() }
         let ns = text as NSString
+        let headingLimit = clampedHeadingLevel(maxHeadingLevel)
 
         let byteToUTF16 = buildByteToUTF16Map(text)
         let lineStarts = buildUTF8LineStarts(text)
@@ -181,7 +192,7 @@ enum MarkdownStyler {
         var lazyListLineStarts: Set<Int>?
         func listLineStarts() -> Set<Int> {
             if let cached = lazyListLineStarts { return cached }
-            let resolved = lineScan ?? scan(text)
+            let resolved = lineScan ?? scan(text, maxLevel: headingLimit)
             let starts = Set(resolved.listMarkers.map(\.markerRange.location))
             lazyListLineStarts = starts
             return starts
@@ -189,9 +200,10 @@ enum MarkdownStyler {
 
         var spans = EditorSpans()
         for heading in collector.headings {
-            // S03：四个及以上 `#` 当段落。`swift-markdown` 会报 4–6 级，与逐行扫描的
-            // `maxLevel` 口径对齐 —— 两边都只认 1–`maxHeadingLevel` 级。
-            guard heading.level <= maxHeadingLevel else { continue }
+            // S03：概念笔记与日记只认 1–3 级，四个及以上 `#` 当段落。`swift-markdown` 会报
+            // 4–6 级，与逐行扫描的 `maxLevel` 口径对齐 —— 两边共用 `headingLimit`。
+            // 剪藏阅读版 / 大纲传 6（issue #115），其余保持默认 3。
+            guard heading.level <= headingLimit else { continue }
             guard let range = nsRange(heading.range) else { continue }
             let content = headingContentRange(heading, inlineRange: inlineRange) ?? range
             let underline = setextUnderlineRange(heading: range, content: content, in: ns)
@@ -233,7 +245,22 @@ enum MarkdownStyler {
             spans.externalLinks.append(ExternalMarkdownLink(range: label, url: url))
         }
         spans.images = collector.images.compactMap(inlineRange)
-        spans.headingMarkers = headingMarkerRanges(in: text)
+        // 链接 / 图片的定界符（`[` 头、`](url)` 尾）已经由行内标记压宽；里面的反斜杠
+        // （如粘贴链接里的 `\)`）属于定界符，不按转义再藏一次。
+        var linkDelimiters: [NSRange] = []
+        for span in spans.markdownLinks {
+            linkDelimiters += linkDelimiterRanges(in: ns, span: span)
+        }
+        for span in spans.images {
+            linkDelimiters += linkDelimiterRanges(in: ns, span: span, leadingLength: 2)
+        }
+        spans.escapeMarkers = escapeMarkerRanges(
+            in: text,
+            codeBlocks: spans.codeBlocks,
+            inlineCodes: spans.inlineCodes,
+            linkDelimiters: linkDelimiters
+        )
+        spans.headingMarkers = headingMarkerRanges(in: text, maxLevel: headingLimit)
         return spans
     }
 
@@ -377,6 +404,51 @@ enum MarkdownStyler {
 
     /// 只认 1–3 级标题（S03）：两条路径（`swift-markdown` 解析与逐行扫描）共用这一个上限。
     static let maxHeadingLevel = 3
+
+    /// 剪藏阅读版与大纲的标题级别上限：1–6 级（issue #115）。
+    /// 概念笔记与日记不传它，继续按 `maxHeadingLevel = 3`（S03）。
+    static let clipMaxHeadingLevel = 6
+
+    /// 把标题级别上限夹进 1...6。
+    static func clampedHeadingLevel(_ raw: Int) -> Int {
+        min(max(1, raw), clipMaxHeadingLevel)
+    }
+
+    /// Markdown 可被反斜杠转义的 ASCII 标点（CommonMark：`!"#$%&'()*+,-./:;<=>?@[\]^_`{|}~`）。
+    private static let escapableASCII: Set<UInt16> = {
+        let chars = "!\"#$%&'()*+,-./:;<=>?@[\\]^_`{|}~"
+        return Set(chars.utf16)
+    }()
+
+    /// 反斜杠转义里的 `\` 区间（升序、不重叠）。
+    ///
+    /// 只收反斜杠本身；被转义的标点保持在原位可见。`\\`（转义的反斜杠）只藏第一个，
+    /// 第二个照常显示成一个反斜杠。代码块 / 行内代码 / 链接图片定界符里的反斜杠跳过。
+    static func escapeMarkerRanges(
+        in text: String,
+        codeBlocks: [NSRange],
+        inlineCodes: [NSRange],
+        linkDelimiters: [NSRange]
+    ) -> [NSRange] {
+        guard !text.isEmpty else { return [] }
+        let ns = text as NSString
+        let excluded = codeBlocks + inlineCodes + linkDelimiters
+        func isExcluded(_ index: Int) -> Bool {
+            excluded.contains { index >= $0.location && index < $0.location + $0.length }
+        }
+        var out: [NSRange] = []
+        var index = 0
+        while index + 1 < ns.length {
+            if ns.character(at: index) == UInt16(UInt8(ascii: "\\")), !isExcluded(index),
+               escapableASCII.contains(ns.character(at: index + 1)) {
+                out.append(NSRange(location: index, length: 1))
+                index += 2
+                continue
+            }
+            index += 1
+        }
+        return out
+    }
 
     /// 表格块识别（表头行 + 分隔行 + 数据行，列数一致才算）。
     ///

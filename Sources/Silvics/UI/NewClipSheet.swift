@@ -87,6 +87,18 @@ struct NewClipSheet: View {
                 dismiss()
             }
         }
+        // 仅测试：验证「真实粘贴纯文本 → ingestPaste → save（只保存正文）」整条链路（issue #115）。
+        // 与 `SILVICS_CLIP_PASTE` + `SILVICS_CLIP_AUTOSAVE=1` 走同一对私有方法，不伪造界面状态。
+        .onChange(of: pastedBody) { _, newValue in
+            #if DEBUG
+            guard NewClipSheet.debugAutosaveAfterPaste, phase == .input, !newValue.isEmpty else { return }
+            NewClipSheet.debugAutosaveAfterPaste = false
+            Task {
+                await ingestPaste()
+                await save(useAI: false)
+            }
+            #endif
+        }
         .onAppear {
             #if DEBUG
             applyDebugStateIfRequested()
@@ -111,6 +123,10 @@ struct NewClipSheet: View {
     }
 
     #if DEBUG
+    /// 仅测试：粘贴进「粘贴正文」面板后自动走 `ingestPaste` + `save(useAI: false)`。
+    /// 用例自己置 true、用完复位；生产路径不会读它。
+    nonisolated(unsafe) static var debugAutosaveAfterPaste = false
+
     /// `SILVICS_CLIP_PASTE` 的值：是存在的文件就读它，否则当纯文本。
     private func pasteSource(_ raw: String) -> String {
         let path = (raw as NSString).expandingTildeInPath

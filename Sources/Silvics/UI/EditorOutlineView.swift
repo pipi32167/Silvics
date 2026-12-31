@@ -54,7 +54,10 @@ struct OutlinedEditorView: View {
     }
 
     private func outline(source: String) -> some View {
-        EditorOutlineView(headings: EditorStylePlan.plan(for: source).spans.outline) { heading in
+        // 大纲与正文同一份标题解析与级别上限（剪藏 1–6 级，issue #115）。
+        EditorOutlineView(headings: EditorStylePlan.plan(
+            for: source, maxHeadingLevel: editor.maxHeadingLevel
+        ).spans.outline) { heading in
             jump = EditorOutlineJump(source: source, location: heading.range.location)
         }
     }

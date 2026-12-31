@@ -63,6 +63,9 @@ struct ClipReaderView: View {
                     .id("\(note.id)-\(app.isEditingClipBody)")
             }
         }
+        // 三档只读翻页（issue #115）：窗口级监听 Space / Shift+Space（列表选中后自然阅读）。
+        // 编辑 / 组字 / 按钮 / 搜索 / 批注 / AI 焦点由 `ClipReaderPaging` 让回原行为。
+        .background(ClipReaderKeyMonitor(isEditing: app.isEditingClipBody))
         .onDisappear { app.endClipBodyEdit() }
     }
 
@@ -132,6 +135,10 @@ struct ClipReaderView: View {
             onCompletionVisibilityChange: { _ in },
             paperColor: paperColor,
             showsSource: showsSource,
+            // 剪藏阅读版与大纲支持 1–6 级标题（issue #115）；概念笔记与日记仍是 S03（1–3 级）。
+            maxHeadingLevel: MarkdownStyler.clipMaxHeadingLevel,
+            // 只读态 Space / Shift+Space 翻页（issue #115）；编辑态不接管。
+            readOnlyPagingEnabled: true,
             onToggleSourceModeRequest: {
                 // 剪藏的 `⌘/`：三档档位是唯一真相（阅读版 ↔ Markdown）。
                 app.enterClipReadingMode(ClipReadingModeShortcut.toggled(mode))
@@ -256,5 +263,128 @@ struct ClipReaderMetaBar: View {
               ? "原版是离线只读快照。切到阅读版或 Markdown 再编辑正文。"
               : "剪藏正文默认只读。修正抽取错误时才需要打开编辑。")
         .accessibilityIdentifier("clip-body-edit")
+    }
+}
+
+// MARK: - 三档只读翻页（issue #115）
+
+/// 剪藏三档只读的翻页入口：Space 向下、Shift+Space 向上，每次 85% 视口，到边界停住。
+///
+/// 监听器装在 `ClipReaderView` 上（窗口内局部）：焦点在列表里也能翻正文（列表选中后自然阅读）。
+/// 下列焦点一律让回原行为，不抢键：
+/// - 编辑中的正文（`isEditing` 或可编辑 `NSTextView`）：空格要能输入；
+/// - 中文组字（`hasMarkedText`）：空格是选字候选；
+/// - 按钮 / 分段控件 / 开关等控件（`NSButton` / `NSSegmentedControl` / `accessibilityRole` 为按钮类）；
+/// - 搜索框 / AI 输入框 / 批注浮层：都是输入控件或别的窗口，事件不归这里。
+@MainActor
+enum ClipReaderPaging {
+
+    /// 处理一次窗口内的键盘事件。返回 `nil` = 已消费（翻页或到底停住）；返回原事件 = 不拦。
+    static func handle(_ event: NSEvent, in window: NSWindow, isEditing: Bool) -> NSEvent? {
+        guard !isEditing, event.window === window,
+              let direction = ClipPageKeyEvent.direction(for: event),
+              canStartPaging(in: window) else { return event }
+        if let reader = readerTextView(in: window), reader.pageScroll(direction) {
+            return nil
+        }
+        if let snapshot = snapshotWebView(in: window), snapshot.pageScroll(direction) {
+            return nil
+        }
+        return event
+    }
+
+    /// 当前第一响应者是否适合接翻页键（编辑 / 组字 / 控件一律不接）。
+    static func canStartPaging(in window: NSWindow) -> Bool {
+        guard let responder = window.firstResponder else { return true }
+        if let client = responder as? NSTextInputClient, client.hasMarkedText() { return false }
+        if let text = responder as? NSTextView {
+            if text.isEditable || text.hasMarkedText() || (text as? EditorTextView)?.isComposingText == true {
+                return false
+            }
+            if let editor = text as? EditorTextView { return editor.readOnlyPagingEnabled && !editor.isEditable }
+            return false
+        }
+        if responder is NSTextField || responder is NSSearchField { return false }
+        if isButtonLike(responder) { return false }
+        return true
+    }
+
+    /// 按钮 / 分段控件 / 开关等「按 Space 应该激活它」的控件。
+    static func isButtonLike(_ responder: NSResponder) -> Bool {
+        if responder is NSButton || responder is NSSegmentedControl || responder is NSSwitch { return true }
+        if let view = responder as? NSView, let accessibilityRole = view.accessibilityRole() {
+            switch accessibilityRole {
+            case .button, .radioButton, .checkBox, .popUpButton, .menuButton, .slider:
+                return true
+            default:
+                break
+            }
+        }
+        return false
+    }
+
+    /// 窗口里的剪藏正文编辑器（只认 `readOnlyPagingEnabled` 的那一个，AI 气泡等不认）。
+    static func readerTextView(in window: NSWindow) -> EditorTextView? {
+        guard let root = window.contentView else { return nil }
+        return findEditor(in: root)
+    }
+
+    /// 窗口里的原版快照视图（只认隔离的 `ClipSnapshotWebView`）。
+    static func snapshotWebView(in window: NSWindow) -> ClipSnapshotWebView? {
+        guard let root = window.contentView else { return nil }
+        return findSnapshot(in: root)
+    }
+
+    private static func findEditor(in view: NSView) -> EditorTextView? {
+        // 隐藏页签 / 卸下的视图不参与：其它模式留下的只读编辑器不能抢当前正文的翻页。
+        guard !view.isHiddenOrHasHiddenAncestor else { return nil }
+        if let editor = view as? EditorTextView, editor.readOnlyPagingEnabled { return editor }
+        for sub in view.subviews {
+            if let found = findEditor(in: sub) { return found }
+        }
+        return nil
+    }
+
+    private static func findSnapshot(in view: NSView) -> ClipSnapshotWebView? {
+        guard !view.isHiddenOrHasHiddenAncestor else { return nil }
+        if let snapshot = view as? ClipSnapshotWebView { return snapshot }
+        for sub in view.subviews {
+            if let found = findSnapshot(in: sub) { return found }
+        }
+        return nil
+    }
+}
+
+/// 窗口级键盘监听（局部，不进入全局事件流）。与 `AIComposerKeyMonitor` 同一套写法：
+/// 只处理本视图所在窗口的 keyDown，先于第一响应者拿到空格键。
+private struct ClipReaderKeyMonitor: NSViewRepresentable {
+    let isEditing: Bool
+
+    func makeNSView(context: Context) -> MonitorView { MonitorView() }
+
+    func updateNSView(_ view: MonitorView, context: Context) {
+        view.isEditing = isEditing
+    }
+
+    final class MonitorView: NSView {
+        private var monitor: Any?
+        var isEditing = false
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let monitor { NSEvent.removeMonitor(monitor) }
+            monitor = nil
+            guard window != nil else { return }
+            monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                guard let self, let window = self.window, event.window === window else { return event }
+                return MainActor.assumeIsolated {
+                    ClipReaderPaging.handle(event, in: window, isEditing: self.isEditing)
+                }
+            }
+        }
+
+        deinit {
+            if let monitor { NSEvent.removeMonitor(monitor) }
+        }
     }
 }
