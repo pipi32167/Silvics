@@ -18,6 +18,8 @@ import SwiftUI
 /// - `SILVICS_NOTICE_LEVEL=success|info|warning|error`：`SILVICS_SHOW=status-notice` 时摆哪一级的提示（这一场景不自动消失）。
 /// - `SILVICS_BACKDATE=<YYYY-MM-DD>`：补记面板打开时选中的日期；`backdate-result` 则直接补记这一天。
 /// - `SILVICS_CARET=<文本>`：把光标放到含该文本的段落（验收「光标行露源码」必须能指定光标）。
+/// - `SILVICS_CLIP_EDIT=1`：选中剪藏后进入正文编辑会话（与用户点「编辑正文」同一入口），
+///   配 `SILVICS_CARET` 取证编辑态光标段落的转义露源（issue #115）。
 /// - `SILVICS_STREAM_STATE=begin|mid|final|stop|fail|switch`：`SILVICS_SHOW=issue102-stream` 摆哪一态（issue #102 第 3 条）。
 /// - `SILVICS_LONG_REPLY_STATE=short|collapsed|expanded`：`SILVICS_SHOW=issue102-long` 摆哪一态（issue #102 第 4 条）。
 /// - `SILVICS_SKILL_STATE=opened|filtered|selected|inserted|nomatch|send`：`SILVICS_SHOW=issue102-skills` 摆哪一态（issue #102 第 5 条）。
@@ -311,6 +313,12 @@ enum DebugCapture {
         if let mode = ClipReadingMode.envValue(ProcessInfo.processInfo.environment["SILVICS_CLIP_MODE"]),
            app.current?.type == NoteTypes.clipID {
             app.enterClipReadingMode(mode)
+        }
+        // `SILVICS_CLIP_EDIT=1`：取证时进入剪藏正文编辑会话，与用户点「编辑正文」同一入口
+        // （issue #115 的「光标段露源码」只在编辑态生效）。只改界面会话状态，不自动保存。
+        if ProcessInfo.processInfo.environment["SILVICS_CLIP_EDIT"] == "1",
+           app.current?.type == NoteTypes.clipID {
+            app.beginClipBodyEdit()
         }
         // `SILVICS_WEBSEARCH_PROBE=1`：真打一次网络，结果落地后再截图。
         // 放在 `applyPanelFlag` 之后：设置窗得先开出来，探测结果才有地方显示。
