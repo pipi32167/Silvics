@@ -15,6 +15,7 @@ enum ClipExtractor {
         var author: String = ""
         var published: String = ""
         var body: String = ""
+        var quality: ClipContentQuality = .normal
     }
 
     /// 正文短于这个字数时提示可能被登录墙挡住。
@@ -49,7 +50,29 @@ enum ClipExtractor {
     }
 
     static func extract(html rawInput: String, baseURL: URL? = nil) -> Article {
+        (try? extractStrict(html: rawInput, baseURL: baseURL)) ?? Article()
+    }
+
+    /// 带站点分派与错误的抽取。`ClipIngest` 用它把登录墙 / 目标缺失映射成用户可读的错误。
+    static func extractStrict(html rawInput: String, baseURL: URL? = nil) throws -> Article {
         let raw = strippingHiddenContentStyle(in: rawInput)
+        switch ClipSiteExtractor.route(url: baseURL, rawHTML: raw) {
+        case .generic:
+            return extractGeneric(html: raw, baseURL: baseURL)
+        case .xStatus(let id):
+            return try ClipSiteExtractor.extractXStatus(html: raw, baseURL: baseURL, statusID: id)
+        case .xArticle(let id):
+            return try ClipSiteExtractor.extractXArticle(html: raw, baseURL: baseURL, articleID: id)
+        case .wechat:
+            return try ClipSiteExtractor.extractWeChat(html: raw, baseURL: baseURL)
+        case .zhihuColumn(let id):
+            return try ClipSiteExtractor.extractZhihuColumn(html: raw, baseURL: baseURL, articleID: id)
+        case .zhihuAnswer(let id):
+            return try ClipSiteExtractor.extractZhihuAnswer(html: raw, baseURL: baseURL, answerID: id)
+        }
+    }
+
+    private static func extractGeneric(html raw: String, baseURL: URL?) -> Article {
         let wechat = isWeChatPage(raw)
         let structured = jsonLD(in: raw)
 
@@ -89,6 +112,7 @@ enum ClipExtractor {
             title: article.title,
             wechat: wechat
         )
+        var quality: ClipContentQuality = .normal
         // JS 渲染的页面（如澎湃）静态 HTML 里没有正文，只剩页脚与许可证。
         // 判定标准不是长度，而是「有没有像正文的段落」；没有就退回摘要。
         if !looksLikeArticleBody(body),
@@ -96,6 +120,7 @@ enum ClipExtractor {
             ?? metaContent(in: raw, key: "og:description"),
            looksLikeArticleBody(description) || description.count >= 40 {
             body = description
+            quality = .summaryOnly
         }
         // JSON-LD 的 articleBody 只在现正文为空、不像正文或明显偏短时兜底。
         let structuredBody = normalizeWhitespace(decodeEntities(structured.articleBody))
@@ -108,9 +133,18 @@ enum ClipExtractor {
             } else {
                 useStructured = structuredBody.count >= 200 && body.count < structuredBody.count / 2
             }
-            if useStructured { body = structuredBody }
+            if useStructured {
+                body = structuredBody
+                quality = .normal
+            }
+        }
+        if quality == .normal {
+            let folded = ClipSiteExtractor.hasTruncationControl(in: container)
+                || ClipSiteExtractor.hasTruncationLine(in: body)
+            if folded { quality = .suspectedTruncation }
         }
         article.body = dedupeRepeatedParagraphs(body)
+        article.quality = quality
         return article
     }
 
@@ -593,12 +627,12 @@ enum ClipExtractor {
     }
 
     /// 公众号真实名字写在 `var nickname = htmlDecode("...")`，`og:site_name` 是「微信公众平台」。
-    private static func wechatNickname(in raw: String) -> String? {
+    static func wechatNickname(in raw: String) -> String? {
         wechatScriptString(in: raw, variable: "nickname")
     }
 
     /// 作者兜底：多数页还有 meta，脚本里的 `var author = "..."` 只在 meta 缺失时用。
-    private static func wechatAuthor(in raw: String) -> String? {
+    static func wechatAuthor(in raw: String) -> String? {
         wechatScriptString(in: raw, variable: "author")
     }
 
@@ -611,7 +645,7 @@ enum ClipExtractor {
     }
 
     /// 发布日期只在 `var ct = "1773223465"`（Unix 秒）。按东八区转 `yyyy-MM-dd`。
-    private static func wechatPublishedSeconds(in raw: String) -> TimeInterval? {
+    static func wechatPublishedSeconds(in raw: String) -> TimeInterval? {
         guard let value = firstMatch(in: raw, pattern: #"(?is)\bvar\s+ct\s*=\s*["']?(\d{9,12})["']?"#) else { return nil }
         return TimeInterval(value)
     }
@@ -814,8 +848,30 @@ enum ClipExtractor {
             "ldquo": "“", "rdquo": "”", "lsquo": "‘", "rsquo": "’",
             "middot": "·", "times": "×", "copy": "©", "reg": "®",
             "deg": "°", "plusmn": "±", "euro": "€", "pound": "£",
+            "divide": "÷", "minus": "−", "lowast": "∗", "prime": "′",
+            "Prime": "″", "sum": "∑", "prod": "∏", "int": "∫",
+            "radic": "√", "infin": "∞", "asymp": "≈", "equiv": "≡",
+            "ne": "≠", "le": "≤", "ge": "≥", "there4": "∴",
+            "rarr": "→", "larr": "←", "uarr": "↑", "darr": "↓", "harr": "↔",
+            "rArr": "⇒", "lArr": "⇐", "hArr": "⇔",
+            "part": "∂", "nabla": "∇", "isin": "∈", "notin": "∉",
+            "forall": "∀", "exists": "∃", "empty": "∅", "perp": "⊥", "angle": "∠",
+            "and": "∧", "or": "∨", "cap": "∩", "cup": "∪",
+            "sub": "⊂", "sup": "⊃", "sube": "⊆", "supe": "⊇",
+            "prop": "∝", "sim": "∼", "cong": "≅",
+            "alpha": "α", "beta": "β", "gamma": "γ", "delta": "δ",
+            "epsilon": "ε", "zeta": "ζ", "eta": "η", "theta": "θ",
+            "iota": "ι", "kappa": "κ", "lambda": "λ", "mu": "μ",
+            "nu": "ν", "xi": "ξ", "omicron": "ο", "pi": "π",
+            "rho": "ρ", "sigma": "σ", "tau": "τ", "upsilon": "υ",
+            "phi": "φ", "chi": "χ", "psi": "ψ", "omega": "ω",
+            "Alpha": "Α", "Beta": "Β", "Gamma": "Γ", "Delta": "Δ",
+            "Theta": "Θ", "Lambda": "Λ", "Xi": "Ξ", "Pi": "Π",
+            "Sigma": "Σ", "Phi": "Φ", "Psi": "Ψ", "Omega": "Ω",
         ]
-        return replace(text, pattern: "&([A-Za-z]+);") { name in named[name.lowercased()] }
+        return replace(text, pattern: "&([A-Za-z][A-Za-z0-9]+);") { name in
+            named[name] ?? named[name.lowercased()]
+        }
     }
 
     // MARK: - 正则包装
@@ -864,7 +920,7 @@ enum ClipExtractor {
 
 /// 只做「够剪枝」的解析：标签、属性、文本、层级。
 /// 不实现命名空间、CDATA、模板语法；解析不了的内容按文本或丢弃处理。
-private enum HTMLTree {
+enum HTMLTree {
 
     final class Node {
         enum Kind {
@@ -1293,7 +1349,7 @@ private enum HTMLTree {
 ///
 /// 重点：保留标题层级、强调/高亮/行内代码、嵌套列表、引用、表格、链接、图片（懒加载、
 /// srcset、图注）、围栏语言与代码缩进；图片/链接只接受白名单协议，相对地址基于最终 URL。
-private enum HTMLMarkdown {
+enum HTMLMarkdown {
 
     private static let blockNames: Set<String> = [
         "p", "div", "section", "article", "main", "figure", "figcaption",
@@ -1309,6 +1365,109 @@ private enum HTMLMarkdown {
 
     static func render(_ root: HTMLTree.Node, baseURL: URL?) -> String {
         renderBlocks(root, baseURL: baseURL).joined(separator: "\n\n")
+    }
+
+    /// 单独渲染一张图，供站点抽取器把帖子附件补在正文后面。
+    static func imageMarkdown(_ node: HTMLTree.Node, baseURL: URL?) -> String {
+        renderImage(node, baseURL: baseURL)
+    }
+
+    /// 保留换行的文本渲染：X 的长帖正文在单个 `whitespace-pre-wrap` div 里，
+    /// 普通渲染会把换行压成空格，整篇变成一行。
+    static func renderPreWrap(_ root: HTMLTree.Node, baseURL: URL?) -> String {
+        normalizePreWrap(preWrapInline(root, baseURL: baseURL))
+    }
+
+    private static func preWrapInline(_ node: HTMLTree.Node, baseURL: URL?) -> String {
+        var out = ""
+        for child in node.children {
+            switch child.kind {
+            case .text(let raw):
+                out += preWrapText(raw)
+            case .element(let name, _):
+                switch name {
+                case "br":
+                    out += "\n"
+                case "img":
+                    out += renderImage(child, baseURL: baseURL)
+                case "a":
+                    out += renderLink(child, baseURL: baseURL)
+                case "strong", "b":
+                    out += wrapDelimited(preWrapInline(child, baseURL: baseURL), "**")
+                case "em", "i":
+                    out += wrapDelimited(preWrapInline(child, baseURL: baseURL), "*")
+                case "mark":
+                    out += wrapDelimited(preWrapInline(child, baseURL: baseURL), "==")
+                case "del", "s", "strike":
+                    out += wrapDelimited(preWrapInline(child, baseURL: baseURL), "~~")
+                case "code":
+                    let raw = ClipExtractor.decodeEntities(child.textContent())
+                    out += ClipMarkdown.codeSpan(ClipMarkdown.collapseWhitespace(raw))
+                default:
+                    if isBlock(name) {
+                        let inner = preWrapInline(child, baseURL: baseURL)
+                        if !inner.isEmpty {
+                            if !out.isEmpty, !out.hasSuffix("\n") { out += "\n" }
+                            out += inner
+                            if !out.hasSuffix("\n") { out += "\n" }
+                        }
+                    } else {
+                        out += preWrapInline(child, baseURL: baseURL)
+                    }
+                }
+            }
+        }
+        return out
+    }
+
+    private static func preWrapText(_ raw: String) -> String {
+        let decoded = ClipExtractor.decodeEntities(raw)
+        var out = ""
+        var pendingSpace = false
+        for scalar in decoded.unicodeScalars {
+            if scalar == "\n" {
+                if pendingSpace { out.append(" "); pendingSpace = false }
+                out.append("\n")
+            } else if scalar == "\r" {
+                continue
+            } else if scalar == "\t" || scalar == " " || scalar == "\u{00a0}" {
+                pendingSpace = true
+            } else {
+                if pendingSpace { out.append(" "); pendingSpace = false }
+                out.unicodeScalars.append(scalar)
+            }
+        }
+        if pendingSpace { out.append(" ") }
+        return ClipMarkdown.escapeInline(out)
+    }
+
+    private static func normalizePreWrap(_ raw: String) -> String {
+        let text = raw
+            .replacingOccurrences(of: "\r\n", with: "\n")
+            .replacingOccurrences(of: "\r", with: "\n")
+        var lines = text.components(separatedBy: "\n").map { line -> String in
+            line.split(whereSeparator: { $0 == " " || $0 == "\t" }).joined(separator: " ")
+        }
+        lines = lines.map { line in
+            guard !line.isEmpty else { return line }
+            if line.hasPrefix("![") || line.hasPrefix("[") || line.hasPrefix("**") ||
+                line.hasPrefix("*") || line.hasPrefix("==") || line.hasPrefix("`") {
+                return line
+            }
+            return ClipMarkdown.escapeBlockStart(line)
+        }
+        var out: [String] = []
+        var blankRun = 0
+        for line in lines {
+            if line.isEmpty {
+                blankRun += 1
+                if blankRun > 1 { continue }
+            } else {
+                blankRun = 0
+            }
+            out.append(line)
+        }
+        return out.joined(separator: "\n").trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     // MARK: 块级

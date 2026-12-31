@@ -9,16 +9,29 @@ enum ClipIngest {
     struct Outcome: Equatable {
         var draft: ClipDraft
         var warnings: [String] = []
+        var quality: ClipContentQuality = .normal
     }
 
     enum IngestError: LocalizedError, Equatable {
         case emptyBody
         case noTitle
+        case loginRequired(String)
+        case blocked(String)
+        case targetNotFound(String)
+        case contentUnavailable(String)
 
         var errorDescription: String? {
             switch self {
             case .emptyBody: return "没有取到正文，请改用粘贴正文"
             case .noTitle: return "没能确定标题，请手动填写"
+            case .loginRequired(let site):
+                return "\(site) 页面需要登录才能查看。请在浏览器打开原文，复制正文后选择「改用粘贴补充」"
+            case .blocked(let site):
+                return "\(site) 页面被拦截或需要完成验证，没能取到正文"
+            case .targetNotFound(let site):
+                return "页面里没找到指定的\(site)内容，可能已删除或需要登录"
+            case .contentUnavailable(let site):
+                return "没能从\(site)页面取到正文，可能页面不完整或需要登录"
             }
         }
     }
@@ -39,12 +52,17 @@ enum ClipIngest {
             )
         case .html(let html):
             // 相对地址基于重定向后的最终 URL 解析；只允许 http(s)。
-            let article = ClipExtractor.extract(html: html, baseURL: page.url)
+            let article: ClipExtractor.Article
+            do {
+                article = try ClipExtractor.extractStrict(html: html, baseURL: page.url)
+            } catch let error as ClipExtractionError {
+                throw IngestError(error)
+            }
             let body = article.body.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !body.isEmpty else { throw IngestError.emptyBody }
 
             let site = article.site.isEmpty ? (page.url.host ?? "") : article.site
-            return Outcome(draft: ClipDraft(
+            var outcome = Outcome(draft: ClipDraft(
                 url: page.url.absoluteString,
                 title: article.title,
                 sourceTitle: article.title,
@@ -53,6 +71,8 @@ enum ClipIngest {
                 published: article.published,
                 body: body
             ))
+            outcome.quality = article.quality
+            return outcome
         }
     }
 
@@ -127,5 +147,17 @@ enum ClipIngest {
     static func shortBodyWarning(_ body: String) -> String? {
         guard body.count < ClipExtractor.minBodyLength else { return nil }
         return "抓到的正文只有 \(body.count) 字，可能被登录墙挡住了。可以手动补正文。"
+    }
+}
+
+extension ClipIngest.IngestError {
+
+    init(_ error: ClipExtractionError) {
+        switch error {
+        case .loginRequired(let site): self = .loginRequired(site)
+        case .blocked(let site): self = .blocked(site)
+        case .targetNotFound(let site): self = .targetNotFound(site)
+        case .contentUnavailable(let site): self = .contentUnavailable(site)
+        }
     }
 }

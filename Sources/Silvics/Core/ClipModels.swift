@@ -48,6 +48,18 @@ enum ClipAIState: String, Codable, Sendable {
     }
 }
 
+/// 剪藏内容的质量标记。UI 据此决定提示与是否自动调用模型。
+///
+/// - `verifiedShort`：已核验的目标内容确实很短（短帖、短回答），不是登录墙。
+/// - `suspectedTruncation`：正文疑似被折叠或截断，不能当完整文章交给模型。
+/// - `summaryOnly`：只拿到了页面摘要（meta description），不是正文。
+enum ClipContentQuality: Equatable {
+    case normal
+    case verifiedShort
+    case suspectedTruncation
+    case summaryOnly
+}
+
 /// 剪藏地址的归一化。只做影响「同一个网页」的部分：协议小写、主机小写、去尾斜杠、去追踪参数。
 ///
 /// 存进 `clip.url` 的就是归一化结果，查重也用它，所以不需要单独的 `urlKey` 列。
@@ -59,6 +71,68 @@ enum ClipURL {
         "spm", "from", "share_token", "ref", "ref_src",
     ]
 
+    /// X / Twitter 分享链接常带的参数。只在 X 域名上删，避免改掉其他站点的语义。
+    static let xShareKeys: Set<String> = ["s", "t", "ref_src", "ref_url", "twclid"]
+
+    private static let xHosts: Set<String> = [
+        "x.com", "www.x.com", "mobile.x.com",
+        "twitter.com", "www.twitter.com", "mobile.twitter.com", "m.twitter.com",
+    ]
+
+    /// X 与 Twitter 的域名（含常见子域）。
+    static func isXHost(_ host: String) -> Bool {
+        xHosts.contains(host.lowercased())
+    }
+
+    /// 从路径里取 `status` / `statuses` 后的字符串 ID。原样返回，不转整数。
+    static func xStatusID(fromPath path: String) -> String? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        var index = 0
+        while index + 1 < parts.count {
+            let token = parts[index].lowercased()
+            if token == "status" || token == "statuses" {
+                let candidate = String(parts[index + 1])
+                if !candidate.isEmpty, candidate.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                    return candidate
+                }
+            }
+            index += 1
+        }
+        return nil
+    }
+
+    /// 从链接 `href` 里取 X 帖子 ID。相对地址允许，带 host 时必须是 X / Twitter。
+    static func xStatusID(fromHref href: String) -> String? {
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let components = URLComponents(string: trimmed) {
+            if let host = components.host?.lowercased(), !host.isEmpty, !isXHost(host) {
+                return nil
+            }
+            return xStatusID(fromPath: components.path)
+        }
+        let path = trimmed.split(separator: "?").first.map(String.init) ?? trimmed
+        let withoutFragment = path.split(separator: "#").first.map(String.init) ?? path
+        return xStatusID(fromPath: withoutFragment)
+    }
+
+    /// 路径里 `token` 后紧跟的数字 ID，例如 `/p/789`、`/answer/456`、`/article/123`。
+    static func pathID(after tokenName: String, in path: String) -> String? {
+        let parts = path.split(separator: "/", omittingEmptySubsequences: true)
+        let target = tokenName.lowercased()
+        var index = 0
+        while index + 1 < parts.count {
+            if parts[index].lowercased() == target {
+                let candidate = String(parts[index + 1])
+                if !candidate.isEmpty, candidate.allSatisfy({ $0.isASCII && $0.isNumber }) {
+                    return candidate
+                }
+            }
+            index += 1
+        }
+        return nil
+    }
+
     static func normalized(_ raw: String) -> String? {
         let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty,
@@ -69,11 +143,18 @@ enum ClipURL {
         else { return nil }
 
         var out = components
+        let canonicalHost = isXHost(host) ? "x.com" : host
         out.scheme = scheme
-        out.host = host
+        out.host = canonicalHost
         out.fragment = nil
         if let items = out.queryItems, !items.isEmpty {
-            let kept = items.filter { !trackingKeys.contains($0.name.lowercased()) }
+            let isX = canonicalHost == "x.com"
+            let kept = items.filter { item in
+                let key = item.name.lowercased()
+                if trackingKeys.contains(key) { return false }
+                if isX, xShareKeys.contains(key) { return false }
+                return true
+            }
             out.queryItems = kept.isEmpty ? nil : kept
         }
         var text = out.string ?? trimmed
