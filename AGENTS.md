@@ -136,10 +136,11 @@ swiftc -O -o /tmp/icongen tools/icon/draw.swift
 版本号只由脚本写，不要手改 `project.yml` 里的 `CFBundleShortVersionString` / `CFBundleVersion`，也不要手打 tag。
 
 ```bash
-scripts/release.sh 0.1.1 --dry-run   # 只构建 + 打包，产物落 dist/
-scripts/release.sh 0.1.1             # 提交版本号、打 tag、推送、建 GitHub Release
-scripts/release.sh --rollback 0.1.1  # 删 release 与远端 / 本地 tag
-scripts/release.sh --check-upload    # 验证上传通道
+scripts/release.sh --next               # 打印当前 ISO 年周下的下一个版本号
+scripts/release.sh 2026.53.1 --dry-run  # 只构建 + 打包，产物落 dist/
+scripts/release.sh 2026.53.1            # 提交版本号、打 tag、推送、建 GitHub Release
+scripts/release.sh --rollback 2026.53.1 # 删 release 与远端 / 本地 tag
+scripts/release.sh --check-upload       # 验证上传通道
 ```
 
 包是 ad-hoc 签名（无开发者证书），下载者首次打开需右键「打开」。细节见 `docs/RELEASE.md`。
@@ -297,13 +298,15 @@ CAPTURE_PID=$!
 
 ### 版本号
 
-- **默认只加 patch**：除用户另有说明，发版一律只 +1 最后一位（`0.16.3` → `0.16.4`）。加功能、改结构、修 bug 都按这条走，不自行升 minor。
-- 升 minor / major 只在用户明确说「升 minor」「升 major」时做。
-- 动数据格式或要迁移：先问，不自行升 major。
-- 已经按旧规则发出去的版本不回滚、不改号，下一次按本条执行。
+- 版本格式 `<ISO周年>.<ISO周号两位补零>.<minor>`，例 `2026.48.1`、`2026.07.1`；tag 仍为 `v<版本>`（`v2026.48.1`）。
+- 年、周取 ISO 周口径：周一起始，跨年周归 ISO 周年，不出现第 0 周；周号两位补零。
+- 同一 ISO 年周内 `minor` 从 1 开始，每发一次 +1；进入新周重置为 1。
+- 发版前先跑 `scripts/release.sh --next` 取当前 ISO 年周的下一个版本号（同周已有版本取 minor 最大者 +1，否则 1）。它同时看已有 tag（`v<年>.<周>.*`）与 `project.yml` 里的 `CFBundleShortVersionString`。
+- 传入的年周必须等于发布当天的 ISO 年周，脚本会校验并拒绝。
+- 已经按旧规则发出去的 `0.x` 版本不回滚、不改号；更新通道仍能识别旧三段数字版本，年周版本数值上更大（`2026.01.1 > 0.17.20`）。
 - 版本号只由 `scripts/release.sh` 写入 `project.yml`。
 - 脚本在哪个分支跑，就把 `HEAD` 推到**那个分支**（分支跑就推分支，不推 main）。在 worktree 里发版后要自己补一次 `git push origin <分支>:main`，或者发版前先把分支合进 main 再跑。
-- 并行干活时版本号会被别人抢：发版前先 `git tag --list "v<版本>"` 与 `gh release list` 各看一眼，撞了就顺延。
+- 并行干活时版本号会被别人抢：发版前先跑 `scripts/release.sh --next`，再 `git tag --list "v<版本>"` 与 `gh release list` 各看一眼，撞了就顺延。
 
 ### 一行安装
 

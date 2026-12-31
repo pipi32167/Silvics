@@ -4,13 +4,16 @@
 
 ## 版本策略
 
-| 位 | 何时加 |
-| --- | --- |
-| major | 还不排期。数据格式不兼容时再说 |
-| minor | 完成一个阶段（P4、P5…） |
-| patch | 每次对外发布 |
+版本格式 `<ISO周年>.<ISO周号两位补零>.<minor>`，例 `2026.48.1`、`2026.07.1`。
 
-起点 `0.1.0`。tag 形如 `v0.1.0`，与 `CFBundleShortVersionString` 一致。
+| 位 | 取值 |
+| --- | --- |
+| ISO 周年 | 发布当天的 ISO 周年（4 位），周一起始，跨年周归 ISO 周年，不出现第 0 周 |
+| ISO 周号 | 发布当天的 ISO 周号，两位补零（`01`–`53`） |
+| minor | 同一 ISO 年周内从 `1` 开始，每发一次 +1；进入新周重置为 `1` |
+
+tag 形如 `v2026.48.1`，与 `CFBundleShortVersionString` 一致。
+传入版本的年周必须等于发布当天的 ISO 年周，脚本会在预检前校验。
 `CFBundleVersion`（构建号）用 `git rev-list --count HEAD`，每次发布唯一，不用手管。
 
 ## 发版前：先合并到 main
@@ -22,20 +25,24 @@
 
 在功能分支上跑会得到「tag 有了、main 没有」的状态，事后要手工补 `git push origin <分支>:main`。
 
-## 四条命令
+## 常用命令
 
 ```bash
+# 0. 取当前 ISO 年周的下一个版本号（同周已有版本取 minor 最大者 +1，否则 1）
+#    只看已有 tag 与 project.yml，不构建、不跑测试、不改文件，工作区脏也能跑
+NEXT="$(scripts/release.sh --next)"   # 例：2026.53.1
+
 # 1. 验证 GitHub 上传通道（可选，怀疑网络时用）
 scripts/release.sh --check-upload
 
 # 2. 先干跑：跑单测 + 构建 + 打包，不提交、不打 tag、不上传
-scripts/release.sh 0.1.1 --dry-run
+scripts/release.sh "$NEXT" --dry-run
 
 # 3. 正式发布（跑单测 → 构建 → 打包 → 二次确认）
-scripts/release.sh 0.1.1
+scripts/release.sh "$NEXT"
 
 # 4. 确认这次只动打包相关的东西，跳过单测门禁（发版记录里写原因）
-scripts/release.sh 0.1.1 --skip-tests
+scripts/release.sh "$NEXT" --skip-tests
 ```
 
 干跑完记得还原版本号：`git checkout -- project.yml`。
@@ -187,15 +194,15 @@ cdhash 由可执行文件内容算出，每次重新构建都变。所以新版�
 | 发布到一半失败（release 建了一半） | 同上回滚，再重跑 |
 | 上传 404 / 卡住 | 先 `--check-upload`；本机 `github.com` 的 HTTPS 不通，需要代理时设 `SILVICS_SPM_PROXY=http://127.0.0.1:7890` |
 | 构建卡在 `Fetching from https://github.com` | 同上，设 `SILVICS_SPM_PROXY` |
-| 想要中文概述 | `RELEASE_SUMMARY="一句话概述" scripts/release.sh 0.1.3` |
+| 想要中文概述 | `RELEASE_SUMMARY="一句话概述" scripts/release.sh 2026.53.1` |
 
 回滚只删 tag 与 release，不自动 revert 版本提交。需要时 `git revert`。
 
 ## 发布后自检
 
 ```bash
-gh release view v0.1.0 --repo pipi32167/Silvics
-hdiutil attach dist/Silvics-0.1.0.dmg      # 能看到 App 与 Applications 链接
+gh release view v2026.53.1 --repo pipi32167/Silvics
+hdiutil attach dist/Silvics-2026.53.1.dmg   # 能看到 App 与 Applications 链接
 codesign --verify --strict "/Volumes/Silvics/Silvics.app"
-shasum -a 256 dist/Silvics-0.1.0.dmg       # 与 release notes 里的值对比
+shasum -a 256 dist/Silvics-2026.53.1.dmg    # 与 release notes 里的值对比
 ```

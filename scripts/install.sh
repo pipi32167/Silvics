@@ -122,7 +122,7 @@ for arg in "$@"; do
 done
 
 if [ -n "$WANT_VERSION" ]; then
-  [[ "$WANT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "版本号要写成 x.y.z，收到：$WANT_VERSION"
+  [[ "$WANT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || die "版本号要写成三段数字（如 2026.48.1 或 0.17.20），收到：$WANT_VERSION"
 fi
 
 # ---------- 预检 ----------
