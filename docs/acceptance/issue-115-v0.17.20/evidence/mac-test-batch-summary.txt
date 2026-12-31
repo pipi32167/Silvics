@@ -1,0 +1,35 @@
+Silvics #115 Mac 分批测试与证据摘要
+日期: 2026-12-31
+Mac worktree HEAD: 2dcac2b75e8f4274c9a9910cffb65e221d620f9f（基线 0864c25，分支 feat/issue-115-integration）
+iOS worktree HEAD: 985d651cee39feb62264936a0dae653f307e5cb7（代码冻结 2ed5361）
+内置盘 RUN: /private/tmp/silvics-run.jzPEuLHQ
+隔离: 测试宿主使用 TestEnvironment → <TMPDIR>/silvics-tests-<pid>/；截图用隔离沙箱（库/vault 在场景目录，SILVICS_NO_SYNC=1）；未触碰真实库/vault/偏好/凭据/通用剪贴板/远端。
+
+Mac 分批（没有单次全量全绿）
+- test-accept-full.log  (bc454ec): 901 通过 / 0 失败, exit=75, ** TEST INTERRUPTED **（为隔离通用剪贴板主动中止）
+- test-accept-batch1.log (2dcac2b): 41/41 通过, exit=0（Issue115ReaderTests 22 + Issue79TableFallbackTests 19）
+- test-accept-batch2.log (2dcac2b): 1403 通过 + 2 次外部强退, exit=65
+  xcresult Test-Silvics-2026.12.31_11-17-33-+0800.xcresult: passed=1403 failed=2 skipped=0
+  2 项 failureText 均为 "Test crashed with signal term."；loginwindow _LSForceQuitApplication 强退名为 Silvics 的测试宿主（pid 22163 / 27746）；无崩溃报告、无 failed 断言
+  82 个类由 test-skip-classes.txt 跳过（其通过记录在 bc454ec full 中；git diff bc454ec 2dcac2b 仅 NewClipSheet.swift、Issue115ReaderTests.swift、Issue79TableFallbackTests.swift，后两者由 batch1 在 2dcac2b 重跑）
+- test-recheck-two.log / test-recheck-two-run2.log (2dcac2b): 2/2 通过 ×2, exit=0（仅重跑强退的 2 项）
+- 去重覆盖: 2306/2306 个独立用例（199 个类）至少一次 passed；failed and never passed anywhere: []
+- 声明 vs 观测: 源码声明 199 类 2306 方法；观测 199 类 2306；declared_not_observed=0, observed_not_declared=0
+  （脚本与输出: RUN/recount.py|txt, parse_declared.py, covered.py, coverage-final.txt）
+
+红绿与失败历史（保留）
+- test-red-conflict-app.log (3 tests / 9 failures) 的 VaultSync/GitClient 字节等于 0864c25，为旧源码，不可作为当前复现依据；当前红日志用 test-red-conflict-app-2.log (3 tests / 15 failures，新同步层 + 旧 AppState)
+- test-green-conflict-final.log: 34/34 通过（Issue115ConflictResolutionTests 12 + Issue115SyncCompatibilityTests 12 + SyncSettingsTests 6 + ClipWiringTests 冲突 4）
+- test-red-clipfix-1.log: 6 tests / 25 failures（9f2cbe8 旧 Sources）→ test-green-clipfix-2.log: 6/6 通过；test-green-clipfix-related-final.log: 249/249 通过
+- test-red-snapshot-alias.log / test-red-snapshot-link.log（旧红保留）→ test-green-snapshot-link.log: 22/22 通过；test-int-6.log: 39/39 通过
+- 两项 batch2 补测原命令与日志留在 RUN/run-recheck-two.sh、test-recheck-two*.log(+.exit)
+
+swiftlint 未通过
+- RUN/lint-accept/lint-delta.txt 采于 bc454ec 的 41 个改动文件：252 Error / 570 Warning（822 条）
+- 对比 0864c25 基线 34 个既有文件：183 Error / 498 Warning（681 条）；Error +69
+- 2dcac2b 之后未重跑 lint，不得声称 lint 已过
+
+XCTest 清理与隔离核对
+- ~/.local/bin/xctest-cache-clean.sh -y --kill-orphans: exit=0，XCTestDevices 0 个、释放 0 MB（RUN/xctest-clean-recheck.log）
+- 补测前后真实库 silvics.sqlite mtime 仍 Dec 30 10:44；真实 vault HEAD 仍 b3163b7（RUN/recheck-pre.txt / recheck-post.txt）
+- xcb.sh 各路径在 /private/tmp/silvics-run.jzPEuLHQ（内置盘），/Volumes 命中 0

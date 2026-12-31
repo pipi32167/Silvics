@@ -1,0 +1,88 @@
+# Silvics #115 strict both-sides compatibility acceptance (iOS worker)
+date_utc: 2026-12-31T03:30:13Z
+cwd: /Volumes/WD_BLACK_2T/projects/worktrees/Silvics-iOS-115-integration
+ios_repo_head: 985d651cee39feb62264936a0dae653f307e5cb7
+mac_repo_head: 2dcac2b75e8f4274c9a9910cffb65e221d620f9f
+work_dir: /Volumes/WD_BLACK_2T/tmp/silvics-115-final-both/silvics-sync-compat (pre-run: absent -> owned by this run)
+deps:
+  libgit2: /Volumes/WD_BLACK_2T/tmp/silvics-115-refresh-derived/SourcePackages/checkouts/libgit2
+  GRDB:    /Volumes/WD_BLACK_2T/work/million/Silvics/.build/SourcePackages/checkouts/GRDB.swift
+  markdown:/Volumes/WD_BLACK_2T/work/million/Silvics/.build/SourcePackages/checkouts/swift-markdown
+  cmark:   /Volumes/WD_BLACK_2T/work/million/Silvics/.build/SourcePackages/checkouts/swift-cmark
+DEVELOPER_DIR: /Applications/Xcode.app/Contents/Developer
+command: Tools/SyncCompat/run.sh --strict-mac-gaps --mac-repo /Volumes/WD_BLACK_2T/work/dev/Silvics-issue-115-integration --ios-repo /Volumes/WD_BLACK_2T/projects/worktrees/Silvics-iOS-115-integration --work /Volumes/WD_BLACK_2T/tmp/silvics-115-final-both
+exit_code: 0
+scenariosFailed: 0
+macSideBlockers: 0
+summary_line: SUMMARY: scenariosFailed=0 macSideBlockers=0 in 79.10s
+conflict_evidence:
+  - iOS blocked conflict: items=1, remote unchanged 5c0b8bdf
+  - iOS conflict persisted after reopen
+  - iOS rejected stale resolution against b0d0e173
+  - iOS manual resolution confirmed a562842e
+  - Mac conflict diagnostic: conflicts=1 pushed=false remoteMoved=false archives=2
+  - iOS clip re-enable produced conflict (safe block): 1
+  - iOS blocked same-day journal conflict with both bodies in conflict set; manual merge confirmed b25f3eff
+  - iOS blocked delete-edit conflict and retained local text; local resolution restored note da323ce4
+--- full stdout (from /tmp/strict-both-raw.log) ---
+compat: ios=/Volumes/WD_BLACK_2T/projects/worktrees/Silvics-iOS-115-integration@985d651cee39feb62264936a0dae653f307e5cb7 mac=/Volumes/WD_BLACK_2T/work/dev/Silvics-issue-115-integration@2dcac2b75e8f4274c9a9910cffb65e221d620f9f work=/Volumes/WD_BLACK_2T/tmp/silvics-115-final-both/silvics-sync-compat
+compat: note: expected reference Mac 0864c25affca22ff1964721033be46f71cb3e6ad, using 2dcac2b75e8f4274c9a9910cffb65e221d620f9f
+compat: run dirs stay under /Volumes/WD_BLACK_2T/tmp/silvics-115-final-both/silvics-sync-compat/run (isolated local bare git remotes only)
+== roundtrip ==
+  - Mac first sync pushed (写出 4 个文件，已推送)
+  - remote commit 1 12c620bc files=11
+  - iOS round 1 pushed 9bdb966e with attachment
+  - Mac pull 1: 拉入 2 篇，远端删除 1 篇，模板 3 份，写出 3 个文件，已推送
+  - Mac round 2 pushed f88e8712
+  - Mac pull 2: 写出 1 个文件，已推送
+  - no-change resync: commits stayed 8
+  - Mac verify ok: 2 篇，哈希一致
+PASS roundtrip (18.82s)
+== mac-new-types ==
+  - Mac committed annotations/an-demo.md (289 bytes)
+  - iOS clone accepted annotation vault
+  - iOS sync with annotation vault succeeded
+  - Mac pull after iOS: 拉入 1 篇，写出 2 个文件，已推送
+  - iOS pulled Mac annotation update unmodified (306 bytes)
+PASS mac-new-types (6.58s)
+== conflict ==
+  - iOS blocked conflict: items=1, remote unchanged 5c0b8bdf
+  - iOS conflict persisted after reopen
+  - iOS rejected stale resolution against b0d0e173
+  - iOS manual resolution confirmed a562842e
+  - Mac conflict diagnostic: conflicts=1 pushed=false remoteMoved=false archives=2
+PASS conflict (11.57s)
+== offline-reject ==
+  - iOS offline sync failed as expected: MobileGitError
+  - iOS offline retry succeeded eeefe0ef
+  - Mac offline sync failed as expected: Failure
+  - Mac offline retry pushed
+  - both offline edits preserved
+  - iOS push rejected as non-fast-forward; retry requested
+  - concurrent push retry merged both edits
+PASS offline-reject (12.21s)
+== interruption ==
+  - iOS recovered partial multi-file write (files restored, journal cleared)
+  - iOS apply failure rolled back via transaction recovery
+  - iOS post-recovery sync applied all Mac changes
+PASS interruption (3.21s)
+== clip-switch ==
+  - iOS syncClips=false preserved local clip and published regular note
+  - iOS syncClips=false kept both local and remote clip edits separate
+  - iOS clip re-enable produced conflict (safe block): 1
+  - clip re-enable published local clip + attachment and preserved original.html
+PASS clip-switch (9.24s)
+== mac-clip-off ==
+  - Mac syncClips=false kept local clip local and published regular note (写出 2 个文件，已推送)
+  - Mac syncClips=false pull preserved remote clip and attachment
+  - Mac syncClips=false local clip still preserved after remote clip pull
+PASS mac-clip-off (7.89s)
+== delete-journal-conflicts ==
+  - iOS blocked delete-edit conflict and retained local text
+  - delete/edit local resolution restored note da323ce4
+  - iOS blocked same-day journal conflict with both bodies in conflict set
+  - same-day journal manual merge confirmed b25f3eff
+PASS delete-journal-conflicts (9.57s)
+SUMMARY: scenariosFailed=0 macSideBlockers=0 in 79.10s
+compat: run log: /Volumes/WD_BLACK_2T/tmp/silvics-115-final-both/silvics-sync-compat/evidence/last-run.log
+EXIT=0
