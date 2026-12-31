@@ -7602,7 +7602,18 @@ enum DebugCapture {
 
     @MainActor
     private static func captureAll(to path: String) {
-        let windows = NSApp.windows.filter { $0.isVisible && $0.contentView != nil && $0.contentView?.bounds.width ?? 0 > 80 }
+        // 仅取证：`SILVICS_CAPTURE_WEBSNAP=1` 时用 `WKWebView.takeSnapshot` 把隔离快照
+        // 的内容画回窗口图里（离屏 `cacheDisplay` / `dataWithPDF` 拍不到 WebKit 的远程层）。
+        if ProcessInfo.processInfo.environment["SILVICS_CAPTURE_WEBSNAP"] == "1" {
+            Task { @MainActor in await captureAllWithWebSnapshots(to: path) }
+            return
+        }
+        captureAllSync(to: path)
+    }
+
+    @MainActor
+    private static func captureAllSync(to path: String) {
+        let windows = visibleCaptureWindows()
         guard !windows.isEmpty else {
             print("[Silvics] capture: 没有可见窗口")
             return
@@ -7616,15 +7627,99 @@ enum DebugCapture {
             Self.restore(restored)
             guard let data else { continue }
             let target = windows.count == 1 ? path : path.replacingOccurrences(of: ".png", with: "-\(index).png")
-            let url = URL(fileURLWithPath: target)
-            try? FileManager.default.createDirectory(
-                at: url.deletingLastPathComponent(), withIntermediateDirectories: true
-            )
-            do {
-                try data.write(to: url)
-                print("[Silvics] captured \(target) (\(Int(bounds.width))x\(Int(bounds.height)))")
-            } catch {
-                print("[Silvics] capture failed: \(error)")
+            writeCapture(data, to: target, bounds: bounds)
+        }
+    }
+
+    @MainActor
+    private static func visibleCaptureWindows() -> [NSWindow] {
+        NSApp.windows.filter { $0.isVisible && $0.contentView != nil && ($0.contentView?.bounds.width ?? 0) > 80 }
+    }
+
+    @MainActor
+    private static func writeCapture(_ data: Data, to target: String, bounds: NSRect) {
+        let url = URL(fileURLWithPath: target)
+        try? FileManager.default.createDirectory(
+            at: url.deletingLastPathComponent(), withIntermediateDirectories: true
+        )
+        do {
+            try data.write(to: url)
+            print("[Silvics] captured \(target) (\(Int(bounds.width))x\(Int(bounds.height)))")
+        } catch {
+            print("[Silvics] capture failed: \(error)")
+        }
+    }
+
+    /// 窗口图 + `ClipSnapshotWebView` 自己的 `takeSnapshot`。坐标按窗口内容视图的缩放换算，
+    /// 只替换隔离快照那块区域，其余像素来自同一张窗口图。
+    @MainActor
+    private static func captureAllWithWebSnapshots(to path: String) async {
+        let windows = visibleCaptureWindows()
+        guard !windows.isEmpty else {
+            print("[Silvics] capture: 没有可见窗口")
+            return
+        }
+        for (index, window) in windows.enumerated() {
+            guard let content = window.contentView else { continue }
+            let view = capturesWindowFrame ? (content.superview ?? content) : content
+            let bounds = view.bounds
+            let restored = Self.neutraliseEffectViews(in: view)
+            let data = Self.pngData(of: view, bounds: bounds)
+            Self.restore(restored)
+            guard let data else { continue }
+            var output = data
+            let snapshots = snapshotWebViews(in: view)
+            if !snapshots.isEmpty, let baseImage = NSImage(data: data),
+               let baseCG = baseImage.cgImage(forProposedRect: nil, context: nil, hints: nil) {
+                let width = baseCG.width
+                let height = baseCG.height
+                if let ctx = CGContext(
+                    data: nil,
+                    width: width,
+                    height: height,
+                    bitsPerComponent: 8,
+                    bytesPerRow: 0,
+                    space: CGColorSpaceCreateDeviceRGB(),
+                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+                ) {
+                    ctx.interpolationQuality = .high
+                    ctx.draw(baseCG, in: CGRect(x: 0, y: 0, width: width, height: height))
+                    let scaleX = CGFloat(width) / max(bounds.width, 1)
+                    let scaleY = CGFloat(height) / max(bounds.height, 1)
+                    for snapshot in snapshots {
+                        guard let image = await webSnapshotImage(of: snapshot),
+                              let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else { continue }
+                        let rect = snapshot.convert(snapshot.bounds, to: view)
+                        ctx.draw(cg, in: CGRect(
+                            x: rect.minX * scaleX, y: rect.minY * scaleY,
+                            width: rect.width * scaleX, height: rect.height * scaleY
+                        ))
+                    }
+                    if let composed = ctx.makeImage(),
+                       let encoded = NSBitmapImageRep(cgImage: composed).representation(using: .png, properties: [:]) {
+                        output = encoded
+                    }
+                }
+            }
+            let target = windows.count == 1 ? path : path.replacingOccurrences(of: ".png", with: "-\(index).png")
+            writeCapture(output, to: target, bounds: bounds)
+        }
+    }
+
+    @MainActor
+    private static func snapshotWebViews(in view: NSView) -> [ClipSnapshotWebView] {
+        guard !view.isHiddenOrHasHiddenAncestor else { return [] }
+        var out: [ClipSnapshotWebView] = []
+        if let snapshot = view as? ClipSnapshotWebView { out.append(snapshot) }
+        for sub in view.subviews { out += snapshotWebViews(in: sub) }
+        return out
+    }
+
+    @MainActor
+    private static func webSnapshotImage(of view: ClipSnapshotWebView) async -> NSImage? {
+        await withCheckedContinuation { continuation in
+            view.takeSnapshot(with: nil) { image, _ in
+                continuation.resume(returning: image)
             }
         }
     }
