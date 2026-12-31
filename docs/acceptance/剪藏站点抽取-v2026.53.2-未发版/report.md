@@ -11,7 +11,7 @@
 | 缓存版本 | 不适用（macOS 原生应用） |
 | 验收人 | agent |
 | 目标版本 | 2026.53.2（未发版；主线年周编号规则，当前 tag v2026.53.1 同周 minor+1） |
-| 测试版本 | 合并前全量 2301 条全绿：2d675c4（$RUN/full-tests-final.xcresult）；合并 cabcdda 后局部 234 条全绿：a61a22b（merge115-tests-final.xcresult，13 个受主线影响的剪藏交叉测试类）；评审返工 e07cbbb：聚焦 56 条全绿（green-f1f5-focused.xcresult），同一批 13 类 246 条全绿（green-f1f5-clips.xcresult），新用例在旧 e793227 源码上红测 14 个方法 / 25 条断言失败（red-f1f5-final.xcresult，failedTests=14）；本轮 P2 修复 4ac21e1：聚焦 65 条全绿（green-p2b.xcresult：ClipSiteExtractionTests 29 + ClipSiteCaptureTests 35 + Issue115ReaderTests 1），9 条新用例里的 7 个方法在 6611a8d 源码上红（red-p2b.xcresult，failedTests=7 / 11 条断言失败）；两轮后均未重跑全量 |
+| 测试版本 | 合并前全量 2301 条全绿：2d675c4（$RUN/full-tests-final.xcresult）；合并 cabcdda 后局部 234 条全绿：a61a22b（merge115-tests-final.xcresult，13 个受主线影响的剪藏交叉测试类）；评审返工 e07cbbb：聚焦 56 条全绿（green-f1f5-focused.xcresult），同一批 13 类 246 条全绿（green-f1f5-clips.xcresult），新用例在旧 e793227 源码上红测 14 个方法 / 25 条断言失败（red-f1f5-final.xcresult，failedTests=14）；本轮 P2 修复 4ac21e1：聚焦 65 条全绿（green-p2b.xcresult：ClipSiteExtractionTests 29 + ClipSiteCaptureTests 35 + Issue115ReaderTests 1），9 条新用例里的 7 个方法在 6611a8d 源码上红（red-p2b.xcresult，failedTests=7 / 11 条断言失败）；两轮后均未重跑全量；本轮另跑四类 109 条（ClipSiteExtractionTests + ClipSiteCaptureTests + Issue115ReaderTests + Issue115ClipImageTests）：green-p2-wide2.xcresult 109 passed / 0 failed 全绿；同命令首次 green-p2-wide.xcresult 为 108 过 1 败 —— Issue115ReaderTests/testPastedPlainTextKeepsNewlinesAndReopens 等 6 s 自动保存超时，单跑即过（zz-paste-single2.log，4.5 s），是这条用例的偶发超时，与本轮改动无调用关系 |
 | 本轮说明 | 只修只读复查的 P2：登录墙/错误页登录证据范围（P2-2/P2-3）、目标 ID 边界（P2-4）与报告口径（P2-1），不涉及界面改动、不改版本号、不合并/推送/发版/回复 issue；未访问真实站点。发版前仍待：真实公开 X /i/article/<id> 与真实公众号页面各采样一次、合并到 main 后重跑全量测试 |
 
 ## 结论
