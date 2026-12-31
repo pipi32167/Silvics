@@ -400,10 +400,25 @@ enum ClipSiteCapture {
     static func focusedDocument(doctype: String, headHTML: String, targetHTML: String) -> String? {
         let target = ClipSnapshotHTML.sanitize(targetHTML).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !target.isEmpty else { return nil }
-        let head = ClipSnapshotHTML.sanitize(headHTML)
+        // 目标容器候选只代表这一块内容，不能带着原页的 og:url 让兜底逻辑把错容器认成目标。
+        let head = strippingURLMetadata(from: ClipSnapshotHTML.sanitize(headHTML))
         let headPart = head.isEmpty ? "<head></head>" : head
         let docType = doctype.isEmpty ? "<!DOCTYPE html>" : doctype
         return "\(docType)\n<html>\(headPart)<body>\(target)</body></html>"
+    }
+
+    private static func strippingURLMetadata(from html: String) -> String {
+        var out = html
+        let patterns = [
+            #"(?is)<meta\b[^>]*\bproperty\s*=\s*["']og:url["'][^>]*>"#,
+            #"(?is)<meta\b[^>]*\bname\s*=\s*["']og:url["'][^>]*>"#,
+        ]
+        for pattern in patterns {
+            guard let regex = try? NSRegularExpression(pattern: pattern) else { continue }
+            let range = NSRange(out.startIndex..<out.endIndex, in: out)
+            out = regex.stringByReplacingMatches(in: out, options: [], range: range, withTemplate: "")
+        }
+        return out
     }
 
     // MARK: - 静态 HTML 校验
@@ -416,6 +431,11 @@ enum ClipSiteCapture {
         let length = visible.count
         switch target.site {
         case .x:
+            if target.kind == .xArticle {
+                // X 长文页即使还带着文章容器与正文，只要页面停在登录墙/拦截页也不能当有效文章。
+                if let login = xLoginIssue(html: html, visible: visible) { return login }
+                if let blocked = xBlockedIssue(visible) { return blocked }
+            }
             if hasXStrongContent(html: html, target: target, visibleLength: length) { return nil }
             if let login = xLoginIssue(html: html, visible: visible) { return login }
             if let unavailable = xUnavailableIssue(visible) { return unavailable }
@@ -434,13 +454,18 @@ enum ClipSiteCapture {
             }
             return .targetUnavailable("知乎页面里没有找到目标回答或文章的正文")
         case .wechat:
-            let hasContent = hasWeChatContent(html)
-            if length < 800 || !hasContent {
-                if let blocked = wechatBlockedIssue(visible) { return blocked }
-                if let unavailable = wechatUnavailableIssue(visible) { return unavailable }
-                if let login = wechatLoginIssue(visible) { return login }
+            let assessment = ClipSiteExtractor.assessWeChatPage(html: html)
+            if let issue = assessment.issue {
+                switch issue {
+                case .blocked:
+                    return .accessBlocked("微信要求验证或限制访问")
+                case .loginRequired:
+                    return .loginRequired("微信页面提示需要登录")
+                default:
+                    return .contentUnavailable("微信提示这篇文章不可查看")
+                }
             }
-            if hasContent, length > 0 { return nil }
+            if assessment.usableContent { return nil }
             return .targetUnavailable("微信页面里没有找到文章正文")
         }
     }
@@ -593,13 +618,18 @@ enum ClipSiteCapture {
         case .zhihuQuestion:
             let patterns = [
                 #"/question/"# + id + #"(?:[/?"'#&]|$)"#,
-                #"(?i)(?:questionId|question_id)(?:&quot;|["'])?\s*[:=]\s*(?:&quot;|["'])?"# + id + #"(?:\D|$)"#,
+                #"(?i)(?:questionId|question_id|itemId)(?:&quot;|["'])?\s*[:=]\s*(?:&quot;|["'])?"# + id + #"(?:\D|$)"#,
+                #"(?i)\bid\s*=\s*["'](?:question-|question_)?"# + id + #"["']"#,
+                #"(?i)data-(?:question)-id\s*=\s*["']"# + id + #"["']"#,
             ]
             return patterns.contains { containsMatch(html, pattern: $0) }
         case .zhihuArticle:
             let patterns = [
                 #"/p/"# + id + #"(?:[/?"'#&]|$)"#,
-                #"(?i)(?:postId|articleId)(?:&quot;|["'])?\s*[:=]\s*(?:&quot;|["'])?"# + id + #"(?:\D|$)"#,
+                #"/article/"# + id + #"(?:[/?"'#&]|$)"#,
+                #"(?i)(?:postId|articleId|itemId)(?:&quot;|["'])?\s*[:=]\s*(?:&quot;|["'])?"# + id + #"(?:\D|$)"#,
+                #"(?i)\bid\s*=\s*["'](?:article-|article_|post-|post_)?"# + id + #"["']"#,
+                #"(?i)data-(?:article|post|item)-id\s*=\s*["']"# + id + #"["']"#,
             ]
             return patterns.contains { containsMatch(html, pattern: $0) }
         default:
@@ -608,15 +638,22 @@ enum ClipSiteCapture {
     }
 
     private static func hasZhihuStrongContent(html: String, target: ClipSiteTarget, visibleLength: Int) -> Bool {
-        guard hasRichText(html) else { return false }
-        switch target.kind {
-        case .zhihuAnswer:
-            return zhihuHasEvidence(html: html, target: target) && visibleLength > 20
-        case .zhihuQuestion, .zhihuArticle:
-            return visibleLength > 20
-        default:
-            return false
+        guard hasRichText(html), visibleLength > 20 else { return false }
+        let body = removingHead(html)
+        return zhihuHasEvidence(html: body, target: target)
+    }
+
+    private static func removingHead(_ html: String) -> String {
+        guard let regex = try? NSRegularExpression(pattern: #"(?is)<head\b[^>]*>.*?</head\s*>"#) else {
+            return html
         }
+        let ns = html as NSString
+        return regex.stringByReplacingMatches(
+            in: html,
+            options: [],
+            range: NSRange(location: 0, length: ns.length),
+            withTemplate: ""
+        )
     }
 
     private static func zhihuLoginIssue(html: String, visible: String) -> ClipWebCaptureError? {
@@ -663,44 +700,4 @@ enum ClipSiteCapture {
         return nil
     }
 
-    // 微信
-
-    private static func hasWeChatContent(_ html: String) -> Bool {
-        containsMatch(html, pattern: #"(?is)id\s*=\s*["']js_content["']"#)
-    }
-
-    private static func wechatBlockedIssue(_ visible: String) -> ClipWebCaptureError? {
-        let lower = visible.lowercased()
-        let markers = [
-            "环境异常", "完成验证后即可继续访问", "访问过于频繁", "操作过于频繁", "请稍后再试",
-            "验证码", "当前环境异常", "系统繁忙", "请在微信客户端打开链接",
-            "使用微信扫描二维码", "请使用微信扫一扫", "请在微信中打开",
-        ]
-        if markers.contains(where: { lower.contains($0) }) {
-            return .accessBlocked("微信要求验证或限制访问")
-        }
-        return nil
-    }
-
-    private static func wechatUnavailableIssue(_ visible: String) -> ClipWebCaptureError? {
-        let lower = visible.lowercased()
-        let markers = [
-            "该内容已被发布者删除", "此内容因违规无法查看", "内容已被删除", "该公众号已迁移",
-            "此内容发送失败无法查看", "该内容暂时无法查看", "链接已过期", "参数错误",
-            "该文章已被删除", "已停止访问该网页",
-        ]
-        if markers.contains(where: { lower.contains($0) }) {
-            return .contentUnavailable("微信提示这篇文章不可查看")
-        }
-        return nil
-    }
-
-    private static func wechatLoginIssue(_ visible: String) -> ClipWebCaptureError? {
-        let lower = visible.lowercased()
-        let markers = ["请先登录", "登录微信", "扫码登录"]
-        if markers.contains(where: { lower.contains($0) }) {
-            return .loginRequired("微信页面提示需要登录")
-        }
-        return nil
-    }
 }

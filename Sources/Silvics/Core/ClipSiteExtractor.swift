@@ -109,6 +109,90 @@ enum ClipSiteExtractor {
         return article
     }
 
+    private struct XArticleEvidence {
+        var target = false
+        var other = false
+    }
+
+    /// 候选容器是否带目标 / 别的 `/article/<id>` 证据；口径与渲染脚本一致。
+    private static func xArticleEvidence(in node: HTMLTree.Node, id: String) -> XArticleEvidence {
+        var evidence = XArticleEvidence()
+        let escapedID = NSRegularExpression.escapedPattern(for: id)
+        let targetPattern = #"(?i)(?:/article/"# + escapedID + #"(?:[/?"'#&]|$)|(?:articleId|article_id)["']?\s*[:=]\s*["']?"# + escapedID + #"(?:\D|$))"#
+        for item in [node] + allDescendants(node) {
+            if name(item) == "a", let href = attr(item, "href"), let linkID = xArticleID(inHref: href) {
+                if linkID == id { evidence.target = true } else { evidence.other = true }
+            }
+            for (key, rawValue) in item.attrs {
+                let lowerKey = key.lowercased()
+                let value = ClipExtractor.decodeEntities(rawValue).trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !value.isEmpty else { continue }
+                if lowerKey == "data-article-id" || lowerKey == "data-id" {
+                    if value == id {
+                        evidence.target = true
+                    } else if lowerKey == "data-article-id", isNumericID(value) {
+                        evidence.other = true
+                    }
+                }
+                if lowerKey == "data-testid", !id.isEmpty, value.lowercased().contains(id) {
+                    evidence.target = true
+                }
+                if value.contains("/article/") || value.lowercased().contains("articleid")
+                    || value.lowercased().contains("article_id") {
+                    if containsMatchPattern(value, pattern: targetPattern) { evidence.target = true }
+                    for found in xArticleIDs(in: value) where found != id { evidence.other = true }
+                }
+            }
+        }
+        return evidence
+    }
+
+    private static func xArticleID(inHref href: String) -> String? {
+        let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        if let components = URLComponents(string: trimmed) {
+            if let host = components.host?.lowercased(), !host.isEmpty, !ClipURL.isXHost(host) {
+                return nil
+            }
+            if let id = ClipURL.pathID(after: "article", in: components.path) { return id }
+        }
+        let path = trimmed.split(separator: "?").first.map(String.init) ?? trimmed
+        let withoutFragment = path.split(separator: "#").first.map(String.init) ?? path
+        if let id = ClipURL.pathID(after: "article", in: withoutFragment) { return id }
+        return firstRegexMatch(in: trimmed, pattern: #"/article/(\d+)(?:[/?"'#&]|$)"#)
+    }
+
+    private static func xArticleIDs(in text: String) -> [String] {
+        let pattern = #"(?i)(?:/article/|articleId["']?\s*[:=]\s*["']?|article_id["']?\s*[:=]\s*["']?)(\d+)"#
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return [] }
+        let ns = text as NSString
+        return regex.matches(in: text, range: NSRange(location: 0, length: ns.length)).compactMap { match in
+            guard match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: text) else { return nil }
+            return String(text[range])
+        }
+    }
+
+    private static func isNumericID(_ value: String) -> Bool {
+        !value.isEmpty && value.allSatisfy { $0.isASCII && $0.isNumber }
+    }
+
+    private static func containsMatchPattern(_ text: String, pattern: String) -> Bool {
+        guard let regex = try? NSRegularExpression(pattern: pattern) else { return false }
+        let ns = text as NSString
+        return regex.firstMatch(in: text, range: NSRange(location: 0, length: ns.length)) != nil
+    }
+
+    private static func xLongformSignal(_ node: HTMLTree.Node) -> Bool {
+        let testid = (attr(node, "data-testid") ?? "").lowercased()
+        return testid.contains("article") || testid.contains("longform") || testid.contains("note")
+    }
+
+    private static func xTweetLike(_ node: HTMLTree.Node) -> Bool {
+        let testid = (attr(node, "data-testid") ?? "").lowercased()
+        if testid == "tweet" { return true }
+        return !xTimeLinkStatusIDs(in: node).isEmpty
+    }
+
     static func extractXArticle(html raw: String, baseURL: URL?, articleID: String) throws -> ClipExtractor.Article {
         let root = HTMLTree.parse(raw)
         let structured = ClipExtractor.jsonLD(in: raw)
@@ -118,16 +202,42 @@ enum ClipSiteExtractor {
             return testid.contains("article") || testid.contains("longform") || testid.contains("note")
         }
         let top = topmost(candidates)
-        guard let container = top.max(by: { $0.textLength < $1.textLength }) else {
+        let evidenceList = top.map { node in
+            (node: node, evidence: xArticleEvidence(in: node, id: articleID), length: node.textLength)
+        }
+        let targetMatches = evidenceList.filter { $0.evidence.target }
+        let hasOther = evidenceList.contains { $0.evidence.other }
+        var selected: HTMLTree.Node?
+        if !targetMatches.isEmpty {
+            selected = targetMatches.max { lhs, rhs in
+                xArticleCandidateScore(lhs.node, length: lhs.length, target: true)
+                    < xArticleCandidateScore(rhs.node, length: rhs.length, target: true)
+            }?.node
+        } else if hasOther {
+            // 页面里只有带别的文章 ID 的容器：不能拿它替代目标文章。
+            selected = nil
+        } else {
+            let allowed = evidenceList
+            let longform = allowed.filter { xLongformSignal($0.node) }
+            let pool = longform.isEmpty ? allowed : longform
+            selected = pool.max { lhs, rhs in
+                xArticleCandidateScore(lhs.node, length: lhs.length, target: false)
+                    < xArticleCandidateScore(rhs.node, length: rhs.length, target: false)
+            }?.node
+        }
+        guard let container = selected else {
             if xLoginWall(raw) { throw ClipExtractionError.loginRequired(site: "X") }
             if containsAny(raw, xBlockedPhrases) { throw ClipExtractionError.blocked(site: "X") }
+            if hasOther { throw ClipExtractionError.targetNotFound(site: "X 长文") }
             throw ClipExtractionError.contentUnavailable(site: "X")
         }
         replaceXEmojiImages(in: container)
         let truncated = hasTruncationControl(in: container)
         let body = cleanSiteBody(HTMLMarkdown.renderPreWrap(container, baseURL: baseURL))
+        // 拿到容器之后、认正文之前先核对登录墙 / 拦截页：登录页也可能带文章容器与文字。
+        if xLoginWall(raw) { throw ClipExtractionError.loginRequired(site: "X") }
+        if containsAny(raw, xBlockedPhrases) { throw ClipExtractionError.blocked(site: "X") }
         guard !body.isEmpty else {
-            if xLoginWall(raw) { throw ClipExtractionError.loginRequired(site: "X") }
             throw ClipExtractionError.contentUnavailable(site: "X")
         }
         var article = ClipExtractor.Article()
@@ -138,6 +248,14 @@ enum ClipSiteExtractor {
         article.body = body
         article.quality = siteQuality(body: body, truncated: truncated || hasTruncationLine(in: body))
         return article
+    }
+
+    private static func xArticleCandidateScore(_ node: HTMLTree.Node, length: Int, target: Bool) -> Int {
+        var score = length
+        if target { score += 1_000_000_000 }
+        if xLongformSignal(node) { score += 1_000_000 }
+        if !xTweetLike(node) { score += 100_000 }
+        return score
     }
 
     private static func xArticleNodes(in root: HTMLTree.Node) -> [HTMLTree.Node] {
@@ -413,10 +531,179 @@ enum ClipSiteExtractor {
 
     // MARK: - 微信公众号
 
-    private static let wechatBlockedPhrases = [
-        "环境异常", "完成验证", "访问过于频繁", "该内容已被发布者删除",
-        "此内容因违规无法查看", "该内容已被删除", "链接已过期", "参数错误",
+    private static let wechatBlockedMarkers = [
+        "环境异常", "当前环境异常", "完成验证", "完成验证后即可继续访问",
+        "访问过于频繁", "操作过于频繁", "请稍后再试", "验证码", "系统繁忙",
+        "请在微信客户端打开链接", "使用微信扫描二维码", "请使用微信扫一扫",
+        "请在微信中打开", "系统检测到异常",
     ]
+
+    private static let wechatUnavailableMarkers = [
+        "该内容已被发布者删除", "此内容因违规无法查看", "该内容已被删除", "内容已被删除",
+        "该公众号已迁移", "此内容发送失败无法查看", "该内容暂时无法查看", "链接已过期",
+        "参数错误", "该文章已被删除", "已停止访问该网页",
+    ]
+
+    private static let wechatLoginMarkers = [
+        "请先登录", "登录微信", "扫码登录", "登录后查看", "请在微信客户端打开",
+    ]
+
+    private static let wechatNoticeFillers = [
+        "当前", "您当前", "请", "您", "后", "即可", "继续", "访问", "稍后", "再试",
+        "重试", "完成", "验证", "提示", "微信", "公众平台", "公众号", "网页", "页面",
+        "链接", "二维码", "扫描", "使用", "打开", "客户端", "该", "此", "内容", "文章",
+        "已被", "被", "无法", "查看", "暂时", "暂停", "服务", "系统", "繁忙", "操作",
+        "过于", "频繁", "异常", "环境", "参数", "错误", "过期", "删除", "发布者",
+        "违规", "迁移", "失败", "停止", "首页", "返回", "刷新", "存在", "问题", "出现",
+        "发生", "要求", "限制", "登录", "扫码", "关注", "下方", "点击", "按钮", "进行",
+        "重新", "加载", "稍候", "网络", "连接", "超时", "在小说阅读器读本章", "去阅读",
+        "微信扫一扫关注该公众号", "扫一扫关注该公众号", "点击上方蓝字", "长按识别二维码",
+        "长按二维码", "识别二维码", "阅读原文", "预览时标签不可点", "收录于话题",
+        "点赞", "在看", "分享", "收藏", "留言", "写留言", "作者简介", "责任编辑",
+        "微信扫一扫", "视频小程序", "轻触阅读原文", "继续滑动看下一个", "向上滑动看下一个",
+    ]
+
+    struct WeChatPageAssessment {
+        var contentNode: HTMLTree.Node?
+        var hasContentNode: Bool
+        var contentText: String
+        var usableContent: Bool
+        var truncated: Bool
+        var issue: ClipExtractionError?
+    }
+
+    /// 微信页面与正文的统一判定：先核验 `js_content`，再按「整条内容是不是错误提示本身」
+    /// （去掉提示短语/常见连接词后所剩无几）识别拦截、删除与登录页；不靠单一长度阈值。
+    static func assessWeChatPage(html raw: String) -> WeChatPageAssessment {
+        assessWeChatPage(root: HTMLTree.parse(raw), raw: raw)
+    }
+
+    private static func assessWeChatPage(root: HTMLTree.Node, raw: String) -> WeChatPageAssessment {
+        let contentNode = allDescendants(root).first(where: {
+            (attr($0, "id") ?? "").lowercased() == "js_content"
+        })
+        let hasContentNode = contentNode != nil
+        let contentText = contentNode.map { cleanText($0) } ?? ""
+        let usable = hasContentNode && !contentText.isEmpty
+        let truncated = wechatTruncated(raw: raw, content: contentNode)
+        if usable {
+            if !truncated, let issue = wechatNoticeIssue(in: contentText) {
+                return WeChatPageAssessment(
+                    contentNode: contentNode,
+                    hasContentNode: hasContentNode,
+                    contentText: contentText,
+                    usableContent: usable,
+                    truncated: truncated,
+                    issue: issue
+                )
+            }
+            if wechatHasErrorShell(raw),
+               let issue = wechatMarkerCategory(in: raw + "\n" + contentText) {
+                return WeChatPageAssessment(
+                    contentNode: contentNode,
+                    hasContentNode: hasContentNode,
+                    contentText: contentText,
+                    usableContent: usable,
+                    truncated: truncated,
+                    issue: issue
+                )
+            }
+            return WeChatPageAssessment(
+                contentNode: contentNode,
+                hasContentNode: hasContentNode,
+                contentText: contentText,
+                usableContent: true,
+                truncated: truncated,
+                issue: nil
+            )
+        }
+        let visible = siteVisibleText(root)
+        if let issue = wechatNoticeIssue(in: visible) {
+            return WeChatPageAssessment(
+                contentNode: contentNode,
+                hasContentNode: hasContentNode,
+                contentText: contentText,
+                usableContent: false,
+                truncated: truncated,
+                issue: issue
+            )
+        }
+        return WeChatPageAssessment(
+            contentNode: contentNode,
+            hasContentNode: hasContentNode,
+            contentText: contentText,
+            usableContent: false,
+            truncated: truncated,
+            issue: nil
+        )
+    }
+
+    private static func wechatNoticeIssue(in text: String) -> ClipExtractionError? {
+        let normalized = ClipExtractor.normalizeWhitespace(ClipExtractor.decodeEntities(text)).lowercased()
+        guard !normalized.isEmpty else { return nil }
+        let blocked = wechatBlockedMarkers.map { $0.lowercased() }
+        let unavailable = wechatUnavailableMarkers.map { $0.lowercased() }
+        let login = wechatLoginMarkers.map { $0.lowercased() }
+        let all = (blocked + unavailable + login).sorted { $0.count > $1.count }
+        var residual = normalized
+        var blockedHit = false
+        var unavailableHit = false
+        var loginHit = false
+        var markerCount = 0
+        var markerCharacters = 0
+        for marker in all {
+            let parts = residual.components(separatedBy: marker)
+            let count = parts.count - 1
+            guard count > 0 else { continue }
+            if blocked.contains(marker) { blockedHit = true }
+            if unavailable.contains(marker) { unavailableHit = true }
+            if login.contains(marker) { loginHit = true }
+            markerCount += count
+            markerCharacters += marker.count * count
+            residual = parts.joined()
+        }
+        guard blockedHit || unavailableHit || loginHit else { return nil }
+        for filler in wechatNoticeFillers.sorted(by: { $0.count > $1.count }) where residual.contains(filler) {
+            residual = residual.replacingOccurrences(of: filler, with: "")
+        }
+        let letters = residual.unicodeScalars.filter { CharacterSet.letters.contains($0) }
+        let noticeLike = letters.count <= 4
+            || (markerCount >= 2 && markerCharacters * 2 >= normalized.count)
+        guard noticeLike else { return nil }
+        if unavailableHit { return .contentUnavailable(site: "微信") }
+        if blockedHit { return .blocked(site: "微信") }
+        return .loginRequired(site: "微信")
+    }
+
+    private static func wechatMarkerCategory(in text: String) -> ClipExtractionError? {
+        let lower = ClipExtractor.decodeEntities(text).lowercased()
+        if wechatUnavailableMarkers.contains(where: { lower.contains($0.lowercased()) }) {
+            return .contentUnavailable(site: "微信")
+        }
+        if wechatBlockedMarkers.contains(where: { lower.contains($0.lowercased()) }) {
+            return .blocked(site: "微信")
+        }
+        if wechatLoginMarkers.contains(where: { lower.contains($0.lowercased()) }) {
+            return .loginRequired(site: "微信")
+        }
+        return nil
+    }
+
+    private static func wechatHasErrorShell(_ raw: String) -> Bool {
+        containsMatchPattern(raw, pattern: #"(?is)(?:id|class)\s*=\s*["'][^"']*js_error_page[^"']*["']"#)
+            || containsMatchPattern(raw, pattern: #"(?is)class\s*=\s*["'][^"']*weui-msg[^"']*["']"#)
+            || containsMatchPattern(raw, pattern: #"(?is)(?:id|class)\s*=\s*["'][^"']*(?:mp-verify|verify_page|captcha)[^"']*["']"#)
+    }
+
+    private static func wechatTruncated(raw: String, content: HTMLTree.Node?) -> Bool {
+        if let content, hasTruncationControl(in: content) { return true }
+        return containsMatchPattern(raw, pattern: #"(?is)(?:id|class)\s*=\s*["'][^"']*js_expand[^"']*["']"#)
+    }
+
+    private static func siteVisibleText(_ root: HTMLTree.Node) -> String {
+        ClipExtractor.normalizeWhitespace(ClipExtractor.decodeEntities(root.textContent()))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+    }
 
     static func extractWeChat(html raw: String, baseURL: URL?) throws -> ClipExtractor.Article {
         let structured = ClipExtractor.jsonLD(in: raw)
@@ -448,21 +735,12 @@ enum ClipSiteExtractor {
         article.published = published
 
         let root = HTMLTree.parse(raw)
-        guard let content = allDescendants(root).first(where: {
-            (attr($0, "id") ?? "").lowercased() == "js_content"
-        }) else {
-            if containsAny(raw, wechatBlockedPhrases) { throw ClipExtractionError.blocked(site: "微信") }
-            if containsAny(raw, ["登录后查看", "请在微信客户端打开", "微信扫一扫登录"]) {
-                throw ClipExtractionError.loginRequired(site: "微信")
-            }
+        let assessment = assessWeChatPage(root: root, raw: raw)
+        if let issue = assessment.issue { throw issue }
+        guard assessment.usableContent, let content = assessment.contentNode else {
             throw ClipExtractionError.contentUnavailable(site: "微信")
         }
-
-        let rawContent = cleanText(content)
-        if rawContent.count < 200, containsAny(rawContent, wechatBlockedPhrases) {
-            throw ClipExtractionError.blocked(site: "微信")
-        }
-        let truncated = hasTruncationControl(in: content)
+        let truncated = assessment.truncated
         HTMLTree.prune(content)
         var body = ClipExtractor.postProcess(
             HTMLMarkdown.render(content, baseURL: baseURL),
@@ -471,10 +749,10 @@ enum ClipSiteExtractor {
         )
         body = ClipExtractor.dedupeRepeatedParagraphs(body)
         guard !body.isEmpty else {
-            if containsAny(rawContent, wechatBlockedPhrases) {
-                throw ClipExtractionError.blocked(site: "微信")
-            }
             throw ClipExtractionError.contentUnavailable(site: "微信")
+        }
+        if !truncated, let issue = wechatNoticeIssue(in: body) {
+            throw issue
         }
         article.body = body
         article.quality = siteQuality(body: body, truncated: truncated || hasTruncationLine(in: body))
@@ -525,9 +803,11 @@ enum ClipSiteExtractor {
         if container == nil {
             let hasOther = zhihuHasAnyContainer(root: root, kind: "article")
             let canonical = canonicalURLString(in: raw) ?? ""
-            let canonicalMatches = canonical.contains("/p/\(articleID)") || canonical.contains("/article/\(articleID)")
+            let canonicalMatches = zhihuCanonicalMatches(canonical, articleID: articleID)
             if !hasOther || canonicalMatches {
-                let mains = allDescendants(root).filter { zhihuIsArticleMain($0) }
+                let mains = allDescendants(root).filter {
+                    zhihuIsArticleMain($0) && !zhihuNodeHasConflictingArticleID($0, id: articleID)
+                }
                 let top = topmost(mains)
                 if top.count == 1 {
                     container = top[0]
@@ -886,6 +1166,49 @@ enum ClipSiteExtractor {
 
     private static func hasZhihuBlockedMarker(_ raw: String) -> Bool {
         containsAny(raw, zhihuBlockedPhrases)
+    }
+
+    private static func zhihuCanonicalMatches(_ canonical: String, articleID: String) -> Bool {
+        guard !canonical.isEmpty else { return false }
+        let id = NSRegularExpression.escapedPattern(for: articleID)
+        let pPattern = "/p/" + id + #"(?:[/?"'#&]|$)"#
+        let articlePattern = "/article/" + id + #"(?:[/?"'#&]|$)"#
+        return containsMatchPattern(canonical, pattern: pPattern)
+            || containsMatchPattern(canonical, pattern: articlePattern)
+    }
+
+    /// 容器上显式写着别的专栏文章 ID（data-zop / data-article-id 等）时，不能作为目标文章的兜底容器。
+    private static func zhihuNodeHasConflictingArticleID(_ node: HTMLTree.Node, id: String) -> Bool {
+        var ids = Set<String>()
+        for item in [node] + allDescendants(node) {
+            for key in ["data-article-id", "data-post-id", "data-item-id", "data-id"] {
+                if let value = attr(item, key), isNumericID(value) { ids.insert(value) }
+            }
+            for key in ["id", "name"] {
+                if let value = attr(item, key)?.lowercased() {
+                    for prefix in ["article-", "article_", "post-", "post_"] where value.hasPrefix(prefix) {
+                        let rest = String(value.dropFirst(prefix.count))
+                        if isNumericID(rest) { ids.insert(rest) }
+                    }
+                }
+            }
+            for key in ["data-zop", "data-za-extra-module", "data-za-detail-view-id", "data-za-module"] {
+                if let rawValue = attr(item, key) {
+                    let decoded = ClipExtractor.decodeEntities(rawValue)
+                    let pattern = #"(?i)["']?(?:articleId|postId|itemId)["']?\s*[:=]\s*["']?(\d+)"#
+                    if let regex = try? NSRegularExpression(pattern: pattern) {
+                        let ns = decoded as NSString
+                        for match in regex.matches(in: decoded, range: NSRange(location: 0, length: ns.length)) {
+                            if match.numberOfRanges > 1, let range = Range(match.range(at: 1), in: decoded) {
+                                ids.insert(String(decoded[range]))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        guard !ids.isEmpty else { return false }
+        return !ids.contains(id)
     }
 
     private static func canonicalURLString(in html: String) -> String? {

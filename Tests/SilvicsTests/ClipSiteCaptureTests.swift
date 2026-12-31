@@ -433,6 +433,70 @@ final class ClipSiteCaptureTests: XCTestCase {
         }
     }
 
+    /// F3：知乎专栏/问题的强内容证据必须包含目标 ID，不能因为整页有 RichText 就放行错容器。
+    func testInspectZhihuStrongContentRequiresTargetEvidence() {
+        let articleTarget = ClipSiteTarget.parse(URL(string: "https://zhuanlan.zhihu.com/p/789")!)!
+        let articleURL = URL(string: "https://zhuanlan.zhihu.com/p/789")!
+        let wrongArticle = """
+        <html><body><article class="Post-Main" data-zop='{"itemId":999,"type":"article"}'>
+        <div class="RichText ztext">这是别的专栏文章正文，长度足够通过可见长度检查。</div>
+        </article></body></html>
+        """
+        if case .targetUnavailable = ClipSiteCapture.inspect(html: wrongArticle, url: articleURL, target: articleTarget) {
+            // 预期
+        } else {
+            XCTFail("只有别的专栏容器时应判为找不到目标")
+        }
+        let rightArticle = """
+        <html><body><article class="Post-Main" data-zop='{"itemId":789,"type":"article"}'>
+        <div class="RichText ztext">这是目标专栏文章的正文，带目标 ID 的证据。</div>
+        </article></body></html>
+        """
+        XCTAssertNil(ClipSiteCapture.inspect(html: rightArticle, url: articleURL, target: articleTarget))
+
+        let questionTarget = ClipSiteTarget.parse(URL(string: "https://www.zhihu.com/question/123")!)!
+        let questionURL = URL(string: "https://www.zhihu.com/question/123")!
+        let wrongQuestion = """
+        <html><body><div class="QuestionItem" data-zop='{"questionId":999,"type":"question"}'>
+        <div class="RichText ztext">这是别的问题页面里的正文，不含目标问题 ID。</div>
+        </div></body></html>
+        """
+        if case .targetUnavailable = ClipSiteCapture.inspect(html: wrongQuestion, url: questionURL, target: questionTarget) {
+            // 预期
+        } else {
+            XCTFail("只有别的问题内容时应判为找不到目标")
+        }
+        let rightQuestion = """
+        <html><body><div class="QuestionItem" data-zop='{"questionId":123,"type":"question"}'>
+        <div class="RichText ztext">这是目标问题的正文，带目标问题 ID 的证据。</div>
+        </div></body></html>
+        """
+        XCTAssertNil(ClipSiteCapture.inspect(html: rightQuestion, url: questionURL, target: questionTarget))
+    }
+
+    /// F4：微信短技术正文提到错误词不应被 inspect 误拒；带 js_content 的长异常页也不能放过。
+    func testInspectWeChatUnifiesNoticeRulesAroundJsContent() {
+        let wechat = ClipSiteTarget.parse(URL(string: "https://mp.weixin.qq.com/s/tech-note")!)!
+        let wechatURL = URL(string: "https://mp.weixin.qq.com/s/tech-note")!
+        let shortTechnical = """
+        <html><body><div id="js_content"><p>调用接口返回参数错误时，先检查签名、时间戳与环境配置，再重试请求。</p></div></body></html>
+        """
+        XCTAssertNil(
+            ClipSiteCapture.inspect(html: shortTechnical, url: wechatURL, target: wechat),
+            "短技术正文提到参数错误不能被词表误拒"
+        )
+
+        let notice = "<p>当前环境异常，完成验证后即可继续访问。</p>"
+        let longAbnormal = """
+        <html><head><title>微信公众平台</title></head><body><div id="js_content">\(String(repeating: notice, count: 60))</div></body></html>
+        """
+        if case .accessBlocked = ClipSiteCapture.inspect(html: longAbnormal, url: wechatURL, target: wechat) {
+            // 预期
+        } else {
+            XCTFail("带 js_content 的长验证页应判为拦截")
+        }
+    }
+
     // MARK: - 3. 候选质量与目标容器文档
 
     func testQualityPreferenceKeepsBetterCandidateAndLongerSameRank() {
@@ -462,7 +526,7 @@ final class ClipSiteCaptureTests: XCTestCase {
     }
 
     func testFocusedDocumentKeepsHeadAndSanitizesTarget() {
-        let head = #"<head><title>目标帖</title><script>alert(1)</script><meta property="og:description" content="摘要"></head>"#
+        let head = #"<head><title>目标帖</title><script>alert(1)</script><meta property="og:description" content="摘要"><meta property="og:url" content="https://zhuanlan.zhihu.com/p/789"></head>"#
         let target = #"<article onclick="evil()"><a href="/a/status/123">链接</a><div>正文</div><script>x()</script></article>"#
         let html = ClipSiteCapture.focusedDocument(doctype: "<!DOCTYPE html>", headHTML: head, targetHTML: target)
         let value = try! XCTUnwrap(html)
@@ -470,6 +534,7 @@ final class ClipSiteCaptureTests: XCTestCase {
         XCTAssertTrue(value.contains("og:description"))
         XCTAssertTrue(value.contains("正文"))
         XCTAssertTrue(value.contains("/a/status/123"))
+        XCTAssertFalse(value.contains("og:url"), "目标容器候选不能保留原页 og:url 让兜底错认目标")
         XCTAssertFalse(value.lowercased().contains("<script"), "候选文档也必须清掉主动内容")
         XCTAssertFalse(value.lowercased().contains("onclick"), "候选文档也必须清掉事件属性")
         XCTAssertNil(ClipSiteCapture.focusedDocument(doctype: "", headHTML: head, targetHTML: "   "))
@@ -1020,6 +1085,94 @@ final class ClipSiteCaptureTests: XCTestCase {
         let focused = try XCTUnwrap(result.focusedHTML)
         XCTAssertTrue(focused.contains("测试微信文章"))
         XCTAssertTrue(focused.contains("展开后的微信正文"))
+    }
+
+    /// F1：登录墙仍带正文时，端到端抓取应报需要登录，不能保存成正常文章。
+    func testXArticleLoginWallWithBodyFailsAsLoginRequired() async throws {
+        let raw = "https://x.com/i/article/555000111"
+        let body = String(repeating: "登录墙旁边仍保留的长文正文段落，不能当成有效文章保存。", count: 10)
+        let loginHTML = """
+        <!DOCTYPE html><html><head><meta charset="utf-8"><title>Sign in to X</title>
+        <meta property="og:url" content="https://x.com/i/article/555000111"></head>
+        <body><main><article data-testid="article"><a href="/i/article/555000111">分享</a>
+        <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(body)</div></article>
+        <div data-testid="login">Sign in to X to see this article</div></main></body></html>
+        """
+        let render = RenderStub()
+        render.result = .success(captured(url: raw, rendered: loginHTML))
+        let fetch = StaticStub()
+        fetch.result = .failure(.offline)
+
+        do {
+            _ = try await ClipPageFetch.load(
+                raw: raw,
+                settings: ClipSettings(),
+                render: render.render,
+                fetch: fetch.fetch
+            )
+            XCTFail("登录墙带正文也应抛错")
+        } catch let error as LocalizedError {
+            let message = error.errorDescription ?? ""
+            XCTAssertTrue(message.contains("登录"), "应报需要登录：\(message)")
+        }
+    }
+
+    /// F3：知乎专栏 focused 容器要按目标 ID 选，不能被更长的其他专栏容器顶掉。
+    func testZhihuCaptureSelectsTargetArticleByIDOverLongerOtherArticle() async throws {
+        let decoyText = String(repeating: "别的专栏文章正文，故意比目标长，不能被选成 focused 容器。", count: 18)
+        let page = """
+        <!DOCTYPE html><html><head><meta charset="utf-8"><title>知乎专栏</title></head><body><main>
+        <article class="Post-Main" data-zop='{"itemId":111,"type":"article"}' id="decoy">
+          <a href="/p/111">分享</a>
+          <div class="RichText ztext">\(decoyText)</div>
+        </article>
+        <article class="Post-Main" data-zop='{"itemId":987,"type":"article"}' id="target">
+          <a href="/p/987">分享</a>
+          <div class="RichText ztext">目标专栏文章正文开头，这是第一段内容。</div>
+        </article>
+        </main></body></html>
+        """
+        let server = try await startServer(["/p/987": .html(page)])
+        let parsed = server.url("/p/987")
+        let target = ClipSiteTarget(
+            site: .zhihu,
+            kind: .zhihuArticle,
+            id: "987",
+            allowedHost: parsed.host ?? "127.0.0.1"
+        )
+
+        let result = try await captureLocal(parsed, target: target, timeout: 10)
+        let focused = try XCTUnwrap(result.focusedHTML)
+        XCTAssertTrue(focused.contains("目标专栏文章正文开头"), focused)
+        XCTAssertFalse(focused.contains("别的专栏文章正文"), "focused 不能换成别的专栏文章")
+    }
+
+    /// F3：知乎问题 focused 容器同样要核对目标问题 ID，排除只带别的 ID 的更长容器。
+    func testZhihuCaptureSelectsTargetQuestionByIDOverLongerOtherQuestion() async throws {
+        let decoyText = String(repeating: "别的问题页面正文，故意比目标长，不能被选成 focused 容器。", count: 18)
+        let page = """
+        <!DOCTYPE html><html><head><meta charset="utf-8"><title>知乎问题</title></head><body><main>
+        <div class="QuestionItem" data-zop='{"questionId":999,"type":"question"}' id="decoy">
+          <div class="RichText ztext">\(decoyText)</div>
+        </div>
+        <div class="QuestionItem" data-zop='{"questionId":123,"type":"question"}' id="target">
+          <div class="RichText ztext">目标问题正文开头，这是第一段描述，长度足够通过脚本的正文判断阈值。</div>
+        </div>
+        </main></body></html>
+        """
+        let server = try await startServer(["/question/123": .html(page)])
+        let parsed = server.url("/question/123")
+        let target = ClipSiteTarget(
+            site: .zhihu,
+            kind: .zhihuQuestion,
+            id: "123",
+            allowedHost: parsed.host ?? "127.0.0.1"
+        )
+
+        let result = try await captureLocal(parsed, target: target, timeout: 10)
+        let focused = try XCTUnwrap(result.focusedHTML)
+        XCTAssertTrue(focused.contains("目标问题正文开头"), focused)
+        XCTAssertFalse(focused.contains("别的问题页面正文"), "focused 不能换成别的问题内容")
     }
 
     func testXArticleCapturePrefersTargetArticleIDOverLargerOtherArticle() async throws {

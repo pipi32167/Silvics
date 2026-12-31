@@ -186,6 +186,89 @@ final class ClipSiteExtractionTests: XCTestCase {
         }
     }
 
+    /// F1：目标长文容器必须按 /article/<id> 证据优先，不能被更长的回复或别的文章容器顶掉。
+    func testXArticlePicksTargetContainerOverLongerReplyAndOtherArticle() throws {
+        let targetID = "555000111"
+        let longReply = repeated("这是更长的回复正文，故意比目标 X 长文还长，绝不能当成目标文章保存。", 18)
+        let otherArticle = repeated("这是另一篇 X 长文的正文，带别的文章 ID，也不能顶替目标文章。", 18)
+        let targetBody = repeated("目标 X 长文正文段落，包含完整句子与段落结构，应该成为唯一保存的正文。", 6)
+        let html = """
+        <html><head>
+          <meta property="og:url" content="https://x.com/i/article/\(targetID)">
+          <meta property="og:site_name" content="X">
+          <title>X 长文</title>
+        </head><body><main>
+          <article data-testid="tweet" role="article">
+            <div data-testid="User-Name">
+              <a href="/replier"><span>回复者</span></a>
+              <a href="/replier/status/900000000000000001"><time>2026-01-01</time></a>
+            </div>
+            <div data-testid="tweetText" lang="zh" dir="auto">\(longReply)</div>
+          </article>
+          <article data-testid="article" id="target-article">
+            <a href="/i/article/\(targetID)">分享</a>
+            <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(targetBody)</div>
+          </article>
+          <article data-testid="article" id="other-article">
+            <a href="/someone/article/888000222">分享</a>
+            <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(otherArticle)</div>
+          </article>
+        </main></body></html>
+        """
+
+        let outcome = try ingest(html, url: "https://x.com/i/article/\(targetID)")
+        let body = outcome.draft.body
+        XCTAssertTrue(body.contains("目标 X 长文正文段落"), body)
+        XCTAssertFalse(body.contains("更长的回复正文"), "不能拿更长的回复当目标长文：\(body)")
+        XCTAssertFalse(body.contains("另一篇 X 长文的正文"), "不能拿别的文章当目标长文：\(body)")
+    }
+
+    /// F1：页面里只有别的文章、没有目标 ID 证据时必须报错，不能把别的文章当目标保存。
+    func testXArticleWithoutTargetEvidenceRejectsOtherArticle() throws {
+        let otherBody = repeated("这是页面上唯一但 ID 不对的 X 长文正文，URL 指向另一篇时绝不能保存。", 10)
+        let html = """
+        <html><head>
+          <meta property="og:url" content="https://x.com/i/article/888000222">
+          <title>别的 X 长文</title>
+        </head><body><main>
+          <article data-testid="article">
+            <a href="/someone/article/888000222">分享</a>
+            <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(otherBody)</div>
+          </article>
+        </main></body></html>
+        """
+
+        XCTAssertThrowsError(try ingest(html, url: "https://x.com/i/article/555000111")) { error in
+            let message = errorMessage(error)
+            XCTAssertFalse(message.isEmpty)
+            XCTAssertFalse(message.contains("另一篇"), message)
+        }
+    }
+
+    /// F1：登录墙即使仍带着文章容器与正文，也不能被当成有效 X 长文。
+    func testXArticleLoginWallWithBodyThrowsLoginRequired() throws {
+        let targetID = "555000111"
+        let body = repeated("登录墙旁边仍保留的长文正文段落，不能因为容器里有文字就当成有效文章。", 8)
+        let html = """
+        <html><head>
+          <meta property="og:url" content="https://x.com/i/article/\(targetID)">
+          <title>Sign in to X</title>
+        </head><body><main>
+          <article data-testid="article">
+            <a href="/i/article/\(targetID)">分享</a>
+            <div dir="auto" lang="zh" class="whitespace-pre-wrap">\(body)</div>
+          </article>
+          <div data-testid="login">Sign in to X to see this article</div>
+        </main></body></html>
+        """
+
+        XCTAssertThrowsError(try ingest(html, url: "https://x.com/i/article/\(targetID)")) { error in
+            let message = errorMessage(error)
+            XCTAssertFalse(message.isEmpty)
+            XCTAssertTrue(message.contains("登录") || message.contains("拦截"), message)
+        }
+    }
+
     // MARK: - 微信公众号
 
     func testWeChatKeepsJsContentImprovementsAndMetadata() throws {
@@ -241,6 +324,41 @@ final class ClipSiteExtractionTests: XCTestCase {
             let message = errorMessage(error)
             XCTAssertFalse(message.isEmpty)
             XCTAssertTrue(message.contains("拦截") || message.contains("验证") || message.contains("正文") || message.contains("登录"), message)
+        }
+    }
+
+    /// F4：短技术正文提到「参数错误」等词时不能被词表误拒；js_content 仍是要核验的正文容器。
+    func testWeChatShortTechnicalBodyMentioningErrorWordsIsKept() throws {
+        let html = """
+        <html><head>
+          <meta property="og:site_name" content="微信公众平台">
+          <meta property="og:title" content="接口排错笔记">
+        </head><body>
+          <div id="js_content"><p>调用接口返回参数错误时，先检查签名、时间戳与环境配置，再重试请求。</p></div>
+        </body></html>
+        """
+
+        let outcome = try ingest(html, url: "https://mp.weixin.qq.com/s/tech-note")
+        XCTAssertTrue(outcome.draft.body.contains("参数错误"), outcome.draft.body)
+        XCTAssertEqual(qualityName(of: outcome), "verifiedShort")
+    }
+
+    /// F4：带有 js_content 且正文/页面都够长的异常验证页，不能因为长度阈值就放过。
+    func testWeChatLongVerificationPageWithJsContentIsBlocked() throws {
+        let notice = "<p>当前环境异常，完成验证后即可继续访问。</p>"
+        let html = """
+        <html><head>
+          <meta property="og:site_name" content="微信公众平台">
+          <title>微信公众平台</title>
+        </head><body>
+          <div id="js_content">\(String(repeating: notice, count: 60))</div>
+        </body></html>
+        """
+
+        XCTAssertThrowsError(try ingest(html, url: "https://mp.weixin.qq.com/s/verify-long")) { error in
+            let message = errorMessage(error)
+            XCTAssertFalse(message.isEmpty)
+            XCTAssertTrue(message.contains("拦截") || message.contains("验证"), message)
         }
     }
 
@@ -421,6 +539,45 @@ final class ClipSiteExtractionTests: XCTestCase {
             let message = errorMessage(error)
             XCTAssertFalse(message.isEmpty)
             XCTAssertFalse(message.contains("另一篇文章的正文"), message)
+        }
+    }
+
+    /// F2：canonical / og:url 匹配必须有完整 ID 边界，/p/12345 不能被当成 /p/1234。
+    func testZhihuColumnCanonicalPrefixCollisionRejectsOtherArticle() throws {
+        let html = """
+        <html><head>
+          <meta property="og:url" content="https://zhuanlan.zhihu.com/p/12345">
+          <title>后半段不同的另一篇文章</title>
+        </head><body>
+          <article class="Post-Main" data-zop='{"itemId":12345,"type":"article"}'>
+            <div class="RichText ztext"><p>这是 ID 12345 的另一篇文章正文，URL 指向 1234 时绝不能把它当目标保存。</p></div>
+          </article>
+        </body></html>
+        """
+
+        XCTAssertThrowsError(try ingest(html, url: "https://zhuanlan.zhihu.com/p/1234")) { error in
+            let message = errorMessage(error)
+            XCTAssertFalse(message.isEmpty)
+        }
+    }
+
+    /// F3：focused 容器带着原页 head（og:url 指向目标）时，也不能让只带别的文章 ID 的容器胜出。
+    func testZhihuFocusedWrongContainerWithHeadTargetURLIsRejected() throws {
+        let html = """
+        <html><head>
+          <meta property="og:url" content="https://zhuanlan.zhihu.com/p/789">
+          <title>目标专栏标题</title>
+        </head><body>
+          <article class="Post-Main" data-zop='{"itemId":999,"type":"article"}'>
+            <div class="RichText ztext"><p>这是另一个专栏容器的正文，不能因为 head 里的 og:url 指向 789 就当成目标保存。</p></div>
+          </article>
+        </body></html>
+        """
+
+        XCTAssertThrowsError(try ingest(html, url: "https://zhuanlan.zhihu.com/p/789")) { error in
+            let message = errorMessage(error)
+            XCTAssertFalse(message.isEmpty)
+            XCTAssertFalse(message.contains("另一个专栏容器"), message)
         }
     }
 

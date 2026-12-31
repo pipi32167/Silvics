@@ -160,7 +160,7 @@ enum ClipSiteCaptureScript {
           '[data-testid*="note"], article, [role="article"]'
         );
         var list = Array.prototype.slice.call(nodes);
-        var best = null, bestScore = -1;
+        var items = [];
         for (var i = 0; i < list.length; i++) {
           var el = list[i];
           var textLen = norm(el.innerText || el.textContent).length;
@@ -181,17 +181,26 @@ enum ClipSiteCaptureScript {
           }
           var testid = (el.getAttribute && el.getAttribute('data-testid')) || '';
           if (testid && testid.indexOf(String(cfg.id)) >= 0) { selfEvidence = true; }
-          if (!selfEvidence && otherEvidence && textLen < 600) { continue; }
           var nested = el.parentElement && el.parentElement.closest
             ? el.parentElement.closest('article, [role="article"], [data-testid="article"]') : null;
           var score = textLen;
-          if (selfEvidence) { score += 100000000; }
           if (!nested) { score += 100000; }
           if (el.closest && el.closest('main')) { score += 50000; }
           if (testid && /article|longform|note/i.test(testid)) { score += 200000; }
-          if (score > bestScore) { bestScore = score; best = el; }
+          items.push({ el: el, self: selfEvidence, other: otherEvidence, score: score });
         }
-        return best;
+        function pick(pool) {
+          var best = null, bestScore = -1;
+          for (var k = 0; k < pool.length; k++) {
+            if (pool[k].score > bestScore) { bestScore = pool[k].score; best = pool[k].el; }
+          }
+          return best;
+        }
+        var withSelf = items.filter(function (item) { return item.self; });
+        if (withSelf.length) { return pick(withSelf); }
+        var withoutOther = items.filter(function (item) { return !item.other; });
+        if (withoutOther.length) { return pick(withoutOther); }
+        return null;
       }
       function xFindTarget() {
         if (cfg.kind === 'xArticle') { return xFindArticleTarget(); }
@@ -262,6 +271,94 @@ enum ClipSiteCaptureScript {
         }
         return firstWithBody;
       }
+      function zhihuPathIDs(raw, kind) {
+        var path = String(pathOf(raw) || '');
+        var pattern = kind === 'zhihuArticle'
+          ? /(?:\/p\/|\/article\/)(\d+)(?:\/|$)/g
+          : /\/question\/(\d+)(?:\/|$)/g;
+        var ids = [];
+        var m;
+        while ((m = pattern.exec(path))) {
+          ids.push(m[1]);
+          if (pattern.lastIndex === m.index) { pattern.lastIndex += 1; }
+        }
+        return ids;
+      }
+      function zhihuNumericIDs(text, kind) {
+        var ids = [];
+        if (!text) { return ids; }
+        var keys = kind === 'zhihuArticle' ? '(?:articleId|postId|itemId)' : '(?:questionId|question_id|itemId)';
+        var re = new RegExp('["\']?' + keys + '["\']?\\s*[:=]\\s*["\']?\\s*(\\d+)', 'gi');
+        var m;
+        while ((m = re.exec(String(text)))) { ids.push(m[1]); }
+        return ids;
+      }
+      function zhihuEvidence(el, kind) {
+        var target = String(cfg.id);
+        var selfEv = false;
+        var otherEv = false;
+        function collect(ids) {
+          for (var i = 0; i < ids.length; i++) {
+            if (String(ids[i]) === target) { selfEv = true; } else { otherEv = true; }
+          }
+        }
+        var roots = [el];
+        var cur = el;
+        var depth = 0;
+        while (cur && cur !== document.body && depth < 6) {
+          var hasIdentity = cur.getAttribute && (
+            cur.getAttribute('data-zop') || cur.getAttribute('data-za-extra-module') ||
+            cur.getAttribute('data-article-id') || cur.getAttribute('data-post-id') ||
+            cur.getAttribute('data-question-id') || cur.getAttribute('data-item-id') ||
+            cur.getAttribute('data-id')
+          );
+          if (hasIdentity && roots.indexOf(cur) < 0) { roots.push(cur); break; }
+          cur = cur.parentElement;
+          depth += 1;
+        }
+        for (var r = 0; r < roots.length; r++) {
+          var root = roots[r];
+          if (!root || !root.getAttribute) { continue; }
+          var plainAttrs = kind === 'zhihuArticle'
+            ? ['data-article-id', 'data-post-id', 'data-item-id', 'data-id']
+            : ['data-question-id', 'data-item-id', 'data-id'];
+          for (var a = 0; a < plainAttrs.length; a++) {
+            var v = root.getAttribute(plainAttrs[a]);
+            if (v && /^\d+$/.test(String(v).trim())) {
+              // data-id 可能是容器元素的序号，只信显式带类型的属性；其余按数值收集。
+              collect([String(v).trim()]);
+            }
+          }
+          var idAttr = String(root.getAttribute('id') || '');
+          var nameAttr = String(root.getAttribute('name') || '');
+          var idMatch = idAttr.match(kind === 'zhihuArticle' ? /^(?:article|post)[-_](\d+)$/ : /^question[-_](\d+)$/);
+          if (idMatch) { collect([idMatch[1]]); }
+          var nameMatch = nameAttr.match(/^\d+$/);
+          if (nameMatch) { collect([nameMatch[0]]); }
+          var identityAttrs = ['data-zop', 'data-za-extra-module', 'data-za-detail-view-id', 'data-za-module'];
+          for (var z = 0; z < identityAttrs.length; z++) {
+            var raw = root.getAttribute(identityAttrs[z]);
+            if (!raw) { continue; }
+            if (identityAttrs[z] === 'data-za-detail-view-id' && /^\d+$/.test(String(raw).trim())) {
+              collect([String(raw).trim()]);
+            } else {
+              collect(zhihuNumericIDs(raw, kind));
+            }
+          }
+        }
+        for (var r2 = 0; r2 < roots.length; r2++) {
+          var linkRoot = roots[r2];
+          if (!linkRoot || !linkRoot.querySelectorAll) { continue; }
+          var links = linkRoot.querySelectorAll('a[href], meta[itemprop="url"]');
+          for (var l = 0; l < links.length; l++) {
+            var link = links[l];
+            var href = link.getAttribute('href') || link.getAttribute('content') || '';
+            if (!href) { continue; }
+            collect(zhihuPathIDs(href, kind));
+          }
+        }
+        return { self: selfEv, other: otherEv };
+      }
       function zhihuFindAnswer(id) {
         var candidates = [];
         function add(node) {
@@ -297,26 +394,37 @@ enum ClipSiteCaptureScript {
       }
       function zhihuFindQuestion() {
         var nodes = document.querySelectorAll('.RichText, .RichContent-inner, [data-za-detail-view-element_name="RichText"]');
-        var best = null, bestLen = -1;
+        var best = null, bestScore = -1;
         for (var i = 0; i < nodes.length; i++) {
           var node = nodes[i];
           var length = norm(node.textContent).length;
-          if (length <= 20 || length <= bestLen) { continue; }
+          if (length <= 20) { continue; }
+          var evidence = zhihuEvidence(node, 'zhihuQuestion');
+          if (!evidence.self && evidence.other) { continue; }
           var root = zhihuClimb(node) || (node.parentElement || node);
-          best = root;
-          bestLen = length;
+          var score = length + (evidence.self ? 100000000 : 0);
+          if (score > bestScore) {
+            best = root;
+            bestScore = score;
+          }
         }
         return best;
       }
       function zhihuFindArticle() {
         var nodes = document.querySelectorAll('.Post-RichTextContainer, .Post-Main, article, .RichText, .RichContent-inner');
-        var best = null, bestLen = -1;
+        var best = null, bestScore = -1;
         for (var i = 0; i < nodes.length; i++) {
           var el = nodes[i];
           var rich = zhihuRichNodes(el);
           if (!rich.length) { continue; }
           var length = textLength(rich);
-          if (length > bestLen) { bestLen = length; best = el; }
+          var evidence = zhihuEvidence(el, 'zhihuArticle');
+          if (!evidence.self && evidence.other) { continue; }
+          var score = length + (evidence.self ? 100000000 : 0);
+          if (score > bestScore) {
+            bestScore = score;
+            best = el;
+          }
         }
         return best;
       }

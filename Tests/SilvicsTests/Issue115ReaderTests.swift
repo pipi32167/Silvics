@@ -956,6 +956,19 @@ final class Issue115ReaderTests: XCTestCase {
             NewClipSheet.shouldReadSystemPasteboard(environment: ["SILVICS_SHOW": "new-clip"]),
             "取证场景开关不读通用剪贴板"
         )
+        for key in [
+            "SILVICS_CLIP_FILE", "SILVICS_CLIP_URL", "SILVICS_CLIP_PASTE",
+            "SILVICS_CLIP_STATE", "SILVICS_CLIP_AUTOSAVE", "SILVICS_CLIP_EDIT",
+        ] {
+            XCTAssertFalse(
+                NewClipSheet.shouldReadSystemPasteboard(environment: [key: "1"]),
+                "剪藏取证/演示入口 \(key) 不读通用剪贴板"
+            )
+        }
+        XCTAssertFalse(
+            NewClipSheet.shouldReadSystemPasteboard(environment: ["SILVICS_OFFSCREEN_SHEET": "new-clip"]),
+            "其它带 SILVICS_ 前缀的取证/隔离变量不读通用剪贴板"
+        )
         XCTAssertTrue(
             NewClipSheet.shouldReadSystemPasteboard(environment: [:]),
             "真实启动仍自动带入剪贴板里的地址"

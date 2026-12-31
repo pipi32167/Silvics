@@ -122,8 +122,9 @@ struct NewClipSheet: View {
 
     /// 启动时要不要读系统剪贴板自动带入地址。
     ///
-    /// 测试与取证（`XCTestConfigurationFilePath` / `SILVICS_CAPTURE` / `SILVICS_OFFSCREEN` /
-    /// `SILVICS_SHOW`）里一律不读：开发、测试、取证不得读用户通用剪贴板，也避免用例之间互相污染。
+    /// 测试与取证（`XCTestConfigurationFilePath`、任何 `SILVICS_` 前缀的环境变量，包括
+    /// `SILVICS_CAPTURE` / `SILVICS_OFFSCREEN` / `SILVICS_SHOW` 与全部 `SILVICS_CLIP_*` 剪藏
+    /// 取证/演示入口）里一律不读：开发、测试、取证不得读用户通用剪贴板，也避免用例之间互相污染。
     /// 真实启动（环境变量都没设）照旧读。判定只看环境，不猜别的状态。
     static func shouldReadSystemPasteboard(
         environment: [String: String] = ProcessInfo.processInfo.environment
@@ -131,9 +132,7 @@ struct NewClipSheet: View {
         #if DEBUG
         if TestEnvironment.isRunningTests(environment: environment) { return false }
         #endif
-        for key in ["SILVICS_CAPTURE", "SILVICS_OFFSCREEN", "SILVICS_SHOW"] where environment[key] != nil {
-            return false
-        }
+        if environment.keys.contains(where: { $0.hasPrefix("SILVICS_") }) { return false }
         return true
     }
 
@@ -359,6 +358,7 @@ struct NewClipSheet: View {
 
                 HStack(spacing: Tokens.Space.md) {
                     Button("从剪贴板读取") {
+                        guard NewClipSheet.shouldReadSystemPasteboard() else { return }
                         if let text = NSPasteboard.general.string(forType: .string) {
                             input.urlText = text.trimmingCharacters(in: .whitespacesAndNewlines)
                         }
